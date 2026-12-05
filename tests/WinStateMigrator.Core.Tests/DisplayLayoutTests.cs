@@ -103,6 +103,20 @@ public sealed class DisplayLayoutTests : IDisposable
         Assert.True(discord.CategoryOrder < obs.CategoryOrder);
         Assert.True(obs.CategoryOrder < vscode.CategoryOrder);
         Assert.True(vscode.CategoryOrder < afterburner.CategoryOrder);
+
+        // Regression: Surfshark, SIMSONN Manager, UserBenchmark must NEVER misclassify as Games!
+        Assert.Equal("Hardware & Utilities", DesktopIconClassifier.Classify("Surfshark").CategoryName);
+        Assert.Equal("Hardware & Utilities", DesktopIconClassifier.Classify("SIMSONN Manager").CategoryName);
+        Assert.Equal("Hardware & Utilities", DesktopIconClassifier.Classify("UserBenchmark").CategoryName);
+        Assert.Equal("Hardware & Utilities", DesktopIconClassifier.Classify("BleachBit").CategoryName);
+        Assert.Equal("Hardware & Utilities", DesktopIconClassifier.Classify("Winaero Tweaker").CategoryName);
+        Assert.Equal("Dev & Productivity", DesktopIconClassifier.Classify("Unity Hub").CategoryName);
+        Assert.Equal("Games", DesktopIconClassifier.Classify("Poly Bridge 2").CategoryName);
+        Assert.Equal("Games", DesktopIconClassifier.Classify("Rocket League").CategoryName);
+
+        // Description inference used by online lookup
+        Assert.Equal("Hardware & Utilities", DesktopIconClassifier.InferCategoryFromDescription("Surfshark is a virtual private network (VPN) service."));
+        Assert.Equal("Games", DesktopIconClassifier.InferCategoryFromDescription("Poly Bridge 2 is a simulation-puzzle video game developed by Dry Cactus."));
     }
 
     [Fact]

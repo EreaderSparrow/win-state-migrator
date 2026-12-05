@@ -1,4 +1,8 @@
+using System.Net.Http;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using WinStateMigrator.Core.Models;
 
 namespace WinStateMigrator.Core.Services;
 
@@ -8,16 +12,31 @@ public sealed record DesktopIconClassification(
     string FolderName,
     string? ResolvedFilePath,
     string Extension,
-    DateTimeOffset LastWriteUtc);
+    DateTimeOffset LastWriteUtc,
+    bool IsConfidentMatch = true);
 
 /// <summary>
-/// Smart classifier for Windows Desktop icons inspired by DesktopOrganizer &amp; Desktop Frames+.
-/// Classifies desktop icons into clean ordered categories:
-/// 1. System -> 2. Game Launchers -> 3. Games -> 4. Browsers -> 5. Social &amp; Comms
-/// -> 6. Creative &amp; Media -> 7. Dev &amp; Productivity -> 8. Hardware &amp; Utilities -> 9. Files &amp; Folders.
+/// 3-Layer Smart Classifier for Windows Desktop icons:
+/// 1. Cached user/learned overrides (%LOCALAPPDATA%\WinStateMigrator\icon_categories.json)
+/// 2. Word-boundary offline rules + Ludusavi 20,000+ PCGamingWiki Game DB + .lnk target inspection
+/// 3. Optional online auto-lookup (Wikipedia / DuckDuckGo Instant Answer) for unknown apps, cached locally!
 /// </summary>
 public static class DesktopIconClassifier
 {
+    public static readonly IReadOnlyDictionary<string, int> CategoryOrderMap =
+        new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["System"] = 1,
+            ["Game Launchers"] = 2,
+            ["Games"] = 3,
+            ["Browsers"] = 4,
+            ["Social & Comms"] = 5,
+            ["Creative & Media"] = 6,
+            ["Dev & Productivity"] = 7,
+            ["Hardware & Utilities"] = 8,
+            ["Files & Folders"] = 9
+        };
+
     private static readonly string[] SystemKeywords =
         ["recycle bin", "this pc", "control panel", "network", "user's files"];
 
@@ -33,49 +52,120 @@ public static class DesktopIconClassifier
     [
         "cyberpunk", "elden ring", "minecraft", "grand theft auto", "gta", "rocket league",
         "forza", "assetto corsa", "red dead", "battlefield", "call of duty", "valorant",
-        "league of legends", "counter-strike", "cs2", "dota", "fortnite", "apex", "overwatch",
-        "fc 2", "fifa", "poly bridge", "tokyo xtreme", "need for speed", "skyrim", "fallout",
+        "league of legends", "counter-strike", "cs2", "dota", "fortnite", "apex legends", "overwatch",
+        "fifa", "poly bridge", "tokyo xtreme", "need for speed", "skyrim", "fallout",
         "witcher", "baldurs gate", "baldur's gate", "hades", "terraria", "stardew", "palworld",
-        "helldivers", "warframe", "destiny", "halo", "pubg", "rust", "ark", "beamng", "euro truck",
-        "american truck", "racer", "sim", "simulator", "xdefiant", "the finals", "dark souls",
-        "sekiro", "yakuza", "final fantasy", "europa universalis", "civilization", "elder scrolls"
+        "helldivers", "warframe", "destiny", "halo", "pubg", "rust", "ark survival", "beamng",
+        "euro truck", "american truck", "xdefiant", "the finals", "dark souls", "sekiro",
+        "yakuza", "final fantasy", "europa universalis", "civilization", "elder scrolls",
+        "fullclutch", "simracing", "iracing"
     ];
 
     private static readonly string[] BrowserKeywords =
         ["chrome", "firefox", "edge", "brave", "opera", "vivaldi", "arc", "zen browser", "tor browser", "chromium"];
 
     private static readonly string[] SocialKeywords =
-        ["discord", "telegram", "whatsapp", "slack", "teams", "zoom", "spotify", "twitch", "vencord", "skype", "signal"];
+        ["discord", "telegram", "whatsapp", "slack", "teams", "zoom", "spotify", "twitch", "vencord", "skype", "signal", "youtube music", "deltachart", "deltachat"];
 
     private static readonly string[] CreativeKeywords =
     [
         "obs", "vegas", "premiere", "after effects", "photoshop", "illustrator", "lightroom",
         "blender", "davinci", "fl studio", "ableton", "audacity", "vlc", "mpv", "gimp",
         "figma", "autodesk", "fusion", "maya", "cinema 4d", "paint.net", "krita", "handbrake",
-        "clipchamp", "capcut", "sharex", "streamlabs", "voicemeeter"
+        "clipchamp", "capcut", "sharex", "streamlabs", "voicemeeter", "iptvnator", "bigscreen"
     ];
 
     private static readonly string[] DevProdKeywords =
     [
-        "visual studio", "vs code", "code", "cursor", "rider", "intellij", "pycharm", "github",
-        "git", "terminal", "powershell", "notion", "obsidian", "word", "excel", "powerpoint",
-        "onenote", "notepad++", "sublime", "winstate", "qbittorrent", "7-zip", "winrar",
+        "visual studio", "vs code", "cursor", "rider", "intellij", "pycharm", "github",
+        "git bash", "terminal", "powershell", "notion", "obsidian", "word", "excel", "powerpoint",
+        "onenote", "notepad++", "sublime", "winstate", "qbittorrent", "jdownloader", "7-zip", "winrar",
         "everything", "winscp", "putty", "docker", "postman", "wireshark", "virtualbox", "vmware",
-        "antigravity", "claude", "chatgpt"
+        "antigravity", "claude", "chatgpt", "gemini", "unity", "unreal engine", "godot",
+        "meta quest developer", "android studio", "foxhound"
     ];
 
     private static readonly string[] UtilityKeywords =
     [
-        "afterburner", "rivatuner", "nvidia", "geforce", "amd", "adrenalin", "ryzen", "logi",
-        "g hub", "moza", "icue", "razer", "synapse", "steelseries", "openrgb", "fancontrol",
-        "hwinfo", "cpu-z", "gpu-z", "crystaldisk", "meta horizon", "oculus", "virtual desktop",
-        "parsec", "moonlight", "sunshine", "8bitdo", "ds4", "reWASD", "process lasso", "tailscale",
-        "mullvad", "protonvpn", "wireguard", "ccleaner", "revo", "wiztree", "treesize", "rufus"
+        "afterburner", "rivatuner", "nvidia", "geforce", "amd", "adrenalin", "ryzen", "intel",
+        "logi", "g hub", "moza", "simsonn", "icue", "razer", "synapse", "steelseries", "openrgb",
+        "fancontrol", "hwinfo", "cpu-z", "gpu-z", "crystaldisk", "meta horizon", "oculus",
+        "virtual desktop", "parsec", "moonlight", "sunshine", "8bitdo", "ds4", "rewasd",
+        "process lasso", "tailscale", "mullvad", "protonvpn", "wireguard", "surfshark", "nordvpn",
+        "expressvpn", "vpn", "ccleaner", "bleachbit", "revo", "wiztree", "treesize", "rufus",
+        "winaero", "tweaker", "equalizer apo", "sapphire", "trixx", "firestorm", "trcc", "gcc",
+        "epomaker", "ankerwork", "userbenchmark", "benchmark", "driver", "minipanel", "positioner"
     ];
 
-    public static DesktopIconClassification Classify(string displayName, IReadOnlyDictionary<string, string>? desktopFileIndex = null)
+    public static string GetCacheFilePath()
     {
-        var lower = displayName.Trim().ToLowerInvariant();
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "WinStateMigrator", "icon_categories.json");
+    }
+
+    public static Dictionary<string, string> LoadLearnedCategories(string? customPath = null)
+    {
+        var path = string.IsNullOrWhiteSpace(customPath) ? GetCacheFilePath() : customPath;
+        if (!File.Exists(path))
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        try
+        {
+            var json = File.ReadAllText(path, Encoding.UTF8);
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(json, BackupManifest.JsonOptions);
+            return parsed is not null
+                ? new Dictionary<string, string>(parsed, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    public static void SaveLearnedCategories(IReadOnlyDictionary<string, string> categories, string? customPath = null)
+    {
+        var path = string.IsNullOrWhiteSpace(customPath) ? GetCacheFilePath() : customPath;
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(categories, BackupManifest.JsonOptions), Encoding.UTF8);
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    public static HashSet<string> LoadCachedLudusaviGameTitles()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var db = LudusaviManifestParser.LoadIfCached();
+        if (!db.IsLoaded)
+        {
+            return set;
+        }
+
+        foreach (var g in db.Games)
+        {
+            if (!string.IsNullOrWhiteSpace(g.Name))
+            {
+                set.Add(g.Name);
+            }
+        }
+        return set;
+    }
+
+    public static DesktopIconClassification Classify(
+        string displayName,
+        IReadOnlyDictionary<string, string>? desktopFileIndex = null,
+        IReadOnlyDictionary<string, string>? learnedCache = null,
+        IReadOnlySet<string>? ludusaviGameTitles = null)
+    {
+        var trimmed = displayName.Trim();
+        var lower = trimmed.ToLowerInvariant();
         string? filePath = null;
         var ext = string.Empty;
         var lastWrite = DateTimeOffset.MinValue;
@@ -100,40 +190,209 @@ public static class DesktopIconClassifier
             catch { }
         }
 
+        // 0. Check learned / user-cached category first
+        if (learnedCache is not null &&
+            learnedCache.TryGetValue(trimmed, out var cachedCategory) &&
+            CategoryOrderMap.TryGetValue(cachedCategory, out var cachedOrder))
+        {
+            return new(cachedOrder, cachedCategory, cachedCategory, filePath, ext, lastWrite, IsConfidentMatch: true);
+        }
+
         // 1. System icons
-        if (MatchesAny(lower, SystemKeywords))
+        if (MatchesWordBoundary(lower, SystemKeywords))
             return new(1, "System", "System", filePath, ext, lastWrite);
 
         // 2. Game Launchers & Emulators
-        if (MatchesAny(lower, LauncherKeywords))
+        if (MatchesWordBoundary(lower, LauncherKeywords))
             return new(2, "Game Launchers", "Game Launchers", filePath, ext, lastWrite);
 
-        // 3. Games (.url Steam/Epic shortcuts OR known game names OR .lnk pointing into SteamLibrary/Games)
-        if (ext == ".url" || MatchesAny(lower, GameKeywords) || ShortcutPointsToGameFolder(filePath))
-            return new(3, "Games", "Games", filePath, ext, lastWrite);
+        // 3. Hardware & Utilities (checked BEFORE broad game rules so Surfshark/SIMSONN/UserBenchmark never misclassify!)
+        if (MatchesWordBoundary(lower, UtilityKeywords))
+            return new(8, "Hardware & Utilities", "Hardware & Utilities", filePath, ext, lastWrite);
 
         // 4. Browsers
-        if (MatchesAny(lower, BrowserKeywords))
+        if (MatchesWordBoundary(lower, BrowserKeywords))
             return new(4, "Browsers", "Browsers", filePath, ext, lastWrite);
 
         // 5. Social & Comms
-        if (MatchesAny(lower, SocialKeywords))
+        if (MatchesWordBoundary(lower, SocialKeywords))
             return new(5, "Social & Comms", "Social & Comms", filePath, ext, lastWrite);
 
         // 6. Creative & Media
-        if (MatchesAny(lower, CreativeKeywords))
+        if (MatchesWordBoundary(lower, CreativeKeywords))
             return new(6, "Creative & Media", "Creative & Media", filePath, ext, lastWrite);
 
         // 7. Dev & Productivity
-        if (MatchesAny(lower, DevProdKeywords))
+        if (MatchesWordBoundary(lower, DevProdKeywords))
             return new(7, "Dev & Productivity", "Dev & Productivity", filePath, ext, lastWrite);
 
-        // 8. Hardware & Utilities
-        if (MatchesAny(lower, UtilityKeywords))
-            return new(8, "Hardware & Utilities", "Hardware & Utilities", filePath, ext, lastWrite);
+        // 8. Games (Ludusavi 20k+ DB exact match OR .url shortcut OR known game title OR .lnk pointing to game folder)
+        if ((ludusaviGameTitles is not null && ludusaviGameTitles.Contains(trimmed)) ||
+            ext == ".url" ||
+            MatchesWordBoundary(lower, GameKeywords) ||
+            ShortcutPointsToGameFolder(filePath))
+        {
+            return new(3, "Games", "Games", filePath, ext, lastWrite);
+        }
 
-        // 9. Everything else (Files & Folders)
-        return new(9, "Files & Folders", "Files & Folders", filePath, ext, lastWrite);
+        // 9. Unknown -> Files & Folders (flagged IsConfidentMatch = false so online lookup can learn it!)
+        return new(9, "Files & Folders", "Files & Folders", filePath, ext, lastWrite, IsConfidentMatch: ext == "<DIR>");
+    }
+
+    /// <summary>
+    /// Looks up any unconfident/unknown desktop icon names online using Wikipedia &amp; DuckDuckGo Instant Answer API
+    /// (zero API key required), classifies them from their real description, and caches the result locally!
+    /// </summary>
+    public static async Task<(int LookedUp, int Learned)> LookupAndLearnUnknownIconsAsync(
+        IEnumerable<string> iconNames,
+        IProgress<string>? statusProgress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var desktopIndex = BuildDesktopFileIndex();
+        var learned = LoadLearnedCategories();
+        var ludusaviTitles = LoadCachedLudusaviGameTitles();
+
+        var unknowns = new List<string>();
+        foreach (var name in iconNames.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var cls = Classify(name, desktopIndex, learned, ludusaviTitles);
+            if (!cls.IsConfidentMatch && cls.Extension != "<DIR>")
+            {
+                unknowns.Add(name);
+            }
+        }
+
+        if (unknowns.Count == 0)
+        {
+            return (0, 0);
+        }
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("WinStateMigrator/1.0 (+https://github.com/EreaderSparrow/win-state-migrator)");
+
+        var learnedNow = 0;
+        for (var i = 0; i < unknowns.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var rawName = unknowns[i];
+            var cleanQuery = CleanAppNameForSearch(rawName);
+            statusProgress?.Report($"Identifying ({i + 1}/{unknowns.Count}): {rawName}...");
+
+            var summary = await FetchShortDescriptionAsync(http, cleanQuery, cancellationToken);
+            if (!string.IsNullOrWhiteSpace(summary))
+            {
+                var inferred = InferCategoryFromDescription(summary);
+                if (inferred is not null)
+                {
+                    learned[rawName] = inferred;
+                    learnedNow++;
+                }
+            }
+        }
+
+        if (learnedNow > 0)
+        {
+            SaveLearnedCategories(learned);
+        }
+
+        return (unknowns.Count, learnedNow);
+    }
+
+    private static async Task<string?> FetchShortDescriptionAsync(HttpClient http, string query, CancellationToken ct)
+    {
+        // 1. DuckDuckGo Instant Answer API (free, no key)
+        try
+        {
+            var ddgUrl = $"https://api.duckduckgo.com/?q={Uri.EscapeDataString(query)}&format=json&no_html=1&skip_disambig=1";
+            var json = await http.GetStringAsync(ddgUrl, ct);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("AbstractText", out var abs) && !string.IsNullOrWhiteSpace(abs.GetString()))
+            {
+                return abs.GetString();
+            }
+        }
+        catch { }
+
+        // 2. Wikipedia OpenSearch + Summary fallback (free, no key)
+        try
+        {
+            var searchUrl = $"https://en.wikipedia.org/w/api.php?action=opensearch&search={Uri.EscapeDataString(query)}&limit=1&namespace=0&format=json";
+            var json = await http.GetStringAsync(searchUrl, ct);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() >= 2)
+            {
+                var titles = doc.RootElement[1];
+                if (titles.GetArrayLength() > 0)
+                {
+                    var title = titles[0].GetString();
+                    if (!string.IsNullOrWhiteSpace(title))
+                    {
+                        var sumUrl = $"https://en.wikipedia.org/api/rest_v1/page/summary/{Uri.EscapeDataString(title)}";
+                        var sumJson = await http.GetStringAsync(sumUrl, ct);
+                        using var sumDoc = JsonDocument.Parse(sumJson);
+                        if (sumDoc.RootElement.TryGetProperty("extract", out var extEl))
+                        {
+                            return extEl.GetString();
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    public static string? InferCategoryFromDescription(string description)
+    {
+        var lower = description.ToLowerInvariant();
+
+        if (lower.Contains("video game") || lower.Contains("action game") || lower.Contains("racing game") ||
+            lower.Contains("role-playing game") || lower.Contains("first-person shooter") || lower.Contains("puzzle game") ||
+            lower.Contains("simulation game") || lower.Contains("multiplayer game") || lower.Contains("developed by"))
+        {
+            return "Games";
+        }
+
+        if (lower.Contains("web browser"))
+            return "Browsers";
+
+        if (lower.Contains("instant messaging") || lower.Contains("chat") || lower.Contains("voip") ||
+            lower.Contains("music streaming") || lower.Contains("social media"))
+        {
+            return "Social & Comms";
+        }
+
+        if (lower.Contains("video editor") || lower.Contains("video editing") || lower.Contains("3d computer graphics") ||
+            lower.Contains("audio editor") || lower.Contains("media player") || lower.Contains("streaming software") ||
+            lower.Contains("image editor") || lower.Contains("cad"))
+        {
+            return "Creative & Media";
+        }
+
+        if (lower.Contains("integrated development") || lower.Contains("source-code editor") || lower.Contains("game engine") ||
+            lower.Contains("download manager") || lower.Contains("bittorrent") || lower.Contains("version control") ||
+            lower.Contains("note-taking") || lower.Contains("productivity"))
+        {
+            return "Dev & Productivity";
+        }
+
+        if (lower.Contains("vpn") || lower.Contains("virtual private network") || lower.Contains("overclocking") ||
+            lower.Contains("benchmark") || lower.Contains("driver") || lower.Contains("system cleaner") ||
+            lower.Contains("hardware") || lower.Contains("utility") || lower.Contains("tweaking") ||
+            lower.Contains("equalizer") || lower.Contains("peripheral"))
+        {
+            return "Hardware & Utilities";
+        }
+
+        return null;
+    }
+
+    private static string CleanAppNameForSearch(string rawName)
+    {
+        var cleaned = Path.GetFileNameWithoutExtension(rawName);
+        cleaned = Regex.Replace(cleaned, @"\bv?\d+(\.\d+)+\b", "", RegexOptions.IgnoreCase);
+        return cleaned.Trim();
     }
 
     public static Dictionary<string, string> BuildDesktopFileIndex()
@@ -176,13 +435,22 @@ public static class DesktopIconClassifier
         return map;
     }
 
-    private static bool MatchesAny(string lowerName, string[] keywords)
+    private static bool MatchesWordBoundary(string lowerName, string[] keywords)
     {
         foreach (var kw in keywords)
         {
-            if (lowerName.Contains(kw, StringComparison.OrdinalIgnoreCase))
+            var idx = lowerName.IndexOf(kw, StringComparison.OrdinalIgnoreCase);
+            while (idx >= 0)
             {
-                return true;
+                var beforeOk = idx == 0 || !char.IsLetterOrDigit(lowerName[idx - 1]);
+                var afterIdx = idx + kw.Length;
+                var afterOk = afterIdx >= lowerName.Length || !char.IsLetterOrDigit(lowerName[afterIdx]);
+                if (beforeOk && afterOk)
+                {
+                    return true;
+                }
+
+                idx = lowerName.IndexOf(kw, idx + 1, StringComparison.OrdinalIgnoreCase);
             }
         }
         return false;
@@ -197,7 +465,6 @@ public static class DesktopIconClassifier
 
         try
         {
-            // Fast binary ASCII/UTF-16 scan of .lnk target path (zero COM dependency!)
             var bytes = File.ReadAllBytes(path);
             var ascii = Encoding.Latin1.GetString(bytes);
             return ascii.Contains("steamapps", StringComparison.OrdinalIgnoreCase) ||

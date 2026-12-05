@@ -197,6 +197,8 @@ public static class DisplayLayoutService
         }
 
         var fileIndex = DesktopIconClassifier.BuildDesktopFileIndex();
+        var learnedCache = DesktopIconClassifier.LoadLearnedCategories();
+        var ludusaviTitles = DesktopIconClassifier.LoadCachedLudusaviGameTitles();
         var movedRecords = new List<DesktopFolderGroupRecord>();
         var createdFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -222,7 +224,7 @@ public static class DisplayLayoutService
             }
 
             var stem = Path.GetFileNameWithoutExtension(fileName);
-            var cls = DesktopIconClassifier.Classify(stem, fileIndex);
+            var cls = DesktopIconClassifier.Classify(stem, fileIndex, learnedCache, ludusaviTitles);
             if (cls.CategoryOrder == 1) // Never move System items
             {
                 continue;
@@ -567,6 +569,8 @@ public static class DisplayLayoutService
                             ?? currentMonitors[0];
 
             var desktopFileIndex = DesktopIconClassifier.BuildDesktopFileIndex();
+            var learnedCache = DesktopIconClassifier.LoadLearnedCategories();
+            var ludusaviTitles = DesktopIconClassifier.LoadCachedLudusaviGameTitles();
             var classified = new List<(int Index, string Name, DesktopIconClassification Info, int SavedOrder)>(currentIcons.Count);
 
             var savedRank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -578,7 +582,7 @@ public static class DisplayLayoutService
             for (var i = 0; i < currentIcons.Count; i++)
             {
                 var iconName = currentIcons[i].Name;
-                var info = DesktopIconClassifier.Classify(iconName, desktopFileIndex);
+                var info = DesktopIconClassifier.Classify(iconName, desktopFileIndex, learnedCache, ludusaviTitles);
                 var rank = savedRank.TryGetValue(iconName, out var r) ? r : int.MaxValue;
                 classified.Add((i, iconName, info, rank));
             }

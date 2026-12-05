@@ -92,6 +92,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         MoveIconsToTargetMonitorNowCommand = new AsyncRelayCommand(MoveIconsToTargetMonitorNowAsync, () => !_shell.IsBusy && SelectedTargetMonitor is not null, _shell.HandleUnhandledError);
         GroupIntoFoldersCommand = new AsyncRelayCommand(GroupIntoFoldersAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
         UngroupFoldersCommand = new AsyncRelayCommand(UngroupFoldersAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
+        SmartLookupIconsCommand = new AsyncRelayCommand(SmartLookupAndArrangeAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
 
         RefreshMonitors();
         ReloadSavedProfiles();
@@ -110,6 +111,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand MoveIconsToTargetMonitorNowCommand { get; }
     public AsyncRelayCommand GroupIntoFoldersCommand { get; }
     public AsyncRelayCommand UngroupFoldersCommand { get; }
+    public AsyncRelayCommand SmartLookupIconsCommand { get; }
 
     public string NewProfileName
     {
@@ -205,6 +207,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         MoveIconsToTargetMonitorNowCommand.RaiseCanExecuteChanged();
         GroupIntoFoldersCommand.RaiseCanExecuteChanged();
         UngroupFoldersCommand.RaiseCanExecuteChanged();
+        SmartLookupIconsCommand.RaiseCanExecuteChanged();
     }
 
     public void RefreshMonitors()
@@ -332,6 +335,30 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "DisplayLayout", StatusText));
             });
         });
+    }
+
+    private async Task SmartLookupAndArrangeAsync()
+    {
+        await _shell.ExecuteManagedOperationAsync("Looking Up Unknown Desktop Icons Online", async token =>
+        {
+            var icons = await Task.Run(DisplayLayoutService.CaptureDesktopIcons, token);
+            var progress = new Progress<string>(msg => _shell.SetStatusPhase("Smart Icon Lookup", msg));
+            var (lookedUp, learned) = await DesktopIconClassifier.LookupAndLearnUnknownIconsAsync(
+                icons.Select(i => i.Name),
+                progress,
+                token);
+
+            _shell.RunOnUiThread(() =>
+            {
+                var msg = lookedUp == 0
+                    ? "All desktop icons are already confidently classified! Re-arranging now..."
+                    : $"Looked up {lookedUp} unknown icon(s) online and learned {learned} new category mapping(s) (saved locally). Re-arranging now...";
+                StatusText = msg;
+                _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "IconLookup", msg));
+            });
+        });
+
+        await MoveIconsToTargetMonitorNowAsync();
     }
 
     private async Task GroupIntoFoldersAsync()

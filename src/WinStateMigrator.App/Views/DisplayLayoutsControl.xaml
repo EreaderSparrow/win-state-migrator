@@ -100,7 +100,7 @@
                     <ComboBox Grid.Column="3" ItemsSource="{x:Static vm:DisplayLayoutsViewModel.IconSortOptions}" SelectedItem="{Binding SelectedIconSort}" DisplayMemberPath="Label" />
                 </Grid>
 
-                <!-- Line 3: Checkboxes + Quick Actions (Arrange Now, Group into Folders, Save Profile) -->
+                <!-- Line 3: Checkboxes + Quick Actions (Smart Lookup, Group into Folders, Arrange Now, Save Profile) -->
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -108,48 +108,59 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <CheckBox Content="Desktop Icons" IsChecked="{Binding IncludeIcons}" Margin="0,0,14,0" />
+                        <CheckBox Content="Desktop Icons" IsChecked="{Binding IncludeIcons}" Margin="0,0,12,0" />
                         <CheckBox Content="Open App Windows" IsChecked="{Binding IncludeWindows}" />
                     </StackPanel>
 
                     <Button Grid.Column="1"
+                            Content="Smart Lookup Icons"
+                            Command="{Binding SmartLookupIconsCommand}"
+                            Background="#1E3A5F"
+                            BorderBrush="#60A5FA"
+                            Foreground="#E5E7EB"
+                            Padding="11,7"
+                            Margin="0,0,6,0"
+                            ToolTip="Searches online (Wikipedia/DuckDuckGo) + PCGamingWiki DB to identify unknown desktop apps, caches them locally, and re-arranges your desktop!" />
+
+                    <Button Grid.Column="2"
                             Content="Group Into Folders"
                             Command="{Binding GroupIntoFoldersCommand}"
                             Background="#252A36"
                             BorderBrush="#3B4458"
-                            Padding="11,7"
+                            Padding="10,7"
                             Margin="0,0,6,0"
-                            ToolTip="Moves desktop shortcuts into clean category folders (Games, Launchers, Browsers, Social, Creative, Dev, Utilities) — 100% reversible!" />
+                            ToolTip="Moves desktop shortcuts into clean category folders — 100% reversible!" />
 
-                    <Button Grid.Column="2"
+                    <Button Grid.Column="3"
                             Content="Ungroup"
                             Command="{Binding UngroupFoldersCommand}"
                             Background="#252A36"
                             BorderBrush="#3B4458"
-                            Padding="10,7"
-                            Margin="0,0,8,0"
+                            Padding="9,7"
+                            Margin="0,0,6,0"
                             ToolTip="Restores grouped category folders back onto the root Desktop" />
 
-                    <Button Grid.Column="3"
+                    <Button Grid.Column="4"
                             Content="Arrange Icons Now"
                             Command="{Binding MoveIconsToTargetMonitorNowCommand}"
                             Background="#24324D"
                             BorderBrush="#3B82F6"
                             Foreground="#FFFFFF"
-                            Padding="13,7"
-                            Margin="0,0,8,0" />
+                            Padding="12,7"
+                            Margin="0,0,6,0" />
 
-                    <Button Grid.Column="4"
+                    <Button Grid.Column="5"
                             Content="Save Profile"
                             Command="{Binding SaveCurrentProfileCommand}"
                             Background="#2563EB"
                             Foreground="#FFFFFF"
                             BorderBrush="#3B82F6"
                             FontWeight="SemiBold"
-                            Padding="16,7" />
+                            Padding="15,7" />
                 </Grid>
             </StackPanel>
         </Border>
