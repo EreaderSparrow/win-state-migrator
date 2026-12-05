@@ -1,0 +1,236 @@
+# WinState Migrator — Curated App, Game, Emulator & Dev Tool Signature Database
+# Supported path tokens:
+#   %USERPROFILE%, %APPDATA%, %LOCALAPPDATA%, %LOCALLOW%, %DOCUMENTS%, %PROGRAMDATA%, %SAVEDGAMES%
+
+[global_ignore]
+# Ephemeral cache/temp directories excluded across all AppData scans unless disabled
+directories = [
+  "Cache",
+  "Code Cache",
+  "GPUCache",
+  "DawnCache",
+  "DawnWebGPUCache",
+  "DawnGraphiteCache",
+  "CrashDumps",
+  "Crashpad",
+  "Temp",
+  "tmp",
+  "logs",
+  "Logs",
+  "shader_cache",
+  "ShaderCache",
+  "DXCache",
+  "GLCache",
+  "D3DSCache",
+  "Service Worker",
+  "blob_storage",
+  "IndexedDB",
+  "Session Storage",
+  "Local Storage",
+  "WebStorage",
+  "Network/Cache",
+  "CachedData",
+  "CachedExtensionVSIXs",
+  "node_modules",
+  ".cache"
+]
+# Binary extensions skipped during Config-Only Overlay restore
+binary_extensions = [".exe", ".dll", ".sys", ".msi", ".msix", ".pdb", ".so", ".dylib"]
+
+[[signatures]]
+id = "bakkesmod"
+name = "BakkesMod (Rocket League)"
+category = "Mods & Games"
+paths = ["%APPDATA%\\bakkesmod\\bakkesmod"]
+include_globs = ["cfg/**", "data/**", "plugins/settings/**"]
+exclude_globs = ["bakkesmod.log", "plugins/*.dll"]
+registry_keys = []
+repath_extensions = [".cfg", ".json"]
+
+[[signatures]]
+id = "vortex"
+name = "Vortex Mod Manager"
+category = "Mods & Games"
+paths = ["%APPDATA%\\Vortex"]
+exclude_globs = ["temp/**", "Cache/**", "GPUCache/**", "Code Cache/**", "*.log"]
+registry_keys = []
+repath_extensions = [".json"]
+
+[[signatures]]
+id = "mod-organizer-2"
+name = "Mod Organizer 2"
+category = "Mods & Games"
+paths = ["%LOCALAPPDATA%\\ModOrganizer"]
+exclude_globs = ["**/webcache/**", "**/logs/**", "**/crashDumps/**"]
+registry_keys = []
+repath_extensions = [".ini"]
+
+[[signatures]]
+id = "rpcs3"
+name = "RPCS3 (PS3 Emulator)"
+category = "Emulators"
+paths = ["%APPDATA%\\rpcs3"]
+include_globs = ["config.yml", "config/**", "dev_hdd0/home/**/savedata/**", "input_configs/**"]
+exclude_globs = ["cache/**", "shaderlog/**", "*.log"]
+registry_keys = []
+repath_extensions = [".yml", ".ini"]
+
+[[signatures]]
+id = "pcsx2"
+name = "PCSX2 (PS2 Emulator)"
+category = "Emulators"
+paths = ["%DOCUMENTS%\\PCSX2"]
+include_globs = ["inis/**", "memcards/**", "sstates/**", "cheats/**", "bios/**"]
+exclude_globs = ["cache/**", "logs/**"]
+registry_keys = []
+repath_extensions = [".ini"]
+
+[[signatures]]
+id = "dolphin"
+name = "Dolphin Emulator"
+category = "Emulators"
+paths = ["%APPDATA%\\Dolphin Emulator", "%DOCUMENTS%\\Dolphin Emulator"]
+include_globs = ["Config/**", "GC/**", "Wii/title/**", "StateSaves/**", "GameSettings/**"]
+exclude_globs = ["Cache/**", "ShaderCache/**", "Logs/**"]
+registry_keys = []
+repath_extensions = [".ini"]
+
+[[signatures]]
+id = "ryujinx"
+name = "Ryujinx (Switch Emulator)"
+category = "Emulators"
+paths = ["%APPDATA%\\Ryujinx"]
+include_globs = ["Config.json", "bis/user/save/**", "system/**", "mods/**"]
+exclude_globs = ["games/**/cache/**", "Logs/**"]
+registry_keys = []
+repath_extensions = [".json"]
+
+[[signatures]]
+id = "minecraft"
+name = "Minecraft (Java Edition)"
+category = "Mods & Games"
+paths = ["%APPDATA%\\.minecraft"]
+include_globs = ["saves/**", "options.txt", "servers.dat", "resourcepacks/**", "shaderpacks/**", "config/**"]
+exclude_globs = ["logs/**", "crash-reports/**", "webcache2/**", "assets/**"]
+registry_keys = []
+repath_extensions = [".txt", ".json"]
+
+[[signatures]]
+id = "cyberpunk-2077"
+name = "Cyberpunk 2077"
+category = "Mods & Games"
+paths = ["%SAVEDGAMES%\\CD Projekt Red\\Cyberpunk 2077", "%LOCALAPPDATA%\\CD Projekt Red\\Cyberpunk 2077"]
+exclude_globs = ["cache/**"]
+registry_keys = []
+repath_extensions = [".json", ".ini"]
+
+[[signatures]]
+id = "elden-ring"
+name = "Elden Ring"
+category = "Mods & Games"
+paths = ["%APPDATA%\\EldenRing"]
+exclude_globs = []
+registry_keys = []
+repath_extensions = [".xml"]
+
+[[signatures]]
+id = "obs-studio"
+name = "OBS Studio"
+category = "Creative & Streaming"
+paths = ["%APPDATA%\\obs-studio"]
+include_globs = ["basic/**", "global.ini", "plugin_config/**"]
+exclude_globs = ["logs/**", "crashes/**", "profiler_data/**", "plugin_config/obs-browser/Cache/**"]
+registry_keys = []
+repath_extensions = [".json", ".ini"]
+
+[[signatures]]
+id = "vscode"
+name = "Visual Studio Code"
+category = "Developer Tools"
+paths = ["%APPDATA%\\Code\\User"]
+include_globs = ["settings.json", "keybindings.json", "snippets/**", "profiles/**"]
+exclude_globs = ["workspaceStorage/**", "globalStorage/state.vscdb.backup"]
+registry_keys = []
+repath_extensions = [".json"]
+
+[[signatures]]
+id = "cursor"
+name = "Cursor IDE"
+category = "Developer Tools"
+paths = ["%APPDATA%\\Cursor\\User"]
+include_globs = ["settings.json", "keybindings.json", "snippets/**"]
+exclude_globs = ["workspaceStorage/**"]
+registry_keys = []
+repath_extensions = [".json"]
+
+[[signatures]]
+id = "windows-terminal"
+name = "Windows Terminal"
+category = "Developer Tools"
+paths = ["%LOCALAPPDATA%\\Packages\\Microsoft.WindowsTerminal_8wekyb3d8bbwe\\LocalState"]
+include_globs = ["settings.json"]
+exclude_globs = []
+registry_keys = []
+repath_extensions = [".json"]
+
+[[signatures]]
+id = "powershell-profiles"
+name = "PowerShell Profiles"
+category = "Developer Tools"
+paths = ["%DOCUMENTS%\\PowerShell", "%DOCUMENTS%\\WindowsPowerShell"]
+include_globs = ["*.ps1"]
+exclude_globs = []
+registry_keys = []
+repath_extensions = [".ps1"]
+
+[[signatures]]
+id = "dev-dotfiles"
+name = "Developer Dotfiles & SSH/Git/Cloud"
+category = "Developer Tools"
+paths = [
+  "%USERPROFILE%\\.ssh",
+  "%USERPROFILE%\\.gitconfig",
+  "%USERPROFILE%\\.gnupg",
+  "%USERPROFILE%\\.aws",
+  "%USERPROFILE%\\.kube",
+  "%USERPROFILE%\\.config"
+]
+exclude_globs = ["**/Cache/**", "**/cache/**"]
+registry_keys = []
+repath_extensions = [".gitconfig", ".json", ".toml", ".yaml", ".yml", ".ini"]
+
+[[signatures]]
+id = "putty"
+name = "PuTTY Sessions & Settings"
+category = "Windows Utilities"
+paths = []
+registry_keys = ["HKCU\\Software\\SimonTatham\\PuTTY"]
+repath_extensions = []
+
+[[signatures]]
+id = "sharex"
+name = "ShareX"
+category = "Windows Utilities"
+paths = ["%DOCUMENTS%\\ShareX"]
+include_globs = ["ApplicationConfig.json", "HotkeysConfig.json", "UploadersConfig.json", "History.json"]
+exclude_globs = ["Logs/**", "Screenshots/**"]
+registry_keys = []
+repath_extensions = [".json"]
+
+[[signatures]]
+id = "7zip"
+name = "7-Zip Settings"
+category = "Windows Utilities"
+paths = []
+registry_keys = ["HKCU\\Software\\7-Zip"]
+repath_extensions = []
+
+[[signatures]]
+id = "everything-search"
+name = "Voidtools Everything"
+category = "Windows Utilities"
+paths = ["%APPDATA%\\Everything"]
+include_globs = ["Everything.ini", "Filters.csv", "Bookmarks.csv"]
+exclude_globs = ["*.db"]
+registry_keys = []
+repath_extensions = [".ini"]

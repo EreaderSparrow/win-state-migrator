@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/EreaderSparrow/win-state-migrator/schemas/manifest.schema.json",
+  "title": "WinState Migrator Backup Manifest",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "snapshotId",
+    "createdUtc",
+    "sourceMachine",
+    "compression",
+    "files",
+    "registryKeys"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "snapshotId": {
+      "type": "string",
+      "description": "Unique identifier for this backup snapshot (e.g., 2026-12-04T210000Z)."
+    },
+    "createdUtc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sourceMachine": {
+      "type": "object",
+      "required": ["machineName", "userName", "osVersion", "tokens"],
+      "properties": {
+        "machineName": { "type": "string" },
+        "userName": { "type": "string" },
+        "osVersion": { "type": "string" },
+        "tokens": {
+          "type": "object",
+          "description": "Original resolved paths for environment tokens on the source machine (used for safe re-pathing during restore).",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "compression": {
+      "type": "string",
+      "enum": ["none", "zstd"]
+    },
+    "installedAppsFile": {
+      "type": ["string", "null"],
+      "description": "Relative path to installed_apps.json if exported."
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["relativeArchivePath", "tokenizedDestination", "category", "sizeBytes", "lastWriteUtc", "sha256"],
+        "properties": {
+          "relativeArchivePath": { "type": "string" },
+          "tokenizedDestination": { "type": "string" },
+          "signatureId": { "type": ["string", "null"] },
+          "category": { "type": "string" },
+          "sizeBytes": { "type": "integer", "minimum": 0 },
+          "lastWriteUtc": { "type": "string", "format": "date-time" },
+          "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+          "usedVss": { "type": "boolean", "default": false },
+          "repathEligible": { "type": "boolean", "default": false }
+        }
+      }
+    },
+    "registryKeys": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["keyPath", "signatureId", "values"],
+        "properties": {
+          "keyPath": { "type": "string" },
+          "signatureId": { "type": ["string", "null"] },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "kind", "data"],
+              "properties": {
+                "name": { "type": "string" },
+                "kind": { "type": "string", "enum": ["String", "ExpandString", "DWord", "QWord", "Binary", "MultiString"] },
+                "data": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

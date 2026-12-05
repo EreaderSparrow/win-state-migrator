@@ -1,0 +1,35 @@
+<Window x:Class="WinStateMigrator.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="WinState Migrator"
+        Height="680"
+        Width="1040"
+        WindowStartupLocation="CenterScreen">
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,20">
+            <TextBlock Text="WinState Migrator" FontSize="26" FontWeight="SemiBold" />
+            <TextBlock Text="Reinstall-safe Windows user state, app config, game save &amp; registry backup utility"
+                       Opacity="0.7" Margin="0,4,0,0" />
+        </StackPanel>
+
+        <TabControl Grid.Row="1">
+            <TabItem Header="Backup System State">
+                <StackPanel Margin="16">
+                    <TextBlock Text="Ready to scan user profile, AppData, signatures.toml targets, and HKCU registry keys."
+                               Opacity="0.85" />
+                </StackPanel>
+            </TabItem>
+            <TabItem Header="Restore to This PC">
+                <StackPanel Margin="16">
+                    <TextBlock Text="Select a snapshot directory containing manifest.json to preview a dry-run diff and smart restore."
+                               Opacity="0.85" />
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</Window>
