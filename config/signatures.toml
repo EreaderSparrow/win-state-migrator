@@ -234,3 +234,91 @@ include_globs = ["Everything.ini", "Filters.csv", "Bookmarks.csv"]
 exclude_globs = ["*.db"]
 registry_keys = []
 repath_extensions = [".ini"]
+
+[[signatures]]
+id = "yuzu"
+name = "Yuzu (Switch Emulator)"
+category = "Emulators"
+paths = ["%APPDATA%\\yuzu"]
+include_globs = ["config/**", "keys/**", "nand/user/save/**", "load/**"]
+exclude_globs = ["shader/**", "log/**", "cache/**", "*.log"]
+registry_keys = []
+repath_extensions = [".ini", ".json"]
+
+[[signatures]]
+id = "discord"
+name = "Discord Settings"
+category = "Browsers & Comms"
+paths = ["%APPDATA%\\discord"]
+include_globs = ["settings.json"]
+exclude_globs = ["Cache/**", "Code Cache/**", "GPUCache/**"]
+registry_keys = []
+repath_extensions = [".json"]
+
+[[signatures]]
+id = "chrome-bookmarks"
+name = "Google Chrome (Bookmarks & Preferences)"
+category = "Browsers & Comms"
+paths = ["%LOCALAPPDATA%\\Google\\Chrome\\User Data\\Default"]
+include_globs = ["Bookmarks", "Bookmarks.bak", "Preferences", "Secure Preferences", "Local Extension Settings/**"]
+exclude_globs = ["Cache/**", "Code Cache/**", "GPUCache/**", "Service Worker/**"]
+registry_keys = []
+repath_extensions = []
+
+[[signatures]]
+id = "edge-bookmarks"
+name = "Microsoft Edge (Bookmarks & Preferences)"
+category = "Browsers & Comms"
+paths = ["%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\Default"]
+include_globs = ["Bookmarks", "Bookmarks.bak", "Preferences", "Local Extension Settings/**"]
+exclude_globs = ["Cache/**", "Code Cache/**", "GPUCache/**", "Service Worker/**"]
+registry_keys = []
+repath_extensions = []
+
+[[signatures]]
+id = "brave-bookmarks"
+name = "Brave Browser (Bookmarks & Preferences)"
+category = "Browsers & Comms"
+paths = ["%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\Default"]
+include_globs = ["Bookmarks", "Bookmarks.bak", "Preferences", "Local Extension Settings/**"]
+exclude_globs = ["Cache/**", "Code Cache/**", "GPUCache/**", "Service Worker/**"]
+registry_keys = []
+repath_extensions = []
+
+[[signatures]]
+id = "firefox-profiles"
+name = "Mozilla Firefox (Bookmarks, Prefs & Add-ons)"
+category = "Browsers & Comms"
+paths = ["%APPDATA%\\Mozilla\\Firefox\\Profiles"]
+include_globs = ["**/places.sqlite", "**/prefs.js", "**/user.js", "**/addons.json", "**/containers.json", "**/extension-preferences.json", "**/handlers.json"]
+exclude_globs = ["**/cache2/**", "**/startupCache/**", "**/storage/default/**", "**/shader-cache/**"]
+registry_keys = []
+repath_extensions = [".js", ".json"]
+
+[[signatures]]
+id = "notepadplusplus"
+name = "Notepad++"
+category = "Developer Tools"
+paths = ["%APPDATA%\\Notepad++"]
+include_globs = ["config.xml", "shortcuts.xml", "langs.xml", "stylers.xml", "session.xml", "contextMenu.xml", "userDefineLangs/**", "backup/**"]
+exclude_globs = ["plugins/*.dll"]
+registry_keys = []
+repath_extensions = [".xml"]
+
+[[signatures]]
+id = "winscp"
+name = "WinSCP Sessions & Config"
+category = "Windows Utilities"
+paths = ["%APPDATA%\\WinSCP.ini"]
+exclude_globs = []
+registry_keys = ["HKCU\\Software\\Martin Prikryl\\WinSCP 2"]
+repath_extensions = [".ini"]
+
+[[signatures]]
+id = "msi-afterburner-reshade"
+name = "ReShade & MSI Afterburner Profiles"
+category = "Mods & Games"
+paths = ["%USERPROFILE%\\ReShade-Presets", "%APPDATA%\\ReShade"]
+exclude_globs = ["**/*.log"]
+registry_keys = ["HKCU\\Software\\MSI\\Afterburner"]
+repath_extensions = [".ini"]

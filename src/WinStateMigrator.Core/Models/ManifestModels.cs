@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace WinStateMigrator.Core.Models;
 
 public sealed record BackupManifest(
@@ -8,7 +11,18 @@ public sealed record BackupManifest(
     string Compression,
     string? InstalledAppsFile,
     List<ManifestFileEntry> Files,
-    List<ManifestRegistryKey> RegistryKeys);
+    List<ManifestRegistryKey> RegistryKeys)
+{
+    public const string CurrentSchemaVersion = "1.0.0";
+
+    public static JsonSerializerOptions JsonOptions { get; } = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never
+    };
+}
 
 public sealed record SourceMachineInfo(
     string MachineName,

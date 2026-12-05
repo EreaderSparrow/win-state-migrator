@@ -1,0 +1,298 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Text;
+using System.Windows;
+using Microsoft.Win32;
+using WinStateMigrator.App.Infrastructure;
+using WinStateMigrator.Core.Models;
+using WinStateMigrator.Core.Services;
+
+namespace WinStateMigrator.App.ViewModels;
+
+public sealed class MainViewModel : ObservableObject, IDisposable
+{
+    private CancellationTokenSource? _activeCts;
+    private bool _isBusy;
+    private double _progressPercent;
+    private bool _isIndeterminate;
+    private string _currentPhase = "Idle";
+    private string _currentItem = "Ready — 100% offline, zero telemetry.";
+    private string _throughputText = "0.0 MB/s";
+    private string _countersText = "0 / 0 files";
+    private int _vssCount;
+    private int _skippedWarningCount;
+
+    public MainViewModel()
+    {
+        IsElevated = ElevationHelper.IsProcessElevated();
+        MachineContextBadge = $"{Environment.UserName}@{Environment.MachineName}";
+        ElevationBadgeText = IsElevated ? "Administrator (VSS Enabled)" : "Standard User (Shared-Read Mode)";
+
+        AuditLogs = [];
+        Backup = new BackupViewModel(this);
+        Restore = new RestoreViewModel(this);
+
+        RelaunchAsAdminCommand = new RelayCommand(RelaunchElevated, () => !IsElevated && !IsBusy);
+        CancelOperationCommand = new RelayCommand(CancelActiveOperation, () => IsBusy);
+        ExportAuditLogCommand = new AsyncRelayCommand(ExportAuditLogAsync, () => AuditLogs.Count > 0, HandleUnhandledError);
+        ClearAuditLogCommand = new RelayCommand(() =>
+        {
+            AuditLogs.Clear();
+            ExportAuditLogCommand.RaiseCanExecuteChanged();
+        }, () => AuditLogs.Count > 0 && !IsBusy);
+
+        AppendLog(new AuditLogEntry(
+            DateTimeOffset.UtcNow,
+            AuditSeverity.Info,
+            "Startup",
+            IsElevated
+                ? "WinState Migrator running with Administrator privileges (Volume Shadow Copy ready for locked files)."
+                : "WinState Migrator running in Standard User mode. Click 'Relaunch as Admin' if you need VSS for exclusively locked browser/SQLite files."));
+    }
+
+    public BackupViewModel Backup { get; }
+    public RestoreViewModel Restore { get; }
+    public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
+
+    public bool IsElevated { get; }
+    public string MachineContextBadge { get; }
+    public string ElevationBadgeText { get; }
+
+    public RelayCommand RelaunchAsAdminCommand { get; }
+    public RelayCommand CancelOperationCommand { get; }
+    public AsyncRelayCommand ExportAuditLogCommand { get; }
+    public RelayCommand ClearAuditLogCommand { get; }
+
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (SetProperty(ref _isBusy, value))
+            {
+                RelaunchAsAdminCommand.RaiseCanExecuteChanged();
+                CancelOperationCommand.RaiseCanExecuteChanged();
+                ClearAuditLogCommand.RaiseCanExecuteChanged();
+                Backup.RefreshCommandStates();
+                Restore.RefreshCommandStates();
+            }
+        }
+    }
+
+    public double ProgressPercent
+    {
+        get => _progressPercent;
+        private set => SetProperty(ref _progressPercent, value);
+    }
+
+    public bool IsIndeterminate
+    {
+        get => _isIndeterminate;
+        private set => SetProperty(ref _isIndeterminate, value);
+    }
+
+    public string CurrentPhase
+    {
+        get => _currentPhase;
+        private set => SetProperty(ref _currentPhase, value);
+    }
+
+    public string CurrentItem
+    {
+        get => _currentItem;
+        private set => SetProperty(ref _currentItem, value);
+    }
+
+    public string ThroughputText
+    {
+        get => _throughputText;
+        private set => SetProperty(ref _throughputText, value);
+    }
+
+    public string CountersText
+    {
+        get => _countersText;
+        private set => SetProperty(ref _countersText, value);
+    }
+
+    public int VssCount
+    {
+        get => _vssCount;
+        private set => SetProperty(ref _vssCount, value);
+    }
+
+    public int SkippedWarningCount
+    {
+        get => _skippedWarningCount;
+        private set => SetProperty(ref _skippedWarningCount, value);
+    }
+
+    public async Task ExecuteManagedOperationAsync(string operationTitle, Func<CancellationToken, Task> work)
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        _activeCts = new CancellationTokenSource();
+        IsBusy = true;
+        IsIndeterminate = true;
+        ProgressPercent = 0;
+        CurrentPhase = operationTitle;
+        CurrentItem = "Starting...";
+        ThroughputText = "0.0 MB/s";
+
+        try
+        {
+            await work(_activeCts.Token);
+            if (!_activeCts.IsCancellationRequested)
+            {
+                ProgressPercent = 100;
+                CurrentPhase = "Ready";
+                CurrentItem = $"{operationTitle} completed.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            CurrentPhase = "Cancelled";
+            CurrentItem = $"{operationTitle} was cancelled by user.";
+            AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Warning, "Cancelled", CurrentItem));
+        }
+        catch (Exception ex)
+        {
+            HandleUnhandledError(ex);
+        }
+        finally
+        {
+            IsIndeterminate = false;
+            _activeCts.Dispose();
+            _activeCts = null;
+            IsBusy = false;
+        }
+    }
+
+    public IProgress<OperationProgress> CreateProgressReporter() =>
+        new Progress<OperationProgress>(p =>
+        {
+            IsIndeterminate = p.TotalFiles <= 0;
+            ProgressPercent = p.TotalFiles > 0 ? (p.ProcessedFiles * 100.0) / p.TotalFiles : 0;
+            CurrentPhase = p.Phase;
+            CurrentItem = string.IsNullOrWhiteSpace(p.CurrentItem) ? CurrentItem : p.CurrentItem;
+            ThroughputText = $"{p.ThroughputMegabytesPerSec:F1} MB/s";
+            CountersText = $"{p.ProcessedFiles:N0} / {p.TotalFiles:N0} files";
+            VssCount = p.VssFilesRead;
+            SkippedWarningCount = p.SkippedLockedFiles;
+
+            if (p.LatestLog is not null)
+            {
+                AppendLog(p.LatestLog);
+            }
+        });
+
+    public void SetStatusPhase(string phase, string detail)
+    {
+        RunOnUiThread(() =>
+        {
+            CurrentPhase = phase;
+            CurrentItem = detail;
+        });
+    }
+
+    public void AppendLog(AuditLogEntry entry)
+    {
+        RunOnUiThread(() =>
+        {
+            AuditLogs.Insert(0, new AuditLogItemViewModel(
+                TimeText: entry.Timestamp.ToLocalTime().ToString("HH:mm:ss"),
+                Severity: entry.Severity,
+                SeverityLabel: entry.Severity.ToString().ToUpperInvariant(),
+                Stage: entry.Stage,
+                Message: entry.Message,
+                TargetPath: entry.TargetPath));
+
+            while (AuditLogs.Count > 1000)
+            {
+                AuditLogs.RemoveAt(AuditLogs.Count - 1);
+            }
+
+            ExportAuditLogCommand.RaiseCanExecuteChanged();
+            ClearAuditLogCommand.RaiseCanExecuteChanged();
+        });
+    }
+
+    public void HandleUnhandledError(Exception ex)
+    {
+        AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Error, "Error", ex.Message));
+        RunOnUiThread(() =>
+        {
+            CurrentPhase = "Error";
+            CurrentItem = ex.Message;
+            MessageBox.Show(ex.Message, "WinState Migrator Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        });
+    }
+
+    public void RunOnUiThread(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            dispatcher.Invoke(action);
+        }
+    }
+
+    private void CancelActiveOperation()
+    {
+        _activeCts?.Cancel();
+    }
+
+    private void RelaunchElevated()
+    {
+        if (ElevationHelper.TryRelaunchAsAdministrator())
+        {
+            Application.Current?.Shutdown();
+        }
+    }
+
+    private async Task ExportAuditLogAsync()
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Export Audit Report Log",
+            FileName = "restore_report.log",
+            Filter = "Log Files (*.log)|*.log|Text Files (*.txt)|*.txt|All Files (*.*)|*.*"
+        };
+
+        if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FileName))
+        {
+            return;
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"# WinState Migrator Audit Log — Exported {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
+        sb.AppendLine(new string('=', 80));
+
+        foreach (var item in AuditLogs.Reverse())
+        {
+            sb.AppendFormat("[{0}] [{1,-8}] [{2,-10}] {3}", item.TimeText, item.SeverityLabel, item.Stage, item.Message);
+            if (!string.IsNullOrWhiteSpace(item.TargetPath))
+            {
+                sb.Append(" | ").Append(item.TargetPath);
+            }
+            sb.AppendLine();
+        }
+
+        await File.WriteAllTextAsync(dialog.FileName, sb.ToString(), Encoding.UTF8);
+        AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "Export", $"Exported audit report to '{dialog.FileName}'.", dialog.FileName));
+    }
+
+    public void Dispose()
+    {
+        _activeCts?.Cancel();
+        _activeCts?.Dispose();
+        Restore.Dispose();
+    }
+}

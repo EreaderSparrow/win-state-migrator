@@ -1,7 +1,87 @@
+using System.IO;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace WinStateMigrator.App;
 
 public partial class App : Application
 {
+    protected override async void OnStartup(StartupEventArgs e)
+    {
+        DispatcherUnhandledException += (_, args) =>
+        {
+            var logPath = Path.Combine(Path.GetTempPath(), "WinStateMigrator_crash.log");
+            File.WriteAllText(logPath, args.Exception.ToString());
+        };
+
+        base.OnStartup(e);
+
+        var idx = Array.FindIndex(e.Args, a => a.Equals("--self-test-render", StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0 && idx + 1 < e.Args.Length)
+        {
+            var backupPng = e.Args[idx + 1];
+            var restorePng = idx + 2 < e.Args.Length ? e.Args[idx + 2] : null;
+
+            try
+            {
+                var window = new MainWindow();
+                MainWindow = window;
+                window.Show();
+
+                if (window.DataContext is ViewModels.MainViewModel vm)
+                {
+                    await vm.Backup.ScanSystemAsync();
+                }
+
+                window.UpdateLayout();
+                await Task.Delay(250);
+                window.UpdateLayout();
+                await SaveWindowPngAsync(window, backupPng);
+
+                if (!string.IsNullOrWhiteSpace(restorePng))
+                {
+                    window.PrimaryTabs.SelectedIndex = 1;
+                    window.UpdateLayout();
+                    await Task.Delay(200);
+                    window.UpdateLayout();
+                    await SaveWindowPngAsync(window, restorePng);
+                }
+
+                window.Close();
+                Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(backupPng + ".err.txt", ex.ToString());
+                Shutdown(2);
+            }
+
+            return;
+        }
+
+        var mainWindow = new MainWindow();
+        MainWindow = mainWindow;
+        mainWindow.Show();
+    }
+
+    private static async Task SaveWindowPngAsync(Window window, string outputPath)
+    {
+        var width = (int)Math.Max(window.ActualWidth, 1280);
+        var height = (int)Math.Max(window.ActualHeight, 840);
+
+        var rtb = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(window);
+
+        var dir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(rtb));
+        await using var fs = File.Create(outputPath);
+        encoder.Save(fs);
+    }
 }

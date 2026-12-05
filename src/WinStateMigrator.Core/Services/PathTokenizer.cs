@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace WinStateMigrator.Core.Services;
 
 /// <summary>
@@ -6,34 +8,57 @@ namespace WinStateMigrator.Core.Services;
 /// </summary>
 public sealed class PathTokenizer
 {
+    private static readonly Guid FolderIdDownloads = new("374DE290-123F-4565-9164-39C4925E467B");
+    private static readonly Guid FolderIdSavedGames = new("4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4");
+    private static readonly Guid FolderIdLocalAppDataLow = new("A520A1A4-1780-4FF6-BD18-167343C5AF16");
+
+    private readonly Dictionary<string, string> _tokenMap;
     private readonly IReadOnlyList<(string Token, string ResolvedPath)> _orderedTokens;
 
     public PathTokenizer(IDictionary<string, string>? customTokens = null)
     {
-        var map = customTokens is not null
+        var rawMap = customTokens is not null
             ? new Dictionary<string, string>(customTokens, StringComparer.OrdinalIgnoreCase)
             : CaptureCurrentMachineTokens();
 
-        // Sort longest-first so %APPDATA% matches before %USERPROFILE%.
-        _orderedTokens = map
-            .Where(kv => !string.IsNullOrWhiteSpace(kv.Value))
-            .Select(kv => (kv.Key, NormalizePath(kv.Value)))
-            .OrderByDescending(x => x.Item2.Length)
+        _tokenMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in rawMap)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                _tokenMap[key] = NormalizePath(value);
+            }
+        }
+
+        // Sort longest path first so %APPDATA% matches before %USERPROFILE% and %SYSTEMDRIVE%.
+        _orderedTokens = _tokenMap
+            .Select(kv => (Token: kv.Key, ResolvedPath: kv.Value))
+            .OrderByDescending(x => x.ResolvedPath.Length)
+            .ThenBy(x => GetTokenSpecificityRank(x.Token))
             .ToList();
     }
+
+    public IReadOnlyDictionary<string, string> Tokens => _tokenMap;
 
     public static Dictionary<string, string> CaptureCurrentMachineTokens()
     {
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var systemDrive = Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\', '/') ?? "C:";
+
         return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["%APPDATA%"] = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             ["%LOCALAPPDATA%"] = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            ["%LOCALLOW%"] = Path.Combine(userProfile, "AppData", "LocalLow"),
+            ["%LOCALLOW%"] = TryGetKnownFolderPath(FolderIdLocalAppDataLow) ?? Path.Combine(userProfile, "AppData", "LocalLow"),
             ["%DOCUMENTS%"] = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            ["%SAVEDGAMES%"] = Path.Combine(userProfile, "Saved Games"),
+            ["%DESKTOP%"] = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            ["%DOWNLOADS%"] = TryGetKnownFolderPath(FolderIdDownloads) ?? Path.Combine(userProfile, "Downloads"),
+            ["%PICTURES%"] = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+            ["%VIDEOS%"] = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+            ["%SAVEDGAMES%"] = TryGetKnownFolderPath(FolderIdSavedGames) ?? Path.Combine(userProfile, "Saved Games"),
             ["%PROGRAMDATA%"] = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            ["%USERPROFILE%"] = userProfile
+            ["%USERPROFILE%"] = userProfile,
+            ["%SYSTEMDRIVE%"] = systemDrive
         };
     }
 
@@ -58,6 +83,11 @@ public sealed class PathTokenizer
 
     public string Detokenize(string tokenizedPath)
     {
+        if (string.IsNullOrWhiteSpace(tokenizedPath))
+        {
+            return tokenizedPath;
+        }
+
         foreach (var (token, resolved) in _orderedTokens)
         {
             if (tokenizedPath.Equals(token, StringComparison.OrdinalIgnoreCase))
@@ -72,9 +102,103 @@ public sealed class PathTokenizer
             }
         }
 
-        return tokenizedPath;
+        return tokenizedPath.Replace('/', Path.DirectorySeparatorChar);
     }
 
-    private static string NormalizePath(string path) =>
-        Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    /// <summary>
+    /// Converts a tokenized destination path (e.g. %APPDATA%\bakkesmod\cfg\config.cfg)
+    /// into a portable archive-relative path (e.g. payload/APPDATA/bakkesmod/cfg/config.cfg).
+    /// </summary>
+    public static string ToArchiveRelativePath(string tokenizedDestination, bool zstdCompressed = false)
+    {
+        var normalized = tokenizedDestination.Replace('\\', '/').TrimStart('/');
+        string corePath;
+
+        if (normalized.StartsWith('%'))
+        {
+            var closingPercent = normalized.IndexOf('%', 1);
+            if (closingPercent > 1)
+            {
+                var tokenName = normalized[1..closingPercent];
+                var remainder = normalized[(closingPercent + 1)..].TrimStart('/');
+                corePath = string.IsNullOrEmpty(remainder)
+                    ? $"payload/{tokenName}"
+                    : $"payload/{tokenName}/{remainder}";
+            }
+            else
+            {
+                corePath = $"payload/CUSTOM/{SanitizeRelativeSegments(normalized)}";
+            }
+        }
+        else if (normalized.Length >= 2 && char.IsLetter(normalized[0]) && normalized[1] == ':')
+        {
+            var driveLetter = char.ToUpperInvariant(normalized[0]);
+            var remainder = normalized[2..].TrimStart('/');
+            corePath = string.IsNullOrEmpty(remainder)
+                ? $"payload/DRIVE_{driveLetter}"
+                : $"payload/DRIVE_{driveLetter}/{remainder}";
+        }
+        else
+        {
+            corePath = $"payload/CUSTOM/{SanitizeRelativeSegments(normalized)}";
+        }
+
+        return zstdCompressed ? corePath + ".zst" : corePath;
+    }
+
+    public static string NormalizePath(string path)
+    {
+        var trimmed = path.Trim().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (trimmed.Length == 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+        {
+            return $"{char.ToUpperInvariant(trimmed[0])}:";
+        }
+
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full);
+        if (root is not null && string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+        {
+            return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
+    private static string SanitizeRelativeSegments(string value) =>
+        value.Replace(":", string.Empty).Replace('%', '_');
+
+    private static int GetTokenSpecificityRank(string token) =>
+        token.ToUpperInvariant() switch
+        {
+            "%USERPROFILE%" => 90,
+            "%PROGRAMDATA%" => 95,
+            "%SYSTEMDRIVE%" => 100,
+            _ => 10
+        };
+
+    private static string? TryGetKnownFolderPath(Guid rfid)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        var hr = SHGetKnownFolderPath(in rfid, 0, nint.Zero, out var pszPath);
+        if (hr != 0 || pszPath == nint.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            return Marshal.PtrToStringUni(pszPath);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(pszPath);
+        }
+    }
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath(in Guid rfid, uint dwFlags, nint hToken, out nint ppszPath);
 }

@@ -33,9 +33,12 @@ Requires [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) on Windo
 # Build entire solution
 dotnet build WinStateMigrator.sln
 
+# Run automated unit & integration tests
+dotnet test WinStateMigrator.sln -c Release
+
 # Run the desktop app
 dotnet run --project src/WinStateMigrator.App
 
-# Publish standalone portable single-file .exe
-dotnet publish src/WinStateMigrator.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+# Publish standalone portable single-file .exe (outputs to publish/win-x64/WinStateMigrator.exe)
+dotnet publish src/WinStateMigrator.App -p:PublishProfile=PortableWinX64
 ```

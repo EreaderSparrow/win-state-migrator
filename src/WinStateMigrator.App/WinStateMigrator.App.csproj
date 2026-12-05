@@ -7,13 +7,14 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>WinStateMigrator.App</RootNamespace>
     <AssemblyName>WinStateMigrator</AssemblyName>
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\WinStateMigrator.Core\WinStateMigrator.Core.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(PublishSingleFile)' != 'true'">
     <None Include="..\..\config\signatures.toml" Link="config\signatures.toml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
