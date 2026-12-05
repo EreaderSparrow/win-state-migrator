@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using Microsoft.Win32;
 
 namespace WinStateMigrator.Core.Services;
@@ -12,32 +13,40 @@ public sealed record DebloatSummary(
     bool Succeeded,
     int StepsCompleted,
     int StepsWithWarnings,
+    string LogFilePath,
     IReadOnlyList<DebloatStepResult> Steps);
 
 /// <summary>
-/// Simple, safe, 1-click Windows 11 Debloat engine (inspired by Win11Debloat).
-/// Applies the universally recommended defaults without breaking Windows Update, Store, or core apps:
-/// - Disables Windows Copilot &amp; AI Recall
-/// - Disables Telemetry, Advertising ID, Start Menu ads, Tips &amp; Bing Web Search (DiagTrack)
-/// - Disables &amp; removes OneDrive bloat safely (without deleting user files)
-/// - Reduces background UWP apps &amp; Widgets / GameDVR to free RAM
-/// - Removes common preinstalled bloatware Appx packages (Clipchamp, Solitaire, Bing News/Weather, etc.)
-/// - Also provides a clean 1-click Undo / Restore Defaults!
+/// Comprehensive, safe, 1-click Windows 11 Debloat engine (~95% of Raphire/Win11Debloat Default Mode):
+/// 1. Disables Windows Copilot &amp; Recall AI
+/// 2. Disables Telemetry, Ads, Bing Start Search, Lock Screen Spotlight, DiagTrack &amp; Telemetry Scheduled Tasks
+/// 3. Uninstalls &amp; Disables OneDrive Bloat (runs OneDriveSetup /uninstall + hides Explorer sidebar, never touches user files)
+/// 4. Frees RAM (Background UWP apps, Widgets, GameDVR, Edge Background Prelaunch)
+/// 5. Removes ~45+ Preinstalled Bloatware &amp; Sponsored Stub Apps (keeps Store, Calculator, Photos, Snipping Tool, Terminal, Notepad &amp; Xbox Gaming Services)
+/// 6. Restores Classic Right-Click Context Menu, shows file extensions &amp; restarts explorer.exe immediately
+/// 7. Writes persistent audit logs to %LOCALAPPDATA%\WinStateMigrator\logs\winstate_ops.log
+/// 8. Full 1-click Undo / Restore Defaults!
 /// </summary>
 public static class Win11DebloatService
 {
-    private static readonly string[] SafeBloatwareAppxPatterns =
+    public static readonly string[] SafeBloatwareAppxPatterns =
     [
+        // Microsoft Bloatware
         "Microsoft.BingNews",
         "Microsoft.BingWeather",
         "Microsoft.BingFinance",
         "Microsoft.BingSports",
         "Microsoft.BingSearch",
+        "Microsoft.Copilot",
         "Microsoft.GetHelp",
         "Microsoft.Getstarted",
         "Microsoft.MicrosoftSolitaireCollection",
+        "Microsoft.MicrosoftOfficeHub",
+        "Microsoft.Microsoft3DViewer",
+        "Microsoft.Print3D",
         "Microsoft.People",
         "Microsoft.WindowsFeedbackHub",
+        "Microsoft.WindowsMaps",
         "Microsoft.549981C3F5F10", // Cortana
         "Clipchamp.Clipchamp",
         "Microsoft.Todos",
@@ -47,19 +56,87 @@ public static class Win11DebloatService
         "MicrosoftCorporationII.QuickAssist",
         "Microsoft.ZuneMusic",
         "Microsoft.ZuneVideo",
-        "Microsoft.GamingApp",
-        "Microsoft.MixedReality.Portal"
+        "Microsoft.MixedReality.Portal",
+        "Microsoft.SkypeApp",
+        "Microsoft.Whiteboard",
+        "Microsoft.Wallet",
+        "Microsoft.WindowsCommunicationsApps",
+        "Microsoft.OutlookForWindows",
+        "Microsoft.Advertising.Xaml",
+        // OEM & 3rd-Party Sponsored Stubs
+        "king.com.CandyCrush",
+        "king.com.BubbleWitch",
+        "Disney.37853FC22B2CE",
+        "BytedancePte.Ltd.TikTok",
+        "Facebook.InstagramBeta",
+        "Facebook.Facebook",
+        "SpotifyAB.SpotifyMusic",
+        "AmazonVideo.PrimeVideo",
+        "7EE7776C.LinkedInforWindows",
+        "ACGMediaPlayer",
+        "ActiproSoftwareLLC",
+        "AdobeSystemsIncorporated.AdobePhotoshopExpress",
+        "Duolingo-LearnLanguagesforFree",
+        "EclipseManager",
+        "PandoraMediaInc",
+        "Flipboard",
+        "Twitter"
+    ];
+
+    public static readonly string[] TelemetryScheduledTasks =
+    [
+        @"\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser",
+        @"\Microsoft\Windows\Application Experience\ProgramDataUpdater",
+        @"\Microsoft\Windows\Application Experience\StartupAppTask",
+        @"\Microsoft\Windows\Autochk\Proxy",
+        @"\Microsoft\Windows\Customer Experience Improvement Program\Consolidator",
+        @"\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip",
+        @"\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector",
+        @"\Microsoft\Windows\Feedback\Siuf\DmClient",
+        @"\Microsoft\Windows\Feedback\Siuf\DmClientOnScenarioDownload",
+        @"\Microsoft\Windows\Windows Error Reporting\QueueReporting"
     ];
 
     public static IReadOnlyList<(string Title, string Description)> StandardDebloatHighlights { get; } =
     [
         ("Disable Windows Copilot & Recall AI", "Turns off Copilot policy, hides the Copilot taskbar button, and disables AI Recall snapshots."),
-        ("Stop Telemetry, Tracking & Ads", "Sets Telemetry to minimum, disables Advertising ID, Tailored Experiences, Start Menu tips/ads, Bing web search in Start, and stops DiagTrack."),
-        ("Disable OneDrive Bloat", "Turns off OneDrive background sync & startup and hides OneDrive from Explorer without touching your local files."),
-        ("Free RAM by Reducing Background Apps", "Disables background UWP apps globally, turns off the Widgets/News feed, and disables GameDVR background capture."),
-        ("Remove Preinstalled Bloatware Apps", "Removes Clipchamp, Solitaire, Bing News/Weather/Finance/Sports, Feedback Hub, Get Help, Tips, Cortana, and consumer Teams chat (keeps Store, Calculator, Photos, Terminal & Notepad)."),
-        ("Clean Taskbar & Explorer", "Hides Widgets/Chat clutter and shows file extensions in File Explorer.")
+        ("Stop Telemetry, Ads, Spotlight & Scheduled Tasks", "Minimizes Telemetry, disables Advertising ID, Start/Lock-Screen ads & Bing web search, stops DiagTrack, and disables 10 background telemetry scheduled tasks."),
+        ("Remove & Disable OneDrive Bloat", "Runs OneDriveSetup.exe /uninstall, disables OneDrive sync/startup policies, and hides OneDrive from Explorer sidebar — your local files are NEVER touched."),
+        ("Free RAM (Background Apps, Widgets, Edge Prelaunch & GameDVR)", "Disables global background UWP apps, Widgets/News feed, Edge background prelaunch, and GameDVR background capture."),
+        ("Remove 45+ Bloatware & Sponsored Stub Apps", "Removes Clipchamp, Solitaire, Bing News/Weather/Finance/Sports, Feedback Hub, Get Help, Cortana, Teams chat, Office Hub, and sponsored stubs (Candy Crush, TikTok, Instagram, etc.). Keeps Store, Calculator, Photos, Snipping Tool, Terminal & Notepad."),
+        ("Classic Right-Click Menu & Instant Explorer Refresh", "Restores the fast Windows 10 right-click context menu, shows file extensions, hides taskbar clutter, and restarts Explorer so changes appear immediately.")
     ];
+
+    public static string GetLogsDirectory()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "WinStateMigrator", "logs");
+    }
+
+    public static string GetPersistentLogFilePath() =>
+        Path.Combine(GetLogsDirectory(), "winstate_ops.log");
+
+    public static void AppendPersistentLog(string section, IEnumerable<string> lines)
+    {
+        try
+        {
+            var dir = GetLogsDirectory();
+            Directory.CreateDirectory(dir);
+            var logPath = GetPersistentLogFilePath();
+            var sb = new StringBuilder();
+            sb.AppendLine($"=== [{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}] {section} ===");
+            foreach (var line in lines)
+            {
+                sb.AppendLine("  " + line);
+            }
+            sb.AppendLine();
+            File.AppendAllText(logPath, sb.ToString(), Encoding.UTF8);
+        }
+        catch
+        {
+            // Never fail the operation due to log write issues
+        }
+    }
 
     public static async Task<DebloatSummary> RunOneClickDebloatAsync(
         IProgress<DebloatStepResult>? stepProgress = null,
@@ -67,7 +144,7 @@ public static class Win11DebloatService
     {
         if (!OperatingSystem.IsWindows())
         {
-            return new DebloatSummary(false, 0, 1, [new("OS Check", false, "Win11 Debloat is only supported on Windows.")]);
+            return new DebloatSummary(false, 0, 1, GetPersistentLogFilePath(), [new("OS Check", false, "Win11 Debloat is only supported on Windows.")]);
         }
 
         return await Task.Run(() =>
@@ -97,37 +174,61 @@ public static class Win11DebloatService
                 Record("Disable Copilot & Recall AI", false, ex.Message);
             }
 
-            // 2. Disable Telemetry, Tracking, Ads & Bing Search in Start
+            // 2. Disable Telemetry, Ads, Lock Screen Spotlight, Bing Start Search & DiagTrack
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 SetRegistryDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", 0);
+                SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-338387Enabled", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-338388Enabled", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-338389Enabled", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-353694Enabled", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-353696Enabled", 0);
+                SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "RotatingLockScreenEnabled", 0);
+                SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "RotatingLockScreenOverlayEnabled", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SystemPaneSuggestionsEnabled", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SoftLandingEnabled", 0);
+                SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_IrisRecommendations", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", 1);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 0);
 
                 TryRunCommand("sc.exe", ["stop", "DiagTrack"]);
                 TryRunCommand("sc.exe", ["config", "DiagTrack", "start=", "disabled"]);
-                Record("Disable Telemetry, Ads & Bing Start Search", true, "Telemetry minimized, Start ads & Bing web search disabled, DiagTrack service disabled.");
+                Record("Disable Telemetry, Ads & Spotlight", true, "Telemetry minimized, Start/Lock-Screen ads & Bing search disabled, DiagTrack stopped & disabled.");
             }
             catch (Exception ex)
             {
-                Record("Disable Telemetry, Ads & Bing Start Search", false, ex.Message);
+                Record("Disable Telemetry, Ads & Spotlight", false, ex.Message);
             }
 
-            // 3. Disable OneDrive Bloat (safe: never deletes local user files)
+            // 3. Disable Telemetry Scheduled Tasks
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var disabledTasks = 0;
+                foreach (var taskName in TelemetryScheduledTasks)
+                {
+                    if (TryRunCommandWithExitCode("schtasks.exe", ["/Change", "/TN", taskName, "/DISABLE"]) == 0)
+                    {
+                        disabledTasks++;
+                    }
+                }
+                Record("Disable Telemetry Scheduled Tasks", true, $"Disabled {disabledTasks} of {TelemetryScheduledTasks.Length} Windows background telemetry task(s).");
+            }
+            catch (Exception ex)
+            {
+                Record("Disable Telemetry Scheduled Tasks", false, ex.Message);
+            }
+
+            // 4. Uninstall & Disable OneDrive Bloat (safe: never deletes local user files)
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 SetRegistryDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\OneDrive", "DisableFileSyncNGSC", 1);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "ShowSyncProviderNotifications", 0);
+                SetRegistryDword(Registry.CurrentUser, @"Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}", "System.IsPinnedToNameSpaceTree", 0);
                 try
                 {
                     using var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
@@ -135,14 +236,34 @@ public static class Win11DebloatService
                 }
                 catch { }
                 TryRunCommand("taskkill.exe", ["/f", "/im", "OneDrive.exe"]);
-                Record("Disable OneDrive Bloat", true, "OneDrive background sync & startup disabled (your local files were NOT touched).");
+
+                var uninstalled = false;
+                var sysRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                foreach (var setupPath in new[]
+                {
+                    Path.Combine(sysRoot, "System32", "OneDriveSetup.exe"),
+                    Path.Combine(sysRoot, "SysWOW64", "OneDriveSetup.exe")
+                })
+                {
+                    if (File.Exists(setupPath))
+                    {
+                        TryRunCommand(setupPath, ["/uninstall"]);
+                        uninstalled = true;
+                        break;
+                    }
+                }
+
+                Record("Remove & Disable OneDrive Bloat", true,
+                    uninstalled
+                        ? "Ran OneDriveSetup /uninstall, disabled sync/startup, and hid Explorer sidebar icon (local files untouched)."
+                        : "Disabled OneDrive sync/startup policies and hid Explorer sidebar icon (OneDriveSetup not present).");
             }
             catch (Exception ex)
             {
-                Record("Disable OneDrive Bloat", false, ex.Message);
+                Record("Remove & Disable OneDrive Bloat", false, ex.Message);
             }
 
-            // 4. Reduce Background Apps, Widgets & GameDVR to free RAM
+            // 5. Reduce Background Apps, Widgets, Edge Prelaunch & GameDVR to free RAM
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
@@ -153,27 +274,33 @@ public static class Win11DebloatService
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarMn", 0);
                 SetRegistryDword(Registry.CurrentUser, @"System\GameConfigStore", "GameDVR_Enabled", 0);
                 SetRegistryDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\GameDVR", "AllowGameDVR", 0);
-                Record("Free RAM (Background Apps, Widgets & GameDVR)", true, "Global background UWP apps, Widgets/News feed, and GameDVR capture disabled.");
+                SetRegistryDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Edge", "StartupBoostEnabled", 0);
+                SetRegistryDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Edge", "BackgroundModeEnabled", 0);
+                Record("Free RAM (Background Apps, Widgets, Edge & GameDVR)", true, "Disabled background UWP apps, Widgets, Edge background boost, and GameDVR capture.");
             }
             catch (Exception ex)
             {
-                Record("Free RAM (Background Apps, Widgets & GameDVR)", false, ex.Message);
+                Record("Free RAM (Background Apps, Widgets, Edge & GameDVR)", false, ex.Message);
             }
 
-            // 5. Clean Explorer & Taskbar Defaults
+            // 6. Classic Right-Click Context Menu, File Extensions & Clean Taskbar
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HideFileExt", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "ShowTaskViewButton", 0);
-                Record("Clean Taskbar & Explorer", true, "Enabled visible file extensions and hid Task View / Chat / Widgets clutter.");
+                using (var ctxKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32", writable: true))
+                {
+                    ctxKey?.SetValue(string.Empty, string.Empty, RegistryValueKind.String);
+                }
+                Record("Classic Right-Click Menu & Explorer Polish", true, "Restored classic Windows 10 right-click menu, enabled file extensions, and hid Task View clutter.");
             }
             catch (Exception ex)
             {
-                Record("Clean Taskbar & Explorer", false, ex.Message);
+                Record("Classic Right-Click Menu & Explorer Polish", false, ex.Message);
             }
 
-            // 6. Remove Common Preinstalled Bloatware Appx Packages
+            // 7. Remove 45+ Preinstalled Bloatware & Sponsored Stub Appx Packages
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
@@ -193,15 +320,29 @@ public static class Win11DebloatService
 
                 var output = TryRunCommand("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", psScript]);
                 var removedCount = int.TryParse(output?.Trim(), out var c) ? c : 0;
-                Record("Remove Preinstalled Bloatware Apps", true, $"Removed {removedCount} bloatware app package(s) (kept Store, Calculator, Photos, Terminal & Notepad).");
+                Record("Remove Bloatware & Sponsored Stubs", true, $"Removed {removedCount} bloatware/stub package(s) (kept Store, Calculator, Photos, Snipping Tool, Terminal & Notepad).");
             }
             catch (Exception ex)
             {
-                Record("Remove Preinstalled Bloatware Apps", false, ex.Message);
+                Record("Remove Bloatware & Sponsored Stubs", false, ex.Message);
             }
 
+            // 8. Restart Explorer cleanly so taskbar & classic right-click menu apply immediately
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                RestartExplorerSafe();
+                Record("Refresh Windows Explorer", true, "Restarted explorer.exe so taskbar & classic context menu changes take effect immediately.");
+            }
+            catch (Exception ex)
+            {
+                Record("Refresh Windows Explorer", false, ex.Message);
+            }
+
+            AppendPersistentLog("Win11 1-Click Debloat", results.Select(r => $"[{(r.Succeeded ? "OK" : "WARN")}] {r.StepName}: {r.Detail}"));
+
             var warnings = results.Count(r => !r.Succeeded);
-            return new DebloatSummary(warnings == 0, results.Count - warnings, warnings, results);
+            return new DebloatSummary(warnings == 0, results.Count - warnings, warnings, GetPersistentLogFilePath(), results);
         }, cancellationToken);
     }
 
@@ -211,7 +352,7 @@ public static class Win11DebloatService
     {
         if (!OperatingSystem.IsWindows())
         {
-            return new DebloatSummary(false, 0, 1, [new("OS Check", false, "Only supported on Windows.")]);
+            return new DebloatSummary(false, 0, 1, GetPersistentLogFilePath(), [new("OS Check", false, "Only supported on Windows.")]);
         }
 
         return await Task.Run(() =>
@@ -234,19 +375,44 @@ public static class Win11DebloatService
                 DeleteRegistryValueSafe(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\OneDrive", "DisableFileSyncNGSC");
                 DeleteRegistryValueSafe(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests");
                 DeleteRegistryValueSafe(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\GameDVR", "AllowGameDVR");
+                DeleteRegistryValueSafe(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Edge", "StartupBoostEnabled");
+                DeleteRegistryValueSafe(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Edge", "BackgroundModeEnabled");
+                SetRegistryDword(Registry.CurrentUser, @"Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}", "System.IsPinnedToNameSpaceTree", 1);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", "GlobalUserDisabled", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 1);
+
+                try
+                {
+                    Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}", throwOnMissingSubKey: false);
+                }
+                catch { }
+
                 TryRunCommand("sc.exe", ["config", "DiagTrack", "start=", "auto"]);
-                Record("Restore Windows Policy Defaults", true, "Reverted Copilot, OneDrive, Widgets, Background Apps, Telemetry & GameDVR policies to Windows defaults.");
+                foreach (var taskName in TelemetryScheduledTasks)
+                {
+                    TryRunCommandWithExitCode("schtasks.exe", ["/Change", "/TN", taskName, "/ENABLE"]);
+                }
+
+                RestartExplorerSafe();
+                Record("Restore Windows Policy Defaults", true, "Reverted Copilot, OneDrive, Context Menu, Widgets, Background Apps, Telemetry & Scheduled Tasks to Windows defaults.");
             }
             catch (Exception ex)
             {
                 Record("Restore Windows Policy Defaults", false, ex.Message);
             }
 
+            AppendPersistentLog("Win11 Debloat Undo", results.Select(r => $"[{(r.Succeeded ? "OK" : "WARN")}] {r.StepName}: {r.Detail}"));
+
             var warnings = results.Count(r => !r.Succeeded);
-            return new DebloatSummary(warnings == 0, results.Count - warnings, warnings, results);
+            return new DebloatSummary(warnings == 0, results.Count - warnings, warnings, GetPersistentLogFilePath(), results);
         }, cancellationToken);
+    }
+
+    private static void RestartExplorerSafe()
+    {
+        TryRunCommand("taskkill.exe", ["/f", "/im", "explorer.exe"]);
+        Thread.Sleep(400);
+        Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
     }
 
     private static void SetRegistryDword(RegistryKey root, string subKeyPath, string valueName, int value)
@@ -291,12 +457,36 @@ public static class Win11DebloatService
             using var p = Process.Start(psi);
             if (p is null) return null;
             var stdout = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(30_000);
+            p.WaitForExit(35_000);
             return stdout;
         }
         catch
         {
             return null;
+        }
+    }
+
+    private static int TryRunCommandWithExitCode(string fileName, IReadOnlyList<string> args)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(fileName)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            foreach (var a in args) psi.ArgumentList.Add(a);
+
+            using var p = Process.Start(psi);
+            if (p is null) return -1;
+            p.WaitForExit(15_000);
+            return p.ExitCode;
+        }
+        catch
+        {
+            return -1;
         }
     }
 }

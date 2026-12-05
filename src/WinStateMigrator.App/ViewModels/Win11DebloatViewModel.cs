@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using WinStateMigrator.App.Infrastructure;
 using WinStateMigrator.Core.Models;
@@ -22,6 +24,7 @@ public sealed class Win11DebloatViewModel : ObservableObject
 
         RunDebloatCommand = new AsyncRelayCommand(RunDebloatAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
         UndoDebloatCommand = new AsyncRelayCommand(UndoDebloatAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
+        OpenLogsFolderCommand = new RelayCommand(OpenLogsFolder);
     }
 
     public ObservableCollection<DebloatHighlightItem> Highlights { get; }
@@ -29,6 +32,7 @@ public sealed class Win11DebloatViewModel : ObservableObject
 
     public AsyncRelayCommand RunDebloatCommand { get; }
     public AsyncRelayCommand UndoDebloatCommand { get; }
+    public RelayCommand OpenLogsFolderCommand { get; }
 
     public bool IsElevated => _shell.IsElevated;
 
@@ -87,8 +91,8 @@ public sealed class Win11DebloatViewModel : ObservableObject
             _shell.RunOnUiThread(() =>
             {
                 StatusBanner = summary.StepsWithWarnings == 0
-                    ? $"Debloat complete! {summary.StepsCompleted} optimization(s) applied cleanly. Restart Windows or sign out/in for all taskbar/policy changes to take full effect."
-                    : $"Debloat finished: {summary.StepsCompleted} succeeded, {summary.StepsWithWarnings} skipped/warning (run as Admin for full HKLM policies).";
+                    ? $"Debloat complete! {summary.StepsCompleted} optimization(s) applied cleanly & Explorer refreshed. Log saved to {summary.LogFilePath}"
+                    : $"Debloat finished: {summary.StepsCompleted} succeeded, {summary.StepsWithWarnings} skipped/warning. Log saved to {summary.LogFilePath}";
             });
         });
     }
@@ -118,9 +122,18 @@ public sealed class Win11DebloatViewModel : ObservableObject
             _shell.RunOnUiThread(() =>
             {
                 StatusBanner = summary.Succeeded
-                    ? "Windows policy defaults restored. Restart Explorer or sign out/in to apply."
+                    ? $"Windows policy defaults restored & Explorer refreshed. Log saved to {summary.LogFilePath}"
                     : "Some machine-wide policies require Administrator privileges to revert.";
             });
         });
+    }
+
+    private static void OpenLogsFolder()
+    {
+        var dir = Win11DebloatService.GetLogsDirectory();
+        Directory.CreateDirectory(dir);
+        var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = true };
+        psi.ArgumentList.Add(dir);
+        Process.Start(psi);
     }
 }

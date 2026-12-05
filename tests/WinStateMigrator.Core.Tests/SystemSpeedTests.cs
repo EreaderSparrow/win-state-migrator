@@ -49,6 +49,15 @@ public sealed class SystemSpeedTests : IDisposable
         Assert.Contains("ntfs-no-lastaccess", ids);
     }
 
+    [Fact]
+    public void Win11Debloat_CoversSponsoredStubsAndScheduledTelemetryTasks()
+    {
+        Assert.True(Win11DebloatService.SafeBloatwareAppxPatterns.Length >= 40);
+        Assert.Contains("Microsoft.Copilot", Win11DebloatService.SafeBloatwareAppxPatterns);
+        Assert.Contains("king.com.CandyCrush", Win11DebloatService.SafeBloatwareAppxPatterns);
+        Assert.True(Win11DebloatService.TelemetryScheduledTasks.Length >= 8);
+    }
+
     public void Dispose()
     {
         try

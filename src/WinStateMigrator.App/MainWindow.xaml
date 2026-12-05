@@ -974,6 +974,13 @@
                                         Padding="14,11"
                                         Margin="0,0,8,0"
                                         ToolTip="Recommended so machine-wide Telemetry &amp; OneDrive policies apply too" />
+                                <Button Content="Open Logs"
+                                        Command="{Binding Win11Debloat.OpenLogsFolderCommand}"
+                                        Background="#252A36"
+                                        BorderBrush="#3B4458"
+                                        Padding="12,11"
+                                        Margin="0,0,8,0"
+                                        ToolTip="Open %LOCALAPPDATA%\WinStateMigrator\logs\winstate_ops.log" />
                                 <Button Content="Undo / Restore Defaults"
                                         Command="{Binding Win11Debloat.UndoDebloatCommand}"
                                         Background="#252A36"

@@ -182,7 +182,12 @@ public static class SystemSpeedService
             }
         }
 
-        return new JunkCleanSummary(deleted, skipped, bytesFreed, emptiedRecycleBin);
+        var summary = new JunkCleanSummary(deleted, skipped, bytesFreed, emptiedRecycleBin);
+        Win11DebloatService.AppendPersistentLog("System Speed — Junk Cleaner",
+        [
+            $"Deleted {deleted} file(s), skipped {skipped} in-use file(s), freed {bytesFreed:N0} bytes, recycleBinEmptied={emptiedRecycleBin}."
+        ]);
+        return summary;
     }
 
     private static string[] GetBrowserCachePaths(string localAppData)
@@ -494,6 +499,8 @@ public static class SystemSpeedService
                 results.Add(res);
                 progress?.Report(res);
             }
+            Win11DebloatService.AppendPersistentLog("System Speed — Performance Boosts",
+                results.Select(r => $"[{(r.Succeeded ? "OK" : "WARN")}] {r.Title}: {r.Detail}"));
             return (IReadOnlyList<PerformanceTweakResult>)results;
         }, cancellationToken);
     }
