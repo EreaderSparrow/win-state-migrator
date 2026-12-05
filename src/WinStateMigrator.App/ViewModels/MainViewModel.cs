@@ -22,9 +22,21 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private int _vssCount;
     private int _skippedWarningCount;
 
+    public static IReadOnlyList<LayoutModeOption> LayoutModeOptions { get; } =
+    [
+        new("Side-by-Side (List | Explorer)", WorkspaceLayoutMode.SideBySide),
+        new("Swapped (Explorer | List)", WorkspaceLayoutMode.Swapped),
+        new("Top / Bottom Split", WorkspaceLayoutMode.TopBottom),
+        new("Focus: List Only", WorkspaceLayoutMode.FullList),
+        new("Focus: Explorer Only", WorkspaceLayoutMode.FullExplorer)
+    ];
+
     private NavSectionItem _selectedSection;
     private bool _isCategoryRestoreMode;
     private int _fullToolsTabIndex;
+    private LayoutModeOption _selectedLayoutMode;
+    private bool _isExplorerPoppedOut;
+    private bool _isSearchPoppedOut;
 
     public MainViewModel()
     {
@@ -36,23 +48,24 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Backup = new BackupViewModel(this);
         Restore = new RestoreViewModel(this);
         FileExplorer = new FileExplorerViewModel(this);
+        AdvancedSearch = new AdvancedSearchViewModel(this);
+        _selectedLayoutMode = LayoutModeOptions[0];
 
         CategorySections =
         [
-            new("Game Saves", "Game Saves", "Official launchers, Steam, repacks (FitGirl/ElAmigos/CODEX/RUNE/Goldberg/OnlineFix) & portable drives", NavSectionKind.Category, supportsDrivePicker: true, folderSlug: "GameSaves"),
-            new("Emulators", "Emulators", "RPCS3, PCSX2, Dolphin, Ryujinx, Yuzu/Suyu, Cemu, PPSSPP, RetroArch, DuckStation & portable emulators", NavSectionKind.Category, supportsDrivePicker: true, folderSlug: "Emulators"),
-            new("Mods & Gaming Tools", "Mods & Gaming Tools", "BakkesMod, Vortex, Mod Organizer 2, ReShade & MSI Afterburner profiles", NavSectionKind.Category, folderSlug: "ModsAndGamingTools"),
-            new("Developer Tools", "Developer Tools", "VS Code, Cursor, Windows Terminal, PowerShell profiles, SSH/Git dotfiles & Notepad++", NavSectionKind.Category, folderSlug: "DeveloperTools"),
-            new("Browsers & Comms", "Browsers & Comms", "Chrome, Edge, Brave, Firefox bookmarks/preferences & Discord settings", NavSectionKind.Category, folderSlug: "BrowsersAndComms"),
-            new("Creative & Utilities", "Creative & Utilities", "OBS Studio, ShareX, PuTTY, 7-Zip, Voidtools Everything & WinSCP", NavSectionKind.Category, folderSlug: "CreativeAndUtilities"),
-            new("AppData & Profile", "AppData & Profile", "Remaining AppData configs, Documents/Desktop/Pictures & custom folders", NavSectionKind.Category, folderSlug: "AppDataAndProfile")
+            new(CategoryMapper.Gaming, "Gaming", "Game saves (official, repacks, Steam-emu, PCGamingWiki 20k+ DB), emulators & mod managers", NavSectionKind.Category, supportsDrivePicker: true, folderSlug: "Gaming"),
+            new(CategoryMapper.Software, "Software", "Discord, Chrome, Vegas Pro, OBS, VS Code, terminals, utilities & AppData configs", NavSectionKind.Category, folderSlug: "Software"),
+            new(CategoryMapper.Downloads, "Downloads", "Your Downloads folder — browse, sort by absolute size, backup or move", NavSectionKind.Category, folderSlug: "Downloads"),
+            new(CategoryMapper.Profile, "Profile", "Documents, Pictures, Videos, Desktop & Saved Games", NavSectionKind.Category, folderSlug: "Profile"),
+            new(CategoryMapper.UserData, "User Data", "Custom folders pinned from exploring C:\\ and other drives", NavSectionKind.Category, folderSlug: "UserData")
         ];
 
         ToolSections =
         [
-            new("FileExplorer", "File Explorer", "Linux-inspired directory browser with ls -la modes, UTF-8 / xxd hex preview, SHA-256 & terminal launch", NavSectionKind.FileExplorer),
+            new("AdvancedSearch", "Advanced Search", "Multi-drive search by video/file type, size, date, partial name or regex — move or copy files across drives", NavSectionKind.AdvancedSearch),
+            new("FileExplorer", "File Explorer", "Linux-inspired browser with real folder sizes, absolute size sort, views, UTF-8 / xxd preview & terminal launch", NavSectionKind.FileExplorer),
             new("FullSnapshotTools", "Full Snapshot & Apps", "Multi-category backup/restore, Dry-Run Diff Preview, Winget app reinstall & Watch Mode", NavSectionKind.FullTools),
-            new("ActivityLog", "Activity Log", "Complete timestamped audit log of scans, backups, restores & re-pathed files", NavSectionKind.ActivityLog)
+            new("ActivityLog", "Activity Log", "Complete timestamped audit log of scans, backups, restores & file moves", NavSectionKind.ActivityLog)
         ];
 
         _selectedSection = CategorySections[0];
@@ -136,7 +149,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             if (param is BackupItemNodeViewModel item)
             {
-                FileExplorer.IsInspectorOpen = true;
+                if (SelectedLayoutMode.Mode == WorkspaceLayoutMode.FullList && !IsExplorerPoppedOut)
+                {
+                    SelectedLayoutMode = LayoutModeOptions[0];
+                }
                 FileExplorer.InspectTokenizedOrAbsolutePath(item.TokenizedPath);
             }
         });
@@ -145,7 +161,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             if (param is RestoreGroupNodeViewModel group)
             {
-                FileExplorer.IsInspectorOpen = true;
+                if (SelectedLayoutMode.Mode == WorkspaceLayoutMode.FullList && !IsExplorerPoppedOut)
+                {
+                    SelectedLayoutMode = LayoutModeOptions[0];
+                }
                 FileExplorer.InspectTokenizedOrAbsolutePath(group.SamplePath);
             }
         });
@@ -162,6 +181,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public BackupViewModel Backup { get; }
     public RestoreViewModel Restore { get; }
     public FileExplorerViewModel FileExplorer { get; }
+    public AdvancedSearchViewModel AdvancedSearch { get; }
     public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
     public ObservableCollection<NavSectionItem> CategorySections { get; }
     public ObservableCollection<NavSectionItem> ToolSections { get; }
@@ -200,6 +220,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 _selectedSection.IsSelected = true;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(IsCategoryView));
+                OnPropertyChanged(nameof(IsAdvancedSearchView));
                 OnPropertyChanged(nameof(IsFileExplorerView));
                 OnPropertyChanged(nameof(IsFullToolsView));
                 OnPropertyChanged(nameof(IsActivityLogView));
@@ -234,11 +255,35 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public bool IsCategoryBackupMode => !IsCategoryRestoreMode;
     public bool IsCategoryView => SelectedSection.Kind == NavSectionKind.Category;
+    public bool IsAdvancedSearchView => SelectedSection.Kind == NavSectionKind.AdvancedSearch;
     public bool IsFileExplorerView => SelectedSection.Kind == NavSectionKind.FileExplorer;
     public bool IsFullToolsView => SelectedSection.Kind == NavSectionKind.FullTools;
     public bool IsActivityLogView => SelectedSection.Kind == NavSectionKind.ActivityLog;
     public bool ShowDrivePicker => IsCategoryView && IsCategoryBackupMode && SelectedSection.SupportsDrivePicker;
-    public bool IsGameSavesCategory => IsCategoryView && SelectedSection.Key.Equals(GameSaveDiscoveryService.GameSavesCategory, StringComparison.OrdinalIgnoreCase);
+    public bool IsGameSavesCategory => IsCategoryView && SelectedSection.Key.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase);
+
+    public LayoutModeOption SelectedLayoutMode
+    {
+        get => _selectedLayoutMode;
+        set => SetProperty(ref _selectedLayoutMode, value);
+    }
+
+    public bool IsExplorerPoppedOut
+    {
+        get => _isExplorerPoppedOut;
+        set => SetProperty(ref _isExplorerPoppedOut, value);
+    }
+
+    public bool IsSearchPoppedOut
+    {
+        get => _isSearchPoppedOut;
+        set => SetProperty(ref _isSearchPoppedOut, value);
+    }
+
+    public void SelectFileExplorerSection()
+    {
+        SelectedSection = ToolSections.First(s => s.Kind == NavSectionKind.FileExplorer);
+    }
 
     public BackupCategoryNodeViewModel? ActiveBackupCategory =>
         IsCategoryView ? Backup.FindCategory(SelectedSection.Key) : null;
@@ -549,5 +594,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _activeCts?.Dispose();
         Restore.Dispose();
         FileExplorer.Dispose();
+        AdvancedSearch.Dispose();
     }
 }

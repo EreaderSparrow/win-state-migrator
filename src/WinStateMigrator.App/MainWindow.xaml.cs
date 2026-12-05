@@ -1,19 +1,215 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using WinStateMigrator.App.ViewModels;
+using WinStateMigrator.App.Views;
 
 namespace WinStateMigrator.App;
 
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel;
+    private readonly List<PopOutToolWindow> _popOutWindows = [];
+    private PopOutToolWindow? _explorerPopOut;
+    private PopOutToolWindow? _searchPopOut;
 
     public MainWindow()
     {
         InitializeComponent();
         _viewModel = new MainViewModel();
         DataContext = _viewModel;
+        _viewModel.PropertyChanged += ViewModel_PropertyChanged;
+        ApplyWorkspaceLayout();
+    }
+
+    private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MainViewModel.SelectedLayoutMode) or nameof(MainViewModel.IsExplorerPoppedOut))
+        {
+            ApplyWorkspaceLayout();
+        }
+    }
+
+    private void ApplyWorkspaceLayout()
+    {
+        var effectiveMode = _viewModel.IsExplorerPoppedOut
+            ? WorkspaceLayoutMode.FullList
+            : _viewModel.SelectedLayoutMode.Mode;
+
+        // Reset defaults
+        CategoryListPane.Visibility = Visibility.Visible;
+        DockedCategoryExplorer.Visibility = Visibility.Visible;
+        CategoryPaneSplitter.Visibility = Visibility.Visible;
+
+        switch (effectiveMode)
+        {
+            case WorkspaceLayoutMode.SideBySide:
+                SetHorizontalSplit(listOnLeft: true);
+                break;
+
+            case WorkspaceLayoutMode.Swapped:
+                SetHorizontalSplit(listOnLeft: false);
+                break;
+
+            case WorkspaceLayoutMode.TopBottom:
+                SetVerticalSplit();
+                break;
+
+            case WorkspaceLayoutMode.FullList:
+                SplitCol0.Width = new GridLength(1, GridUnitType.Star);
+                SplitCol0.MinWidth = 0;
+                SplitColSplitter.Width = new GridLength(0);
+                SplitCol2.Width = new GridLength(0);
+                SplitCol2.MinWidth = 0;
+                SplitRow0.Height = new GridLength(1, GridUnitType.Star);
+                SplitRow0.MinHeight = 0;
+                SplitRowSplitter.Height = new GridLength(0);
+                SplitRow2.Height = new GridLength(0);
+                SplitRow2.MinHeight = 0;
+
+                Grid.SetColumn(CategoryListPane, 0);
+                Grid.SetRow(CategoryListPane, 0);
+                DockedCategoryExplorer.Visibility = Visibility.Collapsed;
+                CategoryPaneSplitter.Visibility = Visibility.Collapsed;
+                break;
+
+            case WorkspaceLayoutMode.FullExplorer:
+                SplitCol0.Width = new GridLength(1, GridUnitType.Star);
+                SplitCol0.MinWidth = 0;
+                SplitColSplitter.Width = new GridLength(0);
+                SplitCol2.Width = new GridLength(0);
+                SplitCol2.MinWidth = 0;
+                SplitRow0.Height = new GridLength(1, GridUnitType.Star);
+                SplitRow0.MinHeight = 0;
+                SplitRowSplitter.Height = new GridLength(0);
+                SplitRow2.Height = new GridLength(0);
+                SplitRow2.MinHeight = 0;
+
+                Grid.SetColumn(DockedCategoryExplorer, 0);
+                Grid.SetRow(DockedCategoryExplorer, 0);
+                CategoryListPane.Visibility = Visibility.Collapsed;
+                CategoryPaneSplitter.Visibility = Visibility.Collapsed;
+                break;
+        }
+    }
+
+    private void SetHorizontalSplit(bool listOnLeft)
+    {
+        SplitRow0.Height = new GridLength(1, GridUnitType.Star);
+        SplitRow0.MinHeight = 0;
+        SplitRowSplitter.Height = new GridLength(0);
+        SplitRow2.Height = new GridLength(0);
+        SplitRow2.MinHeight = 0;
+
+        SplitCol0.Width = new GridLength(listOnLeft ? 1.1 : 1.0, GridUnitType.Star);
+        SplitCol0.MinWidth = 260;
+        SplitColSplitter.Width = new GridLength(8);
+        SplitCol2.Width = new GridLength(listOnLeft ? 1.0 : 1.1, GridUnitType.Star);
+        SplitCol2.MinWidth = 260;
+
+        Grid.SetRow(CategoryListPane, 0);
+        Grid.SetRow(DockedCategoryExplorer, 0);
+        Grid.SetRow(CategoryPaneSplitter, 0);
+
+        Grid.SetColumn(CategoryListPane, listOnLeft ? 0 : 2);
+        Grid.SetColumn(CategoryPaneSplitter, 1);
+        Grid.SetColumn(DockedCategoryExplorer, listOnLeft ? 2 : 0);
+
+        CategoryPaneSplitter.Width = 8;
+        CategoryPaneSplitter.Height = double.NaN;
+        CategoryPaneSplitter.HorizontalAlignment = HorizontalAlignment.Center;
+        CategoryPaneSplitter.VerticalAlignment = VerticalAlignment.Stretch;
+        CategoryPaneSplitter.ResizeDirection = GridResizeDirection.Columns;
+        CategoryPaneSplitter.Cursor = Cursors.SizeWE;
+    }
+
+    private void SetVerticalSplit()
+    {
+        SplitCol0.Width = new GridLength(1, GridUnitType.Star);
+        SplitCol0.MinWidth = 0;
+        SplitColSplitter.Width = new GridLength(0);
+        SplitCol2.Width = new GridLength(0);
+        SplitCol2.MinWidth = 0;
+
+        SplitRow0.Height = new GridLength(1.05, GridUnitType.Star);
+        SplitRow0.MinHeight = 160;
+        SplitRowSplitter.Height = new GridLength(8);
+        SplitRow2.Height = new GridLength(1.0, GridUnitType.Star);
+        SplitRow2.MinHeight = 160;
+
+        Grid.SetColumn(CategoryListPane, 0);
+        Grid.SetColumn(CategoryPaneSplitter, 0);
+        Grid.SetColumn(DockedCategoryExplorer, 0);
+
+        Grid.SetRow(CategoryListPane, 0);
+        Grid.SetRow(CategoryPaneSplitter, 1);
+        Grid.SetRow(DockedCategoryExplorer, 2);
+
+        CategoryPaneSplitter.Height = 8;
+        CategoryPaneSplitter.Width = double.NaN;
+        CategoryPaneSplitter.HorizontalAlignment = HorizontalAlignment.Stretch;
+        CategoryPaneSplitter.VerticalAlignment = VerticalAlignment.Center;
+        CategoryPaneSplitter.ResizeDirection = GridResizeDirection.Rows;
+        CategoryPaneSplitter.Cursor = Cursors.SizeNS;
+    }
+
+    private void FileExplorer_PopOutRequested(object? sender, EventArgs e)
+    {
+        if (_explorerPopOut is not null)
+        {
+            _explorerPopOut.Activate();
+            return;
+        }
+
+        var control = new FileExplorerControl { ShowPopOutButton = false };
+        _viewModel.IsExplorerPoppedOut = true;
+
+        var win = new PopOutToolWindow(
+            "File Explorer",
+            control,
+            _viewModel.FileExplorer,
+            onReDock: () =>
+            {
+                _explorerPopOut = null;
+                _viewModel.IsExplorerPoppedOut = false;
+            },
+            width: 960,
+            height: 700);
+
+        _explorerPopOut = win;
+        _popOutWindows.Add(win);
+        win.Closed += (_, _) => _popOutWindows.Remove(win);
+        win.Show();
+    }
+
+    private void AdvancedSearch_PopOutRequested(object? sender, EventArgs e)
+    {
+        if (_searchPopOut is not null)
+        {
+            _searchPopOut.Activate();
+            return;
+        }
+
+        var control = new AdvancedSearchControl { ShowPopOutButton = false };
+        _viewModel.IsSearchPoppedOut = true;
+
+        var win = new PopOutToolWindow(
+            "Advanced Search & File Mover",
+            control,
+            _viewModel.AdvancedSearch,
+            onReDock: () =>
+            {
+                _searchPopOut = null;
+                _viewModel.IsSearchPoppedOut = false;
+            },
+            width: 1100,
+            height: 740);
+
+        _searchPopOut = win;
+        _popOutWindows.Add(win);
+        win.Closed += (_, _) => _popOutWindows.Remove(win);
+        win.Show();
     }
 
     private void BackupItemCard_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -44,6 +240,12 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        foreach (var win in _popOutWindows.ToList())
+        {
+            win.Close();
+        }
+
+        _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
         _viewModel.Dispose();
         base.OnClosed(e);
     }

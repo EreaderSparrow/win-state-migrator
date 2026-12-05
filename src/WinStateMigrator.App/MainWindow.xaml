@@ -461,23 +461,29 @@
                                     Padding="11,7"
                                     Margin="0,0,6,0" />
 
-                            <Button Grid.Column="5"
-                                    Content="{Binding FileExplorer.InspectorToggleLabel}"
-                                    Command="{Binding FileExplorer.ToggleInspectorCommand}"
-                                    Background="#252A36"
-                                    BorderBrush="#3B4458"
-                                    Padding="11,7" />
+                            <ComboBox Grid.Column="5"
+                                      ItemsSource="{x:Static vm:MainViewModel.LayoutModeOptions}"
+                                      SelectedItem="{Binding SelectedLayoutMode}"
+                                      DisplayMemberPath="Label"
+                                      Width="195"
+                                      FontSize="11.5"
+                                      ToolTip="Rearrange workspace panes (Side-by-Side, Swapped, Top/Bottom, Focus) — or Pop Out into floating windows" />
                         </Grid>
 
-                        <!-- Split Workspace: Left = Category Item List | Right = Linux-Inspired File Browser -->
-                        <Grid Grid.Row="1" Margin="0,0,0,12">
+                        <!-- Rearrangeable Star-Sized Split Workspace (Freely Resizable with GridSplitter!) -->
+                        <Grid x:Name="CategorySplitGrid" Grid.Row="1" Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" MinWidth="360" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition x:Name="SplitCol0" Width="1.1*" MinWidth="260" />
+                                <ColumnDefinition x:Name="SplitColSplitter" Width="8" />
+                                <ColumnDefinition x:Name="SplitCol2" Width="1*" MinWidth="260" />
                             </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition x:Name="SplitRow0" Height="*" />
+                                <RowDefinition x:Name="SplitRowSplitter" Height="0" />
+                                <RowDefinition x:Name="SplitRow2" Height="0" />
+                            </Grid.RowDefinitions>
 
-                            <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="8">
+                            <Border x:Name="CategoryListPane" Grid.Column="0" Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="8">
                                 <Grid>
                                     <!-- Empty State Prompt -->
                                     <StackPanel VerticalAlignment="Center"
@@ -495,7 +501,7 @@
                                                    Margin="0,6,0,0" />
                                     </StackPanel>
 
-                                    <!-- Discovered Items List (click any card to browse its directory on the right) -->
+                                    <!-- Discovered Items List (click any card to browse its directory) -->
                                     <ScrollViewer VerticalScrollBarVisibility="Auto"
                                                   Visibility="{Binding HasActiveBackupItems, Converter={StaticResource BoolToVis}}">
                                         <ItemsControl ItemsSource="{Binding ActiveBackupCategory.Items}">
@@ -558,18 +564,21 @@
                                 </Grid>
                             </Border>
 
-                            <GridSplitter Grid.Column="1"
+                            <GridSplitter x:Name="CategoryPaneSplitter"
+                                          Grid.Column="1"
+                                          Grid.Row="0"
                                           Width="8"
                                           HorizontalAlignment="Center"
                                           VerticalAlignment="Stretch"
-                                          Background="Transparent"
-                                          Cursor="SizeWE"
-                                          Visibility="{Binding FileExplorer.IsInspectorOpen, Converter={StaticResource BoolToVis}}" />
+                                          Background="#252C3B"
+                                          ShowsPreview="False"
+                                          Cursor="SizeWE" />
 
-                            <views:FileExplorerControl Grid.Column="2"
-                                                       Width="500"
+                            <views:FileExplorerControl x:Name="DockedCategoryExplorer"
+                                                       Grid.Column="2"
+                                                       Grid.Row="0"
                                                        DataContext="{Binding FileExplorer}"
-                                                       Visibility="{Binding DataContext.FileExplorer.IsInspectorOpen, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />
+                                                       PopOutRequested="FileExplorer_PopOutRequested" />
                         </Grid>
 
                         <!-- Clean Bottom Backup Action Bar + Collapsible Options -->
@@ -820,6 +829,39 @@
                 </Grid>
 
                 <!-- =============================================================== -->
+                <!-- VIEW 1A: ADVANCED SEARCH & CROSS-DRIVE FILE MOVER               -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsAdvancedSearchView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="Advanced Search &amp; File Mover" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                        <TextBlock Text="Filter across any drive by video/media/file type, custom extensions, size, date, partial name or regex — and safely move or copy files between drives."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
+
+                    <views:AdvancedSearchControl Grid.Row="1"
+                                                 DataContext="{Binding AdvancedSearch}"
+                                                 PopOutRequested="AdvancedSearch_PopOutRequested"
+                                                 Visibility="{Binding DataContext.IsSearchPoppedOut, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource InverseBoolToVis}}" />
+
+                    <Border Grid.Row="1"
+                            Style="{StaticResource CardBorderStyle}"
+                            Visibility="{Binding IsSearchPoppedOut, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="Advanced Search is currently open in a floating window. Close that window to re-dock it here."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="14"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
+
+                <!-- =============================================================== -->
                 <!-- VIEW 1B: FULL-WIDTH LINUX-INSPIRED FILE EXPLORER                -->
                 <!-- =============================================================== -->
                 <Grid Visibility="{Binding IsFileExplorerView, Converter={StaticResource BoolToVis}}">
@@ -831,7 +873,7 @@
 
                     <StackPanel Grid.Row="0" Margin="0,0,0,12">
                         <TextBlock Text="File Explorer" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
-                        <TextBlock Text="Linux-inspired directory browser with ls -la modes, UTF-8 / xxd hex preview, SHA-256 hashing, and terminal launch."
+                        <TextBlock Text="Linux-inspired directory browser with real recursive folder sizes, absolute size sorting, Compact/Detailed/Tiles views, UTF-8 / xxd preview &amp; terminal launch."
                                    Foreground="{StaticResource MutedTextBrush}"
                                    FontSize="12.5"
                                    Margin="0,3,0,0" />
@@ -859,13 +901,27 @@
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                             <Button Content="~ Home" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%USERPROFILE%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="8,0,6,0" />
+                            <Button Content="Downloads" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%DOWNLOADS%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" />
                             <Button Content="%APPDATA%" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%APPDATA%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" />
                             <Button Content="%SAVEDGAMES%" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%SAVEDGAMES%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" />
                             <Button Content="%PUBLICDOCUMENTS%" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%PUBLICDOCUMENTS%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" />
                         </WrapPanel>
                     </Border>
 
-                    <views:FileExplorerControl Grid.Row="2" DataContext="{Binding FileExplorer}" />
+                    <views:FileExplorerControl Grid.Row="2"
+                                               DataContext="{Binding FileExplorer}"
+                                               PopOutRequested="FileExplorer_PopOutRequested"
+                                               Visibility="{Binding DataContext.IsExplorerPoppedOut, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource InverseBoolToVis}}" />
+
+                    <Border Grid.Row="2"
+                            Style="{StaticResource CardBorderStyle}"
+                            Visibility="{Binding IsExplorerPoppedOut, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="File Explorer is currently open in a floating window. Close that window to re-dock it here."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="14"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
                 </Grid>
 
                 <!-- =============================================================== -->

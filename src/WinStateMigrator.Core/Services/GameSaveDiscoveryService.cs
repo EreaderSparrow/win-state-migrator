@@ -10,8 +10,8 @@ namespace WinStateMigrator.Core.Services;
 /// </summary>
 public sealed class GameSaveDiscoveryService
 {
-    public const string GameSavesCategory = "Game Saves";
-    public const string EmulatorsCategory = "Emulators";
+    public const string GameSavesCategory = CategoryMapper.Gaming;
+    public const string EmulatorsCategory = CategoryMapper.Gaming;
 
     private const long MaxSingleSaveFileBytes = 64L * 1024 * 1024; // 64 MB cap prevents accidentally capturing game archives/ISOs
     private const long MaxBytesPerDiscoveredItem = 512L * 1024 * 1024; // 512 MB cap per heuristic item

@@ -97,10 +97,9 @@ public sealed class GameSaveDiscoveryTests : IDisposable
             SelectedGameDrives: [fakeDriveD],
             IncludeUniversalGameSaveScan: true));
 
-        var gameSavesCat = Assert.Single(result.Categories, c => c.Name == "Game Saves");
-        var emulatorsCat = Assert.Single(result.Categories, c => c.Name == "Emulators");
+        var gamingCat = Assert.Single(result.Categories, c => c.Name == CategoryMapper.Gaming);
 
-        var allGameFiles = gameSavesCat.Items.SelectMany(i => i.Files).ToList();
+        var allGameFiles = gamingCat.Items.SelectMany(i => i.Files).ToList();
         Assert.Contains(allGameFiles, f => f.SourceAbsolutePath.EndsWith("save01.sav", StringComparison.OrdinalIgnoreCase) &&
                                            f.TokenizedDestination.StartsWith("%PUBLICDOCUMENTS%", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(allGameFiles, f => f.SourceAbsolutePath.EndsWith("world.sav", StringComparison.OrdinalIgnoreCase));
@@ -112,10 +111,9 @@ public sealed class GameSaveDiscoveryTests : IDisposable
         Assert.DoesNotContain(allGameFiles, f => f.SourceAbsolutePath.EndsWith("game.exe", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(allGameFiles, f => f.SourceAbsolutePath.EndsWith("assets.pak", StringComparison.OrdinalIgnoreCase));
 
-        // Ensure portable emulator was placed in Emulators category with memcard but NOT pcsx2-qt.exe
-        var allEmuFiles = emulatorsCat.Items.SelectMany(i => i.Files).ToList();
-        Assert.Contains(allEmuFiles, f => f.SourceAbsolutePath.EndsWith("Mcd001.ps2", StringComparison.OrdinalIgnoreCase));
-        Assert.DoesNotContain(allEmuFiles, f => f.SourceAbsolutePath.EndsWith("pcsx2-qt.exe", StringComparison.OrdinalIgnoreCase));
+        // Ensure portable emulator was placed in Gaming category with memcard but NOT pcsx2-qt.exe
+        Assert.Contains(allGameFiles, f => f.SourceAbsolutePath.EndsWith("Mcd001.ps2", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(allGameFiles, f => f.SourceAbsolutePath.EndsWith("pcsx2-qt.exe", StringComparison.OrdinalIgnoreCase));
     }
 
     public void Dispose()

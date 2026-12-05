@@ -1,9 +1,10 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Threading;
 using WinStateMigrator.App.Infrastructure;
-using WinStateMigrator.Core.Models;
 using WinStateMigrator.Core.Services;
 
 namespace WinStateMigrator.App.ViewModels;
@@ -12,9 +13,14 @@ public sealed record BreadcrumbSegment(string Label, string FullPath);
 
 public sealed class FileEntryViewModel : ObservableObject
 {
+    private long _sizeBytes;
+    private bool _isSizeKnown;
+
     public FileEntryViewModel(FileSystemEntryInfo info)
     {
         Info = info;
+        _sizeBytes = info.SizeBytes;
+        _isSizeKnown = !info.IsDirectory || info.IsParentLink || info.IsSymlink;
     }
 
     public FileSystemEntryInfo Info { get; }
@@ -26,10 +32,64 @@ public sealed class FileEntryViewModel : ObservableObject
     public bool IsSymlink => Info.IsSymlink;
     public string UnixMode => Info.UnixMode;
     public string WinAttrs => Info.WinAttrs;
-    public string SizeText => Info.IsDirectory ? "<DIR>" : ByteSizeFormatter.Format(Info.SizeBytes);
+    public string Extension => Info.IsDirectory ? (Info.IsParentLink ? string.Empty : "folder") : Info.Extension;
+    public DateTimeOffset LastWriteUtc => Info.LastWriteUtc;
+
+    public long SizeBytes
+    {
+        get => _sizeBytes;
+        private set
+        {
+            if (SetProperty(ref _sizeBytes, value))
+            {
+                OnPropertyChanged(nameof(SizeText));
+            }
+        }
+    }
+
+    public bool IsSizeKnown
+    {
+        get => _isSizeKnown;
+        private set
+        {
+            if (SetProperty(ref _isSizeKnown, value))
+            {
+                OnPropertyChanged(nameof(SizeText));
+            }
+        }
+    }
+
+    public void SetComputedDirectorySize(long bytes)
+    {
+        _sizeBytes = bytes;
+        _isSizeKnown = true;
+        OnPropertyChanged(nameof(SizeBytes));
+        OnPropertyChanged(nameof(IsSizeKnown));
+        OnPropertyChanged(nameof(SizeText));
+    }
+
+    public string SizeText
+    {
+        get
+        {
+            if (IsParentLink) return string.Empty;
+            if (IsSymlink && IsDirectory) return "<LINK>";
+            if (IsDirectory && !IsSizeKnown) return "…";
+            return ByteSizeFormatter.Format(SizeBytes);
+        }
+    }
+
     public string ModifiedText => Info.LastWriteUtc == DateTimeOffset.MinValue
         ? "—"
         : Info.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+
+    public string TypeBadge => IsParentLink
+        ? "UP"
+        : IsDirectory
+            ? "DIR"
+            : string.IsNullOrEmpty(Info.Extension)
+                ? "FILE"
+                : Info.Extension.TrimStart('.').ToUpperInvariant();
 
     public string NameColorHex
     {
@@ -43,10 +103,11 @@ public sealed class FileEntryViewModel : ObservableObject
             var ext = Info.Extension.ToLowerInvariant();
             return ext switch
             {
-                ".exe" or ".bat" or ".cmd" or ".ps1" => "#34D399",
+                ".exe" or ".bat" or ".cmd" or ".ps1" or ".msi" => "#34D399",
                 ".sav" or ".save" or ".sl2" or ".srm" or ".ps2" or ".mcr" or ".ess" or ".fos" => "#FBBF24",
                 ".json" or ".toml" or ".yaml" or ".yml" or ".ini" or ".cfg" or ".xml" => "#C084FC",
-                ".zip" or ".7z" or ".rar" or ".zst" or ".gz" => "#F87171",
+                ".zip" or ".7z" or ".rar" or ".zst" or ".gz" or ".iso" => "#F87171",
+                ".mp4" or ".mkv" or ".avi" or ".mov" or ".webm" => "#F472B6",
                 _ => "#E5E7EB"
             };
         }
@@ -55,7 +116,8 @@ public sealed class FileEntryViewModel : ObservableObject
 
 public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 {
-    public static IReadOnlyList<string> SortOptions { get; } = ["Name", "Size", "Modified"];
+    public static IReadOnlyList<string> SortOptions { get; } = ["Name", "Size (Absolute)", "Modified", "Type"];
+    public static IReadOnlyList<string> ViewModeOptions { get; } = ["Compact", "Detailed", "Tiles"];
 
     private readonly MainViewModel _shell;
     private readonly PathTokenizer _tokenizer = new();
@@ -63,6 +125,7 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
     private readonly Stack<string> _forwardStack = new();
 
     private CancellationTokenSource? _navCts;
+    private CancellationTokenSource? _dirSizeCts;
     private CancellationTokenSource? _previewCts;
     private CancellationTokenSource? _hashCts;
     private int _navRequestId;
@@ -72,14 +135,16 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
     private string _editablePath = string.Empty;
     private string _filterText = string.Empty;
     private bool _showHidden = true;
-    private string _selectedSort = "Name";
+    private string _selectedSort = "Size (Absolute)";
+    private bool _sortDescending = true;
+    private string _selectedViewMode = "Compact";
     private string _directoryStatsText = "Click any item on the left (or a drive) to inspect its directory.";
     private FileEntryViewModel? _selectedEntry;
     private string _previewHeader = "Select a file to inspect (UTF-8 text or automatic xxd hex dump)";
     private string _previewContent = string.Empty;
     private string _sha256Text = string.Empty;
     private bool _isHashing;
-    private bool _isInspectorOpen = true;
+    private bool _isCalculatingSizes;
 
     public FileExplorerViewModel(MainViewModel shell)
     {
@@ -107,14 +172,16 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                 _ = NavigateToAsync(entry.FullPath, recordHistory: true);
             }
         });
+        ToggleSortDirectionCommand = new RelayCommand(() =>
+        {
+            SortDescending = !SortDescending;
+        });
         ComputeSha256Command = new AsyncRelayCommand(ComputeSha256ForSelectedAsync, () => SelectedEntry is { IsDirectory: false } && !IsHashing, _shell.HandleUnhandledError);
         CopyPathCommand = new RelayCommand(CopyActivePath, () => !string.IsNullOrWhiteSpace(GetActiveTargetPath()));
         OpenInExplorerCommand = new RelayCommand(OpenInExplorer, () => !string.IsNullOrWhiteSpace(CurrentDirectory) && Directory.Exists(CurrentDirectory));
         OpenTerminalHereCommand = new RelayCommand(OpenTerminalHere, () => !string.IsNullOrWhiteSpace(CurrentDirectory) && Directory.Exists(CurrentDirectory));
         PinCurrentFolderCommand = new AsyncRelayCommand(PinCurrentFolderAsync, () => !string.IsNullOrWhiteSpace(CurrentDirectory) && Directory.Exists(CurrentDirectory) && !_shell.IsBusy, _shell.HandleUnhandledError);
-        ToggleInspectorCommand = new RelayCommand(() => IsInspectorOpen = !IsInspectorOpen);
 
-        // Start in UserProfile by default so the standalone File Explorer is immediately populated
         var initialDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrWhiteSpace(initialDir) && Directory.Exists(initialDir))
         {
@@ -132,26 +199,12 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
     public RelayCommand GoToEditablePathCommand { get; }
     public RelayCommand NavigateToPathCommand { get; }
     public RelayCommand ActivateEntryCommand { get; }
+    public RelayCommand ToggleSortDirectionCommand { get; }
     public AsyncRelayCommand ComputeSha256Command { get; }
     public RelayCommand CopyPathCommand { get; }
     public RelayCommand OpenInExplorerCommand { get; }
     public RelayCommand OpenTerminalHereCommand { get; }
     public AsyncRelayCommand PinCurrentFolderCommand { get; }
-    public RelayCommand ToggleInspectorCommand { get; }
-
-    public bool IsInspectorOpen
-    {
-        get => _isInspectorOpen;
-        set
-        {
-            if (SetProperty(ref _isInspectorOpen, value))
-            {
-                OnPropertyChanged(nameof(InspectorToggleLabel));
-            }
-        }
-    }
-
-    public string InspectorToggleLabel => IsInspectorOpen ? "Hide File Browser" : "Show File Browser";
 
     public string CurrentDirectory
     {
@@ -212,17 +265,60 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         get => _selectedSort;
         set
         {
-            if (SetProperty(ref _selectedSort, value) && !string.IsNullOrWhiteSpace(CurrentDirectory))
+            if (SetProperty(ref _selectedSort, value))
             {
-                _ = NavigateToAsync(CurrentDirectory, recordHistory: false);
+                // Default descending for Size/Modified, ascending for Name/Type
+                _sortDescending = value is "Size (Absolute)" or "Modified";
+                OnPropertyChanged(nameof(SortDescending));
+                OnPropertyChanged(nameof(SortDirectionGlyph));
+                ApplySortInPlace();
             }
         }
     }
+
+    public bool SortDescending
+    {
+        get => _sortDescending;
+        set
+        {
+            if (SetProperty(ref _sortDescending, value))
+            {
+                OnPropertyChanged(nameof(SortDirectionGlyph));
+                ApplySortInPlace();
+            }
+        }
+    }
+
+    public string SortDirectionGlyph => SortDescending ? "↓" : "↑";
+
+    public string SelectedViewMode
+    {
+        get => _selectedViewMode;
+        set
+        {
+            if (SetProperty(ref _selectedViewMode, value))
+            {
+                OnPropertyChanged(nameof(IsCompactView));
+                OnPropertyChanged(nameof(IsDetailedView));
+                OnPropertyChanged(nameof(IsTilesView));
+            }
+        }
+    }
+
+    public bool IsCompactView => SelectedViewMode == "Compact";
+    public bool IsDetailedView => SelectedViewMode == "Detailed";
+    public bool IsTilesView => SelectedViewMode == "Tiles";
 
     public string DirectoryStatsText
     {
         get => _directoryStatsText;
         private set => SetProperty(ref _directoryStatsText, value);
+    }
+
+    public bool IsCalculatingSizes
+    {
+        get => _isCalculatingSizes;
+        private set => SetProperty(ref _isCalculatingSizes, value);
     }
 
     public FileEntryViewModel? SelectedEntry
@@ -242,7 +338,7 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                 }
                 else if (_selectedEntry is not null && _selectedEntry.IsDirectory)
                 {
-                    PreviewHeader = $"DIR  {_selectedEntry.FullPath}";
+                    PreviewHeader = $"DIR  {_selectedEntry.FullPath}  ({_selectedEntry.SizeText})";
                     PreviewContent = "Double-click folder (or press Enter) to open it.";
                 }
             }
@@ -279,10 +375,6 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// Called when the user clicks any discovered Backup or Restore item in the category list.
-    /// Detokenizes its path and navigates the Linux-style File Inspector directly to its directory!
-    /// </summary>
     public void InspectTokenizedOrAbsolutePath(string rawPath)
     {
         if (string.IsNullOrWhiteSpace(rawPath))
@@ -305,7 +397,6 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         }
         else
         {
-            // Walk up to nearest existing parent directory (e.g. for wildcard paths like %USERPROFILE%\.*)
             var candidate = Path.GetDirectoryName(resolved);
             while (!string.IsNullOrEmpty(candidate) && !Directory.Exists(candidate))
             {
@@ -354,24 +445,30 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
         _navCts?.Cancel();
         _navCts?.Dispose();
+        _dirSizeCts?.Cancel();
+        _dirSizeCts?.Dispose();
+
         _navCts = new CancellationTokenSource();
+        _dirSizeCts = CancellationTokenSource.CreateLinkedTokenSource(_navCts.Token);
         var token = _navCts.Token;
+        var sizeToken = _dirSizeCts.Token;
         var reqId = Interlocked.Increment(ref _navRequestId);
 
         var showHidden = ShowHidden;
         var filter = FilterText;
-        var sort = SelectedSort;
 
         try
         {
             var items = await Task.Run(
-                () => FileInspectorService.ListDirectory(fullDir, showHidden, filter, sort, token),
+                () => FileInspectorService.ListDirectory(fullDir, showHidden, filter, "Name", token),
                 token);
 
             if (reqId != _navRequestId || token.IsCancellationRequested)
             {
                 return;
             }
+
+            List<FileEntryViewModel> dirEntriesToMeasure = [];
 
             _shell.RunOnUiThread(() =>
             {
@@ -380,22 +477,14 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
                 Entries.Clear();
                 FileEntryViewModel? toSelect = null;
-                var dirCount = 0;
-                var fileCount = 0;
-                long totalBytes = 0;
 
                 foreach (var info in items)
                 {
                     var vm = new FileEntryViewModel(info);
                     Entries.Add(vm);
-                    if (!info.IsParentLink)
+                    if (info.IsDirectory && !info.IsParentLink && !info.IsSymlink)
                     {
-                        if (info.IsDirectory) dirCount++;
-                        else
-                        {
-                            fileCount++;
-                            totalBytes += info.SizeBytes;
-                        }
+                        dirEntriesToMeasure.Add(vm);
                     }
 
                     if (selectFilePath is not null &&
@@ -405,7 +494,8 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                     }
                 }
 
-                DirectoryStatsText = $"{dirCount} dir(s), {fileCount} file(s) • {ByteSizeFormatter.Format(totalBytes)}";
+                ApplySortInPlace();
+                UpdateDirectoryStatsText();
 
                 if (toSelect is not null)
                 {
@@ -422,17 +512,178 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                     {
                         SelectedEntry = null;
                         PreviewHeader = $"DIR  {fullDir}";
-                        PreviewContent = dirCount > 0
-                            ? $"Contains {dirCount} subdirectory(ies). Double-click a folder to explore."
+                        PreviewContent = dirEntriesToMeasure.Count > 0
+                            ? $"Contains {dirEntriesToMeasure.Count} subdirectory(ies). Double-click a folder to explore."
                             : "(Empty directory)";
                     }
                 }
             });
+
+            if (dirEntriesToMeasure.Count > 0)
+            {
+                _ = ComputeFolderSizesInBackgroundAsync(dirEntriesToMeasure, reqId, sizeToken);
+            }
         }
         catch (OperationCanceledException)
         {
             // Superseded by newer navigation
         }
+    }
+
+    private async Task ComputeFolderSizesInBackgroundAsync(
+        List<FileEntryViewModel> dirEntries,
+        int reqId,
+        CancellationToken token)
+    {
+        IsCalculatingSizes = true;
+        var updates = new ConcurrentQueue<(FileEntryViewModel Entry, long Size)>();
+        var parallelism = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
+
+        var producer = Parallel.ForEachAsync(
+            dirEntries,
+            new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
+            (entry, ct) =>
+            {
+                var size = FileInspectorService.ComputeDirectorySizeBytes(entry.FullPath, ct);
+                updates.Enqueue((entry, size));
+                return ValueTask.CompletedTask;
+            });
+
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(160));
+            while (!producer.IsCompleted)
+            {
+                await timer.WaitForNextTickAsync(token);
+                DrainSizeUpdates(updates, reqId);
+            }
+
+            await producer;
+            DrainSizeUpdates(updates, reqId, finalPass: true);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled on directory change
+        }
+        finally
+        {
+            if (reqId == _navRequestId)
+            {
+                IsCalculatingSizes = false;
+            }
+        }
+    }
+
+    private void DrainSizeUpdates(
+        ConcurrentQueue<(FileEntryViewModel Entry, long Size)> updates,
+        int reqId,
+        bool finalPass = false)
+    {
+        if (updates.IsEmpty && !finalPass)
+        {
+            return;
+        }
+
+        var batch = new List<(FileEntryViewModel Entry, long Size)>();
+        while (updates.TryDequeue(out var u))
+        {
+            batch.Add(u);
+        }
+
+        if (batch.Count == 0 && !finalPass)
+        {
+            return;
+        }
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null)
+        {
+            return;
+        }
+
+        _ = dispatcher.InvokeAsync(() =>
+        {
+            if (reqId != _navRequestId)
+            {
+                return;
+            }
+
+            foreach (var (entry, size) in batch)
+            {
+                entry.SetComputedDirectorySize(size);
+            }
+
+            if (SelectedSort == "Size (Absolute)")
+            {
+                ApplySortInPlace();
+            }
+
+            UpdateDirectoryStatsText();
+        }, DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// Sorts entries in place while pinning ".." at index 0 and preserving SelectedEntry.
+    /// When "Size (Absolute)" is chosen, folders, .zip, .exe, .mp4, and all other files are
+    /// compared together in ONE unified list strictly by true SizeBytes!
+    /// </summary>
+    public void ApplySortInPlace()
+    {
+        if (Entries.Count <= 1)
+        {
+            return;
+        }
+
+        var previousSelected = SelectedEntry;
+        var parentLink = Entries.FirstOrDefault(e => e.IsParentLink);
+        var rest = Entries.Where(e => !e.IsParentLink).ToList();
+
+        IEnumerable<FileEntryViewModel> sorted = SelectedSort switch
+        {
+            // Absolute unified sort: folders and files compete head-to-head by true byte size!
+            "Size (Absolute)" => SortDescending
+                ? rest.OrderByDescending(e => e.SizeBytes).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                : rest.OrderBy(e => e.SizeBytes).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase),
+
+            "Modified" => SortDescending
+                ? rest.OrderByDescending(e => e.LastWriteUtc).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                : rest.OrderBy(e => e.LastWriteUtc).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase),
+
+            "Type" => SortDescending
+                ? rest.OrderByDescending(e => e.TypeBadge, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                : rest.OrderBy(e => e.TypeBadge, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase),
+
+            _ => SortDescending
+                ? rest.OrderByDescending(e => e.IsDirectory).ThenByDescending(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                : rest.OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+        };
+
+        var ordered = new List<FileEntryViewModel>(Entries.Count);
+        if (parentLink is not null)
+        {
+            ordered.Add(parentLink);
+        }
+        ordered.AddRange(sorted);
+
+        Entries.Clear();
+        foreach (var item in ordered)
+        {
+            Entries.Add(item);
+        }
+
+        if (previousSelected is not null && Entries.Contains(previousSelected))
+        {
+            SelectedEntry = previousSelected;
+        }
+    }
+
+    private void UpdateDirectoryStatsText()
+    {
+        var dirCount = Entries.Count(e => e.IsDirectory && !e.IsParentLink);
+        var fileCount = Entries.Count(e => !e.IsDirectory);
+        var totalBytes = Entries.Where(e => !e.IsParentLink).Sum(e => e.SizeBytes);
+        var suffix = IsCalculatingSizes ? " (sizing…)" : string.Empty;
+        DirectoryStatsText = $"{dirCount} dir(s), {fileCount} file(s) • {ByteSizeFormatter.Format(totalBytes)}{suffix}";
     }
 
     private async Task LoadPreviewAsync(string filePath)
@@ -601,7 +852,6 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
         try
         {
-            // Prefer Windows Terminal (wt.exe), fall back to PowerShell
             var wtPsi = new ProcessStartInfo("wt.exe") { UseShellExecute = true };
             wtPsi.ArgumentList.Add("-d");
             wtPsi.ArgumentList.Add(CurrentDirectory);
@@ -625,14 +875,15 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var targetCategory = _shell.IsCategoryView ? _shell.SelectedSection.Key : null;
-        await _shell.Backup.PinPathDirectlyAsync(CurrentDirectory, targetCategory);
+        await _shell.Backup.PinPathDirectlyAsync(CurrentDirectory, CategoryMapper.UserData);
     }
 
     public void Dispose()
     {
         _navCts?.Cancel();
         _navCts?.Dispose();
+        _dirSizeCts?.Cancel();
+        _dirSizeCts?.Dispose();
         _previewCts?.Cancel();
         _previewCts?.Dispose();
         _hashCts?.Cancel();

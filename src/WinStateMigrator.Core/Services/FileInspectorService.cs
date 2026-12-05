@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.IO.Enumeration;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -161,6 +162,92 @@ public static class FileInspectorService
         results.AddRange(sortedDirs);
         results.AddRange(sortedFiles);
         return results;
+    }
+
+    /// <summary>
+    /// Loop-safe, zero-stream recursive directory size calculation using FileSystemEnumerable.
+    /// Skips reparse points/symlinks and reads metadata only (never hydrates cloud-offline files).
+    /// </summary>
+    public static long ComputeDirectorySizeBytes(
+        string directoryPath,
+        CancellationToken cancellationToken = default,
+        int maxDepth = 64)
+    {
+        if (!Directory.Exists(directoryPath))
+        {
+            return 0;
+        }
+
+        try
+        {
+            var rootAttrs = File.GetAttributes(directoryPath);
+            if ((rootAttrs & FileAttributes.ReparsePoint) != 0)
+            {
+                return 0;
+            }
+        }
+        catch
+        {
+            return 0;
+        }
+
+        long total = 0;
+        var stack = new Stack<(string Path, int Depth)>();
+        stack.Push((directoryPath, 0));
+
+        var enumOpts = new EnumerationOptions
+        {
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            RecurseSubdirectories = false
+        };
+
+        while (stack.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (current, depth) = stack.Pop();
+
+            try
+            {
+                var enumerable = new FileSystemEnumerable<(long Size, bool IsDir, string? SubPath)>(
+                    current,
+                    (ref FileSystemEntry entry) =>
+                    {
+                        if (entry.IsDirectory)
+                        {
+                            return (0L, true, depth < maxDepth ? entry.ToFullPath() : null);
+                        }
+
+                        return (entry.Length, false, null);
+                    },
+                    enumOpts);
+
+                foreach (var item in enumerable)
+                {
+                    if (item.IsDir)
+                    {
+                        if (item.SubPath is not null)
+                        {
+                            stack.Push((item.SubPath, depth + 1));
+                        }
+                    }
+                    else
+                    {
+                        total += item.Size;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // Skip inaccessible subdirectories
+            }
+        }
+
+        return total;
     }
 
     public static async Task<FilePreviewResult> ReadFilePreviewAsync(string filePath, CancellationToken cancellationToken = default)

@@ -5,10 +5,22 @@ namespace WinStateMigrator.App.ViewModels;
 public enum NavSectionKind
 {
     Category,
+    AdvancedSearch,
     FileExplorer,
     FullTools,
     ActivityLog
 }
+
+public enum WorkspaceLayoutMode
+{
+    SideBySide,
+    Swapped,
+    TopBottom,
+    FullList,
+    FullExplorer
+}
+
+public sealed record LayoutModeOption(string Label, WorkspaceLayoutMode Mode);
 
 public sealed class DriveSelectionOption : ObservableObject
 {

@@ -104,13 +104,14 @@ public sealed class SmartRestoreEngine
 
         foreach (var file in manifest.Files)
         {
-            var key = GetItemGroupKey(file.SignatureId, file.Category);
+            var normalizedCat = CategoryMapper.Normalize(file.Category);
+            var key = GetItemGroupKey(file.SignatureId, normalizedCat);
             if (!groups.TryGetValue(key, out var g))
             {
                 var displayName = file.SignatureId is not null && sigById.TryGetValue(file.SignatureId, out var sig)
                     ? sig.Name
-                    : FormatFallbackDisplayName(file.SignatureId, file.Category);
-                g = (displayName, file.Category, file.SignatureId, [], []);
+                    : FormatFallbackDisplayName(file.SignatureId, normalizedCat);
+                g = (displayName, normalizedCat, file.SignatureId, [], []);
                 groups[key] = g;
             }
 
@@ -120,8 +121,8 @@ public sealed class SmartRestoreEngine
         foreach (var reg in manifest.RegistryKeys)
         {
             var category = reg.SignatureId is not null && sigById.TryGetValue(reg.SignatureId, out var sig)
-                ? sig.Category
-                : "Windows Utilities";
+                ? CategoryMapper.Normalize(sig.Category)
+                : CategoryMapper.Software;
             var key = GetItemGroupKey(reg.SignatureId, category);
             if (!groups.TryGetValue(key, out var g))
             {
@@ -178,13 +179,18 @@ public sealed class SmartRestoreEngine
         var fileActions = new List<DryRunFileItem>();
         foreach (var file in manifest.Files)
         {
-            if (options.SelectedCategories is not null && !options.SelectedCategories.Contains(file.Category))
+            var normalizedCat = CategoryMapper.Normalize(file.Category);
+            if (options.SelectedCategories is not null &&
+                !options.SelectedCategories.Contains(file.Category) &&
+                !options.SelectedCategories.Contains(normalizedCat))
             {
                 continue;
             }
 
-            var groupKey = GetItemGroupKey(file.SignatureId, file.Category);
-            if (options.SelectedItemKeys is not null && !options.SelectedItemKeys.Contains(groupKey))
+            var groupKey = GetItemGroupKey(file.SignatureId, normalizedCat);
+            if (options.SelectedItemKeys is not null &&
+                !options.SelectedItemKeys.Contains(groupKey) &&
+                !options.SelectedItemKeys.Contains(GetItemGroupKey(file.SignatureId, file.Category)))
             {
                 continue;
             }

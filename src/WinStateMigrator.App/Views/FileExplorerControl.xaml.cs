@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using WinStateMigrator.App.ViewModels;
@@ -9,6 +10,19 @@ public partial class FileExplorerControl : UserControl
     public FileExplorerControl()
     {
         InitializeComponent();
+    }
+
+    public event EventHandler? PopOutRequested;
+
+    public bool ShowPopOutButton
+    {
+        get => PopOutButton.Visibility == Visibility.Visible;
+        set => PopOutButton.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void PopOutButton_Click(object sender, RoutedEventArgs e)
+    {
+        PopOutRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void PathInputBox_KeyDown(object sender, KeyEventArgs e)
