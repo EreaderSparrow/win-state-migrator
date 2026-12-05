@@ -6,6 +6,24 @@ public enum IconPlacementMode
     ArrangeOnTargetMonitor
 }
 
+public enum DesktopIconSizePreset
+{
+    KeepCurrent,
+    Small,
+    Medium,
+    Large
+}
+
+public enum DesktopIconSortOrder
+{
+    SmartCategories,
+    SmartCategoriesColumnPerGroup,
+    SavedOrder,
+    NameAscending,
+    DateNewestFirst,
+    TypeThenName
+}
+
 public sealed record DisplayMonitorInfo(
     int Index,
     string DeviceName,
@@ -51,7 +69,9 @@ public sealed record DisplayLayoutProfile(
     IReadOnlyList<DesktopIconPosition> Icons,
     IReadOnlyList<AppWindowLayoutEntry> Windows,
     DateTimeOffset SavedUtc,
-    DateTimeOffset? LastAppliedUtc = null);
+    DateTimeOffset? LastAppliedUtc = null,
+    DesktopIconSizePreset IconSizePreset = DesktopIconSizePreset.KeepCurrent,
+    DesktopIconSortOrder IconSortOrder = DesktopIconSortOrder.SmartCategories);
 
 public sealed record DisplayLayoutApplyResult(
     bool Succeeded,
@@ -59,4 +79,14 @@ public sealed record DisplayLayoutApplyResult(
     int TotalIconsMatched,
     int WindowsRestored,
     int TotalWindowsMatched,
+    string Message);
+
+public sealed record DesktopFolderGroupRecord(
+    string OriginalFullPath,
+    string MovedFullPath,
+    string CategoryFolderName);
+
+public sealed record DesktopFolderGroupSummary(
+    int FilesMoved,
+    int FoldersCreated,
     string Message);

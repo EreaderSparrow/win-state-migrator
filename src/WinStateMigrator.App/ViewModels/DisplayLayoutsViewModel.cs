@@ -9,6 +9,8 @@ using WinStateMigrator.Core.Services;
 namespace WinStateMigrator.App.ViewModels;
 
 public sealed record IconModeOption(string Label, IconPlacementMode Mode);
+public sealed record IconSizeOption(string Label, DesktopIconSizePreset Preset);
+public sealed record IconSortOption(string Label, DesktopIconSortOrder Order);
 
 public sealed class DisplayProfileItemViewModel : ObservableObject
 {
@@ -21,8 +23,8 @@ public sealed class DisplayProfileItemViewModel : ObservableObject
     public string Name => Model.Name;
     public string MonitorBadge => Model.MonitorCount == 1 ? "1 Monitor" : $"{Model.MonitorCount} Monitors";
     public string IconRuleSummary => Model.IconPlacementMode == IconPlacementMode.ArrangeOnTargetMonitor
-        ? $"Arrange on Monitor {Model.TargetMonitorIndex}"
-        : "Exact Saved Positions";
+        ? $"Screen {Model.TargetMonitorIndex} • {Model.IconSortOrder} ({Model.IconSizePreset})"
+        : $"Exact Positions ({Model.IconSizePreset})";
     public string CountsSummary => $"{Model.Icons.Count} icons • {Model.Windows.Count} windows";
     public string SavedText => Model.SavedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 }
@@ -31,8 +33,26 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
 {
     public static IReadOnlyList<IconModeOption> IconModeOptions { get; } =
     [
-        new("Keep Exact Saved Icon Positions", IconPlacementMode.ExactSavedPositions),
-        new("Arrange All Icons on Target Monitor (In Order)", IconPlacementMode.ArrangeOnTargetMonitor)
+        new("Arrange All Icons on Target Screen (Smart Sort)", IconPlacementMode.ArrangeOnTargetMonitor),
+        new("Keep Exact Saved Icon Positions", IconPlacementMode.ExactSavedPositions)
+    ];
+
+    public static IReadOnlyList<IconSizeOption> IconSizeOptions { get; } =
+    [
+        new("Keep Current Size", DesktopIconSizePreset.KeepCurrent),
+        new("Small Icons", DesktopIconSizePreset.Small),
+        new("Medium Icons", DesktopIconSizePreset.Medium),
+        new("Large Icons", DesktopIconSizePreset.Large)
+    ];
+
+    public static IReadOnlyList<IconSortOption> IconSortOptions { get; } =
+    [
+        new("Smart Categories (Launchers → Games → Apps)", DesktopIconSortOrder.SmartCategories),
+        new("Smart Categories (New Column Per Category)", DesktopIconSortOrder.SmartCategoriesColumnPerGroup),
+        new("Name (A → Z)", DesktopIconSortOrder.NameAscending),
+        new("Date Installed / Modified (Newest First)", DesktopIconSortOrder.DateNewestFirst),
+        new("Type / Extension", DesktopIconSortOrder.TypeThenName),
+        new("Saved Order", DesktopIconSortOrder.SavedOrder)
     ];
 
     private readonly MainViewModel _shell;
@@ -44,17 +64,23 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
 
     private string _newProfileName = string.Empty;
     private IconModeOption _selectedIconMode;
+    private IconSizeOption _selectedIconSize;
+    private IconSortOption _selectedIconSort;
     private DisplayMonitorInfo? _selectedTargetMonitor;
     private bool _includeIcons = true;
     private bool _includeWindows = true;
     private bool _autoSwitchOnMonitorChange;
-    private string _statusText = "Save a layout for your 1, 2, or 3+ monitor setup — then apply it in 1 click or enable Auto-Switch.";
+    private bool _autoApplyOnWindowsStartup;
+    private string _statusText = "Save layouts for 1, 2, or 3+ monitor setups, sort by Smart Categories, set icon size, or group icons into folders.";
     private DisplayProfileItemViewModel? _selectedProfile;
 
     public DisplayLayoutsViewModel(MainViewModel shell)
     {
         _shell = shell;
         _selectedIconMode = IconModeOptions[0];
+        _selectedIconSize = IconSizeOptions[0];
+        _selectedIconSort = IconSortOptions[0];
+        _autoApplyOnWindowsStartup = DisplayLayoutService.IsStartupAutoApplyEnabled();
 
         ConnectedMonitors = [];
         Profiles = [];
@@ -64,6 +90,8 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         ApplySelectedProfileCommand = new AsyncRelayCommand(ApplySelectedProfileAsync, () => !_shell.IsBusy && SelectedProfile is not null, _shell.HandleUnhandledError);
         DeleteSelectedProfileCommand = new RelayCommand(DeleteSelectedProfile, () => !_shell.IsBusy && SelectedProfile is not null);
         MoveIconsToTargetMonitorNowCommand = new AsyncRelayCommand(MoveIconsToTargetMonitorNowAsync, () => !_shell.IsBusy && SelectedTargetMonitor is not null, _shell.HandleUnhandledError);
+        GroupIntoFoldersCommand = new AsyncRelayCommand(GroupIntoFoldersAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
+        UngroupFoldersCommand = new AsyncRelayCommand(UngroupFoldersAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
 
         RefreshMonitors();
         ReloadSavedProfiles();
@@ -80,6 +108,8 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand ApplySelectedProfileCommand { get; }
     public RelayCommand DeleteSelectedProfileCommand { get; }
     public AsyncRelayCommand MoveIconsToTargetMonitorNowCommand { get; }
+    public AsyncRelayCommand GroupIntoFoldersCommand { get; }
+    public AsyncRelayCommand UngroupFoldersCommand { get; }
 
     public string NewProfileName
     {
@@ -93,11 +123,9 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         }
     }
 
-    public IconModeOption SelectedIconMode
-    {
-        get => _selectedIconMode;
-        set => SetProperty(ref _selectedIconMode, value);
-    }
+    public IconModeOption SelectedIconMode { get => _selectedIconMode; set => SetProperty(ref _selectedIconMode, value); }
+    public IconSizeOption SelectedIconSize { get => _selectedIconSize; set => SetProperty(ref _selectedIconSize, value); }
+    public IconSortOption SelectedIconSort { get => _selectedIconSort; set => SetProperty(ref _selectedIconSort, value); }
 
     public DisplayMonitorInfo? SelectedTargetMonitor
     {
@@ -128,6 +156,28 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         }
     }
 
+    public bool AutoApplyOnWindowsStartup
+    {
+        get => _autoApplyOnWindowsStartup;
+        set
+        {
+            if (SetProperty(ref _autoApplyOnWindowsStartup, value))
+            {
+                if (DisplayLayoutService.SetStartupAutoApplyEnabled(value))
+                {
+                    StatusText = value
+                        ? "Startup Auto-Apply ENABLED: WinState Migrator will silently apply your matching monitor layout every time Windows turns on."
+                        : "Startup Auto-Apply disabled.";
+                }
+                else
+                {
+                    _autoApplyOnWindowsStartup = !value;
+                    OnPropertyChanged();
+                }
+            }
+        }
+    }
+
     public string StatusText
     {
         get => _statusText;
@@ -153,6 +203,8 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         ApplySelectedProfileCommand.RaiseCanExecuteChanged();
         DeleteSelectedProfileCommand.RaiseCanExecuteChanged();
         MoveIconsToTargetMonitorNowCommand.RaiseCanExecuteChanged();
+        GroupIntoFoldersCommand.RaiseCanExecuteChanged();
+        UngroupFoldersCommand.RaiseCanExecuteChanged();
     }
 
     public void RefreshMonitors()
@@ -207,7 +259,10 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
                 RestoreWindows: IncludeWindows,
                 Icons: icons,
                 Windows: windows,
-                SavedUtc: DateTimeOffset.UtcNow);
+                SavedUtc: DateTimeOffset.UtcNow,
+                LastAppliedUtc: null,
+                IconSizePreset: SelectedIconSize.Preset,
+                IconSortOrder: SelectedIconSort.Order);
 
             var all = DisplayLayoutService.LoadProfiles();
             all.RemoveAll(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -218,7 +273,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
             {
                 ReloadSavedProfiles();
                 SelectedProfile = Profiles.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-                var msg = $"Saved '{name}' ({monitors.Count} monitor(s), {icons.Count} desktop icon(s), {windows.Count} open app window(s)).";
+                var msg = $"Saved '{name}' ({monitors.Count} monitor(s), {icons.Count} icon(s), {windows.Count} window(s), {SelectedIconSort.Label}, {SelectedIconSize.Label}).";
                 StatusText = msg;
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "DisplayLayout", msg));
             });
@@ -245,8 +300,10 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
     {
         if (SelectedTargetMonitor is null) return;
         var mon = SelectedTargetMonitor;
+        var sizePreset = SelectedIconSize.Preset;
+        var sortOrder = SelectedIconSort.Order;
 
-        await _shell.ExecuteManagedOperationAsync($"Moving Desktop Icons to Monitor {mon.Index}", async _ =>
+        await _shell.ExecuteManagedOperationAsync($"Arranging Desktop Icons on Monitor {mon.Index}", async _ =>
         {
             var monitors = await Task.Run(DisplayLayoutService.GetConnectedMonitors);
             var currentIcons = await Task.Run(DisplayLayoutService.CaptureDesktopIcons);
@@ -262,13 +319,52 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
                 RestoreWindows: false,
                 Icons: currentIcons,
                 Windows: [],
-                SavedUtc: DateTimeOffset.UtcNow);
+                SavedUtc: DateTimeOffset.UtcNow,
+                LastAppliedUtc: null,
+                IconSizePreset: sizePreset,
+                IconSortOrder: sortOrder);
 
             var result = await Task.Run(() => DisplayLayoutService.ApplyProfile(adHoc, monitors));
             _shell.RunOnUiThread(() =>
             {
-                StatusText = $"Moved {result.IconsMoved} desktop icon(s) neatly onto {mon.DisplayLabel}.";
+                var taskbarNote = DisplayLayoutService.IsTaskbarAutoHidden() ? " (full height — auto-hide taskbar detected)" : string.Empty;
+                StatusText = $"Arranged {result.IconsMoved} desktop icon(s) on {mon.DisplayLabel} by {SelectedIconSort.Label}{taskbarNote}.";
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "DisplayLayout", StatusText));
+            });
+        });
+    }
+
+    private async Task GroupIntoFoldersAsync()
+    {
+        var confirm = MessageBox.Show(
+            "Move loose Desktop shortcuts & files into clean category folders (Game Launchers, Games, Browsers, Social & Comms, Creative & Media, Dev & Productivity, Hardware & Utilities)?\n\n" +
+            "This is 100% reversible — click 'Ungroup Folders' anytime to put everything back on the main Desktop.",
+            "Group Desktop Icons into Category Folders",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (confirm != MessageBoxResult.Yes) return;
+
+        await _shell.ExecuteManagedOperationAsync("Grouping Desktop Icons into Folders", async _ =>
+        {
+            var summary = await Task.Run(DisplayLayoutService.GroupDesktopIconsIntoCategoryFolders);
+            _shell.RunOnUiThread(() =>
+            {
+                StatusText = summary.Message;
+                _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "DesktopFolders", summary.Message));
+            });
+        });
+    }
+
+    private async Task UngroupFoldersAsync()
+    {
+        await _shell.ExecuteManagedOperationAsync("Ungrouping Desktop Category Folders", async _ =>
+        {
+            var summary = await Task.Run(DisplayLayoutService.UngroupDesktopCategoryFolders);
+            _shell.RunOnUiThread(() =>
+            {
+                StatusText = summary.Message;
+                _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "DesktopFolders", summary.Message));
             });
         });
     }
@@ -306,7 +402,6 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         {
             try
             {
-                // 1500ms debounce for monitor dock/HDR renegotiation bursts
                 await Task.Delay(1500, token);
                 var poll1 = DisplayLayoutService.GetConnectedMonitors();
                 var sig1 = DisplayLayoutService.BuildExactTopologySignature(poll1);
@@ -319,7 +414,6 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
                     return;
                 }
 
-                // 5-second cooldown for the same signature
                 if (string.Equals(sig2, _lastAppliedTopologySig, StringComparison.OrdinalIgnoreCase) &&
                     (DateTimeOffset.UtcNow - _lastAutoApplyUtc).TotalSeconds < 5)
                 {
@@ -352,10 +446,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
                     _isAutoApplying = false;
                 }
             }
-            catch (OperationCanceledException)
-            {
-                // Superseded by newer display change event
-            }
+            catch (OperationCanceledException) { }
         }, token);
     }
 

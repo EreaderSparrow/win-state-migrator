@@ -17,6 +17,31 @@ public partial class App : Application
 
         base.OnStartup(e);
 
+        // Silent Windows Startup mode: apply matching multi-monitor display layout and exit
+        if (e.Args.Any(a => a.Equals("--apply-display-layout", StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                await Task.Delay(3000); // Wait for Explorer desktop & monitors to finish initializing
+                var monitors = Core.Services.DisplayLayoutService.GetConnectedMonitors();
+                var profiles = Core.Services.DisplayLayoutService.LoadProfiles();
+                var match = Core.Services.DisplayLayoutService.FindBestMatchingProfile(profiles, monitors);
+                if (match is not null)
+                {
+                    Core.Services.DisplayLayoutService.ApplyProfile(match, monitors);
+                }
+            }
+            catch
+            {
+                // Silent background startup should never pop up an error box
+            }
+            finally
+            {
+                Shutdown(0);
+            }
+            return;
+        }
+
         var idx = Array.FindIndex(e.Args, a => a.Equals("--self-test-render", StringComparison.OrdinalIgnoreCase));
         if (idx >= 0 && idx + 1 < e.Args.Length)
         {

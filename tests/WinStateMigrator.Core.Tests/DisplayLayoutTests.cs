@@ -78,6 +78,52 @@ public sealed class DisplayLayoutTests : IDisposable
         Assert.Single(restored.Windows);
     }
 
+    [Fact]
+    public void DesktopIconClassifier_OrdersLaunchersGamesBrowsersSocialCreativeDevUtilities()
+    {
+        var steam = DesktopIconClassifier.Classify("Steam");
+        var cp2077 = DesktopIconClassifier.Classify("Cyberpunk 2077");
+        var chrome = DesktopIconClassifier.Classify("Google Chrome");
+        var discord = DesktopIconClassifier.Classify("Discord");
+        var obs = DesktopIconClassifier.Classify("OBS Studio");
+        var vscode = DesktopIconClassifier.Classify("Visual Studio Code");
+        var afterburner = DesktopIconClassifier.Classify("MSI Afterburner");
+
+        Assert.Equal("Game Launchers", steam.CategoryName);
+        Assert.Equal("Games", cp2077.CategoryName);
+        Assert.Equal("Browsers", chrome.CategoryName);
+        Assert.Equal("Social & Comms", discord.CategoryName);
+        Assert.Equal("Creative & Media", obs.CategoryName);
+        Assert.Equal("Dev & Productivity", vscode.CategoryName);
+        Assert.Equal("Hardware & Utilities", afterburner.CategoryName);
+
+        Assert.True(steam.CategoryOrder < cp2077.CategoryOrder);
+        Assert.True(cp2077.CategoryOrder < chrome.CategoryOrder);
+        Assert.True(chrome.CategoryOrder < discord.CategoryOrder);
+        Assert.True(discord.CategoryOrder < obs.CategoryOrder);
+        Assert.True(obs.CategoryOrder < vscode.CategoryOrder);
+        Assert.True(vscode.CategoryOrder < afterburner.CategoryOrder);
+    }
+
+    [Fact]
+    public void ComputeArrangedIconGrid_UsesFullHeightWhenTaskbarHiddenAndStartsNewColumnPerCategory()
+    {
+        var mon4k = new DisplayMonitorInfo(1, @"\\.\DISPLAY1", true, 0, 0, 3840, 2160, 0, 0, 3840, 2088);
+        var indices = Enumerable.Range(0, 25).ToList();
+        var sameCats = Enumerable.Repeat(2, 25).ToList();
+
+        var withTaskbar = DisplayLayoutService.ComputeArrangedIconGrid(indices, sameCats, mon4k, 100, 100, taskbarAutoHidden: false, newColumnPerCategory: false);
+        var hiddenTaskbar = DisplayLayoutService.ComputeArrangedIconGrid(indices, sameCats, mon4k, 100, 100, taskbarAutoHidden: true, newColumnPerCategory: false);
+
+        // With auto-hidden taskbar, icons reach closer to y=2160 than when taskbar reserves bottom 72px
+        Assert.True(hiddenTaskbar.Max(p => p.ScreenY) > withTaskbar.Max(p => p.ScreenY));
+
+        // Column-per-category places category 3 in column 2 (ScreenX > column 1)
+        var twoCats = DisplayLayoutService.ComputeArrangedIconGrid([0, 1, 2], [2, 2, 3], mon4k, 100, 100, taskbarAutoHidden: true, newColumnPerCategory: true);
+        Assert.Equal(twoCats[0].ScreenX, twoCats[1].ScreenX);
+        Assert.True(twoCats[2].ScreenX > twoCats[0].ScreenX);
+    }
+
     public void Dispose()
     {
         try

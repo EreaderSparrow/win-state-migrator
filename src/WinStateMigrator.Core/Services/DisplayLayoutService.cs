@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32;
 using WinStateMigrator.Core.Models;
 
 namespace WinStateMigrator.Core.Services;
@@ -52,6 +53,257 @@ public static class DisplayLayoutService
         var json = JsonSerializer.Serialize(profiles, BackupManifest.JsonOptions);
         File.WriteAllText(tmp, json, Encoding.UTF8);
         File.Move(tmp, path, overwrite: true);
+    }
+
+    public static string GetFolderUndoFilePath()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "WinStateMigrator", "desktop_folder_undo.json");
+    }
+
+    private const string StartupRunValueName = "WinStateMigratorDisplayLayout";
+    private const string StartupRunSubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    public static bool IsStartupAutoApplyEnabled()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(StartupRunSubKey, writable: false);
+            var val = key?.GetValue(StartupRunValueName)?.ToString();
+            return !string.IsNullOrWhiteSpace(val);
+        }
+        catch { return false; }
+    }
+
+    public static bool SetStartupAutoApplyEnabled(bool enable, string? exePath = null)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(StartupRunSubKey, writable: true);
+            if (key is null) return false;
+
+            if (enable)
+            {
+                var path = string.IsNullOrWhiteSpace(exePath) ? Environment.ProcessPath : exePath;
+                if (string.IsNullOrWhiteSpace(path)) return false;
+                key.SetValue(StartupRunValueName, $"\"{path}\" --apply-display-layout", RegistryValueKind.String);
+            }
+            else
+            {
+                key.DeleteValue(StartupRunValueName, throwOnMissingValue: false);
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    public static bool IsTaskbarAutoHidden()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        var abd = new APPBARDATA { cbSize = Marshal.SizeOf<APPBARDATA>() };
+        var state = SHAppBarMessage(ABM_GETSTATE, ref abd);
+        return ((uint)state & ABS_AUTOHIDE) != 0;
+    }
+
+    public static bool ApplyDesktopIconSize(DesktopIconSizePreset preset)
+    {
+        if (!OperatingSystem.IsWindows() || preset == DesktopIconSizePreset.KeepCurrent)
+        {
+            return true;
+        }
+
+        var defView = FindDesktopDefViewHandle();
+        if (defView == nint.Zero)
+        {
+            return false;
+        }
+
+        nint cmd = preset switch
+        {
+            DesktopIconSizePreset.Large => 0x704D,
+            DesktopIconSizePreset.Medium => 0x704E,
+            DesktopIconSizePreset.Small => 0x704F,
+            _ => nint.Zero
+        };
+
+        if (cmd == nint.Zero) return false;
+        SendMessageW(defView, WM_COMMAND, cmd, nint.Zero);
+        Thread.Sleep(150); // Allow SysListView32 to update its item spacing metrics
+        return true;
+    }
+
+    /// <summary>
+    /// Computes icon positions on the target monitor, using full monitor height when the Windows taskbar
+    /// is auto-hidden and filling cleanly all the way down to the bottom edge.
+    /// </summary>
+    public static List<(int IconIndex, int ScreenX, int ScreenY)> ComputeArrangedIconGrid(
+        IReadOnlyList<int> orderedIndices,
+        IReadOnlyList<int> categoryOrderPerIcon,
+        DisplayMonitorInfo targetMon,
+        int dx,
+        int dy,
+        bool taskbarAutoHidden,
+        bool newColumnPerCategory)
+    {
+        var usableLeft = taskbarAutoHidden ? targetMon.Left : targetMon.WorkLeft;
+        var usableTop = taskbarAutoHidden ? targetMon.Top : targetMon.WorkTop;
+        var usableBottom = taskbarAutoHidden
+            ? targetMon.Top + targetMon.Height
+            : targetMon.WorkTop + targetMon.WorkHeight;
+
+        var startX = usableLeft + 16;
+        var startY = usableTop + 12;
+        // Allow icons to fill all the way down to the bottom edge (leave only a small 10px margin)
+        var maxY = usableBottom - Math.Max(48, (int)(dy * 0.82)) - 10;
+
+        var colX = startX;
+        var curY = startY;
+        var lastCategory = -1;
+        var output = new List<(int, int, int)>(orderedIndices.Count);
+
+        for (var k = 0; k < orderedIndices.Count; k++)
+        {
+            var idx = orderedIndices[k];
+            var cat = k < categoryOrderPerIcon.Count ? categoryOrderPerIcon[k] : 0;
+
+            if (newColumnPerCategory && lastCategory != -1 && cat != lastCategory && curY > startY)
+            {
+                curY = startY;
+                colX += dx;
+            }
+
+            output.Add((idx, colX, curY));
+            lastCategory = cat;
+
+            curY += dy;
+            if (curY > maxY)
+            {
+                curY = startY;
+                colX += dx;
+            }
+        }
+
+        return output;
+    }
+
+    public static DesktopFolderGroupSummary GroupDesktopIconsIntoCategoryFolders()
+    {
+        var userDesktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (string.IsNullOrWhiteSpace(userDesktop) || !Directory.Exists(userDesktop))
+        {
+            return new DesktopFolderGroupSummary(0, 0, "User Desktop directory not found.");
+        }
+
+        var fileIndex = DesktopIconClassifier.BuildDesktopFileIndex();
+        var movedRecords = new List<DesktopFolderGroupRecord>();
+        var createdFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Load any existing undo records so repeated runs preserve full undo history
+        var undoPath = GetFolderUndoFilePath();
+        if (File.Exists(undoPath))
+        {
+            try
+            {
+                var prev = JsonSerializer.Deserialize<List<DesktopFolderGroupRecord>>(File.ReadAllText(undoPath), BackupManifest.JsonOptions);
+                if (prev is not null) movedRecords.AddRange(prev);
+            }
+            catch { }
+        }
+
+        var movedCount = 0;
+        foreach (var file in Directory.EnumerateFiles(userDesktop))
+        {
+            var fileName = Path.GetFileName(file);
+            if (fileName.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var stem = Path.GetFileNameWithoutExtension(fileName);
+            var cls = DesktopIconClassifier.Classify(stem, fileIndex);
+            if (cls.CategoryOrder == 1) // Never move System items
+            {
+                continue;
+            }
+
+            var targetFolder = Path.Combine(userDesktop, cls.FolderName);
+            if (!Directory.Exists(targetFolder))
+            {
+                Directory.CreateDirectory(targetFolder);
+                createdFolders.Add(targetFolder);
+            }
+
+            var destPath = Path.Combine(targetFolder, fileName);
+            if (File.Exists(destPath))
+            {
+                continue;
+            }
+
+            try
+            {
+                File.Move(file, destPath);
+                movedRecords.Add(new DesktopFolderGroupRecord(file, destPath, cls.FolderName));
+                movedCount++;
+            }
+            catch { }
+        }
+
+        var dir = Path.GetDirectoryName(undoPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllText(undoPath, JsonSerializer.Serialize(movedRecords, BackupManifest.JsonOptions), Encoding.UTF8);
+
+        var msg = $"Organized {movedCount} desktop shortcut(s)/file(s) into {createdFolders.Count} category folder(s). Click 'Ungroup Folders' anytime to undo.";
+        Win11DebloatService.AppendPersistentLog("Desktop Folder Grouping", [msg]);
+        return new DesktopFolderGroupSummary(movedCount, createdFolders.Count, msg);
+    }
+
+    public static DesktopFolderGroupSummary UngroupDesktopCategoryFolders()
+    {
+        var undoPath = GetFolderUndoFilePath();
+        if (!File.Exists(undoPath))
+        {
+            return new DesktopFolderGroupSummary(0, 0, "No grouped desktop folders found to ungroup.");
+        }
+
+        var records = JsonSerializer.Deserialize<List<DesktopFolderGroupRecord>>(File.ReadAllText(undoPath), BackupManifest.JsonOptions) ?? [];
+        var restored = 0;
+        var touchedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rec in records)
+        {
+            if (File.Exists(rec.MovedFullPath) && !File.Exists(rec.OriginalFullPath))
+            {
+                try
+                {
+                    var parent = Path.GetDirectoryName(rec.MovedFullPath);
+                    if (!string.IsNullOrEmpty(parent)) touchedFolders.Add(parent);
+                    File.Move(rec.MovedFullPath, rec.OriginalFullPath);
+                    restored++;
+                }
+                catch { }
+            }
+        }
+
+        var removedFolders = 0;
+        foreach (var folder in touchedFolders)
+        {
+            try
+            {
+                if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any())
+                {
+                    Directory.Delete(folder, recursive: false);
+                    removedFolders++;
+                }
+            }
+            catch { }
+        }
+
+        try { File.Delete(undoPath); } catch { }
+        var msg = $"Restored {restored} shortcut(s)/file(s) back to the main Desktop and removed {removedFolders} empty category folder(s).";
+        Win11DebloatService.AppendPersistentLog("Desktop Folder Ungroup", [msg]);
+        return new DesktopFolderGroupSummary(restored, removedFolders, msg);
     }
 
     // =========================================================================
@@ -287,6 +539,11 @@ public static class DisplayLayoutService
             return (0, 0);
         }
 
+        if (profile.IconSizePreset != DesktopIconSizePreset.KeepCurrent)
+        {
+            ApplyDesktopIconSize(profile.IconSizePreset);
+        }
+
         var currentIcons = CaptureDesktopIcons();
         if (currentIcons.Count == 0)
         {
@@ -309,44 +566,68 @@ public static class DisplayLayoutService
                             ?? currentMonitors.FirstOrDefault(m => m.IsPrimary)
                             ?? currentMonitors[0];
 
-            // Order icons: saved profile order first, then any new desktop icons alphabetically
-            var orderedIndices = new List<int>(currentIcons.Count);
-            var seen = new HashSet<int>();
-            foreach (var saved in profile.Icons)
+            var desktopFileIndex = DesktopIconClassifier.BuildDesktopFileIndex();
+            var classified = new List<(int Index, string Name, DesktopIconClassification Info, int SavedOrder)>(currentIcons.Count);
+
+            var savedRank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (var s = 0; s < profile.Icons.Count; s++)
             {
-                if (currentIndexByName.TryGetValue(saved.Name, out var idx) && seen.Add(idx))
-                {
-                    orderedIndices.Add(idx);
-                }
+                savedRank.TryAdd(profile.Icons[s].Name, s);
             }
 
             for (var i = 0; i < currentIcons.Count; i++)
             {
-                if (seen.Add(i))
-                {
-                    orderedIndices.Add(i);
-                }
+                var iconName = currentIcons[i].Name;
+                var info = DesktopIconClassifier.Classify(iconName, desktopFileIndex);
+                var rank = savedRank.TryGetValue(iconName, out var r) ? r : int.MaxValue;
+                classified.Add((i, iconName, info, rank));
             }
 
-            var spacing = (uint)SendMessageW(hLv, LVM_GETITEMSPACING, nint.Zero, nint.Zero);
-            var dx = Math.Max(75, (int)(spacing & 0xFFFF));
-            var dy = Math.Max(80, (int)((spacing >> 16) & 0xFFFF));
-
-            var startX = targetMon.WorkLeft + 24;
-            var startY = targetMon.WorkTop + 20;
-            var maxY = targetMon.WorkTop + targetMon.WorkHeight - dy;
-            var colX = startX;
-            var curY = startY;
-
-            foreach (var idx in orderedIndices)
+            IEnumerable<(int Index, string Name, DesktopIconClassification Info, int SavedOrder)> ordered = profile.IconSortOrder switch
             {
-                targetPositionsByIndex[idx] = new POINT { X = colX, Y = curY };
-                curY += dy;
-                if (curY > maxY)
-                {
-                    curY = startY;
-                    colX += dx;
-                }
+                DesktopIconSortOrder.SavedOrder => classified
+                    .OrderBy(c => c.SavedOrder)
+                    .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
+
+                DesktopIconSortOrder.NameAscending => classified
+                    .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
+
+                DesktopIconSortOrder.DateNewestFirst => classified
+                    .OrderByDescending(c => c.Info.LastWriteUtc)
+                    .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
+
+                DesktopIconSortOrder.TypeThenName => classified
+                    .OrderBy(c => c.Info.Extension, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
+
+                _ => classified // SmartCategories & SmartCategoriesColumnPerGroup
+                    .OrderBy(c => c.Info.CategoryOrder)
+                    .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            };
+
+            var orderedList = ordered.ToList();
+            var orderedIndices = orderedList.Select(x => x.Index).ToList();
+            var catOrders = orderedList.Select(x => x.Info.CategoryOrder).ToList();
+
+            var spacing = (uint)SendMessageW(hLv, LVM_GETITEMSPACING, nint.Zero, nint.Zero);
+            var dx = Math.Max(72, (int)(spacing & 0xFFFF));
+            var dy = Math.Max(74, (int)((spacing >> 16) & 0xFFFF));
+
+            var autoHidden = IsTaskbarAutoHidden();
+            var newColPerCat = profile.IconSortOrder == DesktopIconSortOrder.SmartCategoriesColumnPerGroup;
+
+            var gridPoints = ComputeArrangedIconGrid(
+                orderedIndices,
+                catOrders,
+                targetMon,
+                dx,
+                dy,
+                autoHidden,
+                newColPerCat);
+
+            foreach (var (idx, sx, sy) in gridPoints)
+            {
+                targetPositionsByIndex[idx] = new POINT { X = sx, Y = sy };
             }
         }
         else
@@ -676,36 +957,36 @@ public static class DisplayLayoutService
         }
     }
 
-    private static nint FindDesktopListViewHandle()
+    private static nint FindDesktopDefViewHandle()
     {
         var progman = FindWindowW("Progman", null);
         if (progman != nint.Zero)
         {
             var defView = FindWindowExW(progman, nint.Zero, "SHELLDLL_DefView", null);
-            if (defView != nint.Zero)
-            {
-                var lv = FindWindowExW(defView, nint.Zero, "SysListView32", "FolderView");
-                if (lv != nint.Zero) return lv;
-            }
+            if (defView != nint.Zero) return defView;
         }
 
-        nint foundLv = nint.Zero;
+        nint foundDefView = nint.Zero;
         EnumWindows((hwnd, _) =>
         {
             var defView = FindWindowExW(hwnd, nint.Zero, "SHELLDLL_DefView", null);
             if (defView != nint.Zero)
             {
-                var lv = FindWindowExW(defView, nint.Zero, "SysListView32", "FolderView");
-                if (lv != nint.Zero)
-                {
-                    foundLv = lv;
-                    return false;
-                }
+                foundDefView = defView;
+                return false;
             }
             return true;
         }, nint.Zero);
 
-        return foundLv;
+        return foundDefView;
+    }
+
+    private static nint FindDesktopListViewHandle()
+    {
+        var defView = FindDesktopDefViewHandle();
+        return defView != nint.Zero
+            ? FindWindowExW(defView, nint.Zero, "SysListView32", "FolderView")
+            : nint.Zero;
     }
 
     private static byte[] StructToBytes<T>(T value) where T : struct
@@ -747,6 +1028,9 @@ public static class DisplayLayoutService
     private const uint LVM_GETITEMTEXTW = 0x1073;
     private const uint LVIF_TEXT = 0x0001;
     private const uint WM_SETREDRAW = 0x000B;
+    private const uint WM_COMMAND = 0x0111;
+    private const uint ABM_GETSTATE = 0x00000004;
+    private const uint ABS_AUTOHIDE = 0x00000001;
 
     private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
@@ -814,6 +1098,20 @@ public static class DisplayLayoutService
         [FieldOffset(72)] public nint piColFmt;
         [FieldOffset(80)] public int iGroup;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct APPBARDATA
+    {
+        public int cbSize;
+        public nint hWnd;
+        public uint uCallbackMessage;
+        public uint uEdge;
+        public RECT rc;
+        public nint lParam;
+    }
+
+    [DllImport("shell32.dll")]
+    private static extern nuint SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
 
     [DllImport("user32.dll")]
     private static extern bool EnumDisplayMonitors(nint hdc, nint lprcClip, MonitorEnumProc lpfnEnum, nint dwData);

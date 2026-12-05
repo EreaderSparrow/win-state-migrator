@@ -11,7 +11,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- ROW 0: Live Connected Monitors + Auto-Switch Toggle -->
+        <!-- ROW 0: Live Connected Monitors + Auto-Switch & Windows Startup Auto-Apply -->
         <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="14,10" Margin="0,0,0,10">
             <StackPanel>
                 <Grid>
@@ -38,68 +38,112 @@
                     <Button Grid.Column="2" Content="Refresh" Command="{Binding RefreshMonitorsCommand}" Padding="10,5" FontSize="11.5" />
                 </Grid>
 
-                <DockPanel Margin="0,10,0,0">
-                    <CheckBox DockPanel.Dock="Right"
-                              Content="Auto-Switch Layout When Monitors Are Plugged / Unplugged"
+                <WrapPanel Orientation="Horizontal" Margin="0,10,0,0" VerticalAlignment="Center">
+                    <CheckBox Content="Auto-Apply Layout on Windows Startup"
+                              IsChecked="{Binding AutoApplyOnWindowsStartup}"
+                              FontWeight="SemiBold"
+                              Foreground="#34D399"
+                              Margin="0,0,20,4"
+                              ToolTip="Silently applies the matching monitor layout automatically every time your PC boots" />
+                    <CheckBox Content="Auto-Switch When Monitors Are Plugged / Unplugged"
                               IsChecked="{Binding AutoSwitchOnMonitorChange}"
                               FontWeight="SemiBold"
                               Foreground="#93C5FD"
-                              VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding StatusText}"
-                               Foreground="{StaticResource AccentTextBrush}"
-                               FontSize="12"
-                               TextWrapping="Wrap"
-                               VerticalAlignment="Center"
-                               Margin="0,0,12,0" />
-                </DockPanel>
+                              Margin="0,0,20,4" />
+                </WrapPanel>
+
+                <TextBlock Text="{Binding StatusText}"
+                           Foreground="{StaticResource AccentTextBrush}"
+                           FontSize="12"
+                           TextWrapping="Wrap"
+                           Margin="0,4,0,0" />
             </StackPanel>
         </Border>
 
-        <!-- ROW 1: Save New Profile / Quick Move Icons to Monitor -->
+        <!-- ROW 1: Profile Settings, Icon Size, Smart Category Sort, Target Screen & Folder Grouping -->
         <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="14,12" Margin="0,0,0,10">
             <StackPanel>
+                <!-- Line 1: Profile Name, Target Screen, Icon Size -->
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="230" />
+                        <ColumnDefinition Width="205" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="210" />
+                        <ColumnDefinition Width="165" />
                     </Grid.ColumnDefinitions>
 
-                    <TextBlock Grid.Column="0" Text="Profile Name:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <TextBlock Grid.Column="0" Text="Profile:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,8,0" />
                     <TextBox Grid.Column="1" Text="{Binding NewProfileName, UpdateSourceTrigger=PropertyChanged}" VerticalContentAlignment="Center" Margin="0,0,12,0" />
 
-                    <TextBlock Grid.Column="2" Text="Icon Rule:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,8,0" />
-                    <ComboBox Grid.Column="3" ItemsSource="{x:Static vm:DisplayLayoutsViewModel.IconModeOptions}" SelectedItem="{Binding SelectedIconMode}" DisplayMemberPath="Label" Margin="0,0,12,0" />
+                    <TextBlock Grid.Column="2" Text="Target Screen:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <ComboBox Grid.Column="3" ItemsSource="{Binding ConnectedMonitors}" SelectedItem="{Binding SelectedTargetMonitor}" DisplayMemberPath="DisplayLabel" Margin="0,0,12,0" />
 
-                    <TextBlock Grid.Column="4" Text="Target Screen:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,8,0" />
-                    <ComboBox Grid.Column="5" ItemsSource="{Binding ConnectedMonitors}" SelectedItem="{Binding SelectedTargetMonitor}" DisplayMemberPath="DisplayLabel" />
+                    <TextBlock Grid.Column="4" Text="Icon Size:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <ComboBox Grid.Column="5" ItemsSource="{x:Static vm:DisplayLayoutsViewModel.IconSizeOptions}" SelectedItem="{Binding SelectedIconSize}" DisplayMemberPath="Label" />
                 </Grid>
 
+                <!-- Line 2: Icon Placement Mode & Smart Category Sort Order -->
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0" Text="Mode:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <ComboBox Grid.Column="1" ItemsSource="{x:Static vm:DisplayLayoutsViewModel.IconModeOptions}" SelectedItem="{Binding SelectedIconMode}" DisplayMemberPath="Label" Margin="0,0,14,0" />
+
+                    <TextBlock Grid.Column="2" Text="Auto-Arrange By:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <ComboBox Grid.Column="3" ItemsSource="{x:Static vm:DisplayLayoutsViewModel.IconSortOptions}" SelectedItem="{Binding SelectedIconSort}" DisplayMemberPath="Label" />
+                </Grid>
+
+                <!-- Line 3: Checkboxes + Quick Actions (Arrange Now, Group into Folders, Save Profile) -->
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <CheckBox Content="Include Desktop Icons" IsChecked="{Binding IncludeIcons}" Margin="0,0,16,0" />
-                        <CheckBox Content="Include Open App Windows" IsChecked="{Binding IncludeWindows}" />
+                        <CheckBox Content="Desktop Icons" IsChecked="{Binding IncludeIcons}" Margin="0,0,14,0" />
+                        <CheckBox Content="Open App Windows" IsChecked="{Binding IncludeWindows}" />
                     </StackPanel>
 
                     <Button Grid.Column="1"
-                            Content="Move Icons to Target Screen Now"
-                            Command="{Binding MoveIconsToTargetMonitorNowCommand}"
+                            Content="Group Into Folders"
+                            Command="{Binding GroupIntoFoldersCommand}"
                             Background="#252A36"
                             BorderBrush="#3B4458"
+                            Padding="11,7"
+                            Margin="0,0,6,0"
+                            ToolTip="Moves desktop shortcuts into clean category folders (Games, Launchers, Browsers, Social, Creative, Dev, Utilities) — 100% reversible!" />
+
+                    <Button Grid.Column="2"
+                            Content="Ungroup"
+                            Command="{Binding UngroupFoldersCommand}"
+                            Background="#252A36"
+                            BorderBrush="#3B4458"
+                            Padding="10,7"
+                            Margin="0,0,8,0"
+                            ToolTip="Restores grouped category folders back onto the root Desktop" />
+
+                    <Button Grid.Column="3"
+                            Content="Arrange Icons Now"
+                            Command="{Binding MoveIconsToTargetMonitorNowCommand}"
+                            Background="#24324D"
+                            BorderBrush="#3B82F6"
+                            Foreground="#FFFFFF"
                             Padding="13,7"
                             Margin="0,0,8,0" />
 
-                    <Button Grid.Column="2"
-                            Content="Save Current Layout Profile"
+                    <Button Grid.Column="4"
+                            Content="Save Profile"
                             Command="{Binding SaveCurrentProfileCommand}"
                             Background="#2563EB"
                             Foreground="#FFFFFF"
@@ -120,10 +164,10 @@
                       GridLinesVisibility="Horizontal"
                       FontSize="12">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="Profile Name" Binding="{Binding Name}" Width="230" />
-                    <DataGridTextColumn Header="Monitors" Binding="{Binding MonitorBadge}" Width="105" />
-                    <DataGridTextColumn Header="Desktop Icon Rule" Binding="{Binding IconRuleSummary}" Width="200" />
-                    <DataGridTextColumn Header="Captured State" Binding="{Binding CountsSummary}" Width="185" />
+                    <DataGridTextColumn Header="Profile Name" Binding="{Binding Name}" Width="215" />
+                    <DataGridTextColumn Header="Monitors" Binding="{Binding MonitorBadge}" Width="95" />
+                    <DataGridTextColumn Header="Desktop Icon Rule &amp; Size" Binding="{Binding IconRuleSummary}" Width="270" />
+                    <DataGridTextColumn Header="Captured State" Binding="{Binding CountsSummary}" Width="170" />
                     <DataGridTextColumn Header="Saved" Binding="{Binding SavedText}" Width="*" />
                 </DataGrid.Columns>
             </DataGrid>
@@ -138,10 +182,12 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0"
-                           Text="Tip: Save one profile with 3 monitors connected and another with 2 monitors connected, then enable Auto-Switch above."
+                           Text="Smart Categories order: System → Game Launchers → Games → Browsers → Social &amp; Comms → Creative → Dev &amp; Productivity → Utilities → Files."
                            Foreground="{StaticResource MutedTextBrush}"
-                           FontSize="12"
-                           VerticalAlignment="Center" />
+                           FontSize="11.5"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center"
+                           Margin="0,0,12,0" />
                 <Button Grid.Column="1"
                         Content="Delete Profile"
                         Command="{Binding DeleteSelectedProfileCommand}"
