@@ -1056,8 +1056,10 @@
 
                 <ProgressBar Grid.Column="2"
                              Height="8"
-                             Value="{Binding ProgressPercent}"
-                             IsIndeterminate="{Binding IsIndeterminate}"
+                             Minimum="0"
+                             Maximum="100"
+                             Value="{Binding ProgressPercent, Mode=OneWay}"
+                             IsIndeterminate="{Binding IsIndeterminate, Mode=OneWay}"
                              VerticalAlignment="Center"
                              Margin="0,0,12,0" />
 
