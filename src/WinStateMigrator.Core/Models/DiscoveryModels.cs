@@ -7,7 +7,10 @@ public sealed record ScanOptions(
     bool IncludeAppDataHarvester = true,
     bool IncludeRootDriveFolders = true,
     IReadOnlyList<string>? CustomPaths = null,
-    string? CustomSignaturesPath = null);
+    string? CustomSignaturesPath = null,
+    IReadOnlyList<string>? SelectedGameDrives = null,
+    bool IncludeUniversalGameSaveScan = true,
+    string? FilterCategory = null);
 
 public sealed record DiscoveryResult(
     DateTimeOffset ScannedUtc,
@@ -34,7 +37,9 @@ public enum DiscoverySourceKind
     Dotfile,
     AppDataHarvester,
     RootDriveFolder,
-    CustomFolder
+    CustomFolder,
+    GameSaveHeuristic,
+    EmulatorPortable
 }
 
 public sealed record DiscoveredItem(

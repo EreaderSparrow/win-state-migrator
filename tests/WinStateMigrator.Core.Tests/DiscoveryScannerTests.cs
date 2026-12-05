@@ -68,7 +68,8 @@ public sealed class DiscoveryScannerTests : IDisposable
             IncludeStandardProfileFolders: true,
             IncludeAppDataHarvester: true,
             IncludeRootDriveFolders: false,
-            CustomPaths: [pinnedDir]));
+            CustomPaths: [pinnedDir],
+            SelectedGameDrives: []));
 
         var allItems = result.Categories.SelectMany(c => c.Items).ToList();
 

@@ -1,6 +1,7 @@
 # WinState Migrator — Curated App, Game, Emulator & Dev Tool Signature Database
 # Supported path tokens:
-#   %USERPROFILE%, %APPDATA%, %LOCALAPPDATA%, %LOCALLOW%, %DOCUMENTS%, %PROGRAMDATA%, %SAVEDGAMES%
+#   %USERPROFILE%, %APPDATA%, %LOCALAPPDATA%, %LOCALLOW%, %DOCUMENTS%, %PROGRAMDATA%,
+#   %SAVEDGAMES%, %PUBLICDOCUMENTS%, %PUBLIC%, %PROGRAMFILES%, %PROGRAMFILESX86%
 
 [global_ignore]
 # Ephemeral cache/temp directories excluded across all AppData scans unless disabled
@@ -37,33 +38,71 @@ directories = [
 # Binary extensions skipped during Config-Only Overlay restore
 binary_extensions = [".exe", ".dll", ".sys", ".msi", ".msix", ".pdb", ".so", ".dylib"]
 
-[[signatures]]
-id = "bakkesmod"
-name = "BakkesMod (Rocket League)"
-category = "Mods & Games"
-paths = ["%APPDATA%\\bakkesmod\\bakkesmod"]
-include_globs = ["cfg/**", "data/**", "plugins/settings/**"]
-exclude_globs = ["bakkesmod.log", "plugins/*.dll"]
-registry_keys = []
-repath_extensions = [".cfg", ".json"]
+# ==============================================================================
+# GAME SAVES
+# ==============================================================================
 
 [[signatures]]
-id = "vortex"
-name = "Vortex Mod Manager"
-category = "Mods & Games"
-paths = ["%APPDATA%\\Vortex"]
-exclude_globs = ["temp/**", "Cache/**", "GPUCache/**", "Code Cache/**", "*.log"]
+id = "minecraft"
+name = "Minecraft (Java Edition)"
+category = "Game Saves"
+paths = ["%APPDATA%\\.minecraft"]
+include_globs = ["saves/**", "options.txt", "servers.dat", "resourcepacks/**", "shaderpacks/**", "config/**"]
+exclude_globs = ["logs/**", "crash-reports/**", "webcache2/**", "assets/**"]
+registry_keys = []
+repath_extensions = [".txt", ".json"]
+
+[[signatures]]
+id = "cyberpunk-2077"
+name = "Cyberpunk 2077"
+category = "Game Saves"
+paths = ["%SAVEDGAMES%\\CD Projekt Red\\Cyberpunk 2077", "%LOCALAPPDATA%\\CD Projekt Red\\Cyberpunk 2077"]
+exclude_globs = ["cache/**"]
+registry_keys = []
+repath_extensions = [".json", ".ini"]
+
+[[signatures]]
+id = "elden-ring"
+name = "Elden Ring"
+category = "Game Saves"
+paths = ["%APPDATA%\\EldenRing"]
+exclude_globs = []
+registry_keys = []
+repath_extensions = [".xml"]
+
+[[signatures]]
+id = "baldurs-gate-3"
+name = "Baldur's Gate 3"
+category = "Game Saves"
+paths = ["%LOCALAPPDATA%\\Larian Studios\\Baldur's Gate 3"]
+include_globs = ["PlayerProfiles/**", "globalsettings.lsx", "graphicSettings.lsx"]
+exclude_globs = ["LevelCache/**", "Temp/**"]
+registry_keys = []
+repath_extensions = [".lsx", ".json"]
+
+[[signatures]]
+id = "terraria"
+name = "Terraria (Players & Worlds)"
+category = "Game Saves"
+paths = ["%DOCUMENTS%\\My Games\\Terraria"]
+include_globs = ["Players/**", "Worlds/**", "config.json", "input profiles.json", "favorites.json"]
+exclude_globs = ["Logs/**"]
 registry_keys = []
 repath_extensions = [".json"]
 
 [[signatures]]
-id = "mod-organizer-2"
-name = "Mod Organizer 2"
-category = "Mods & Games"
-paths = ["%LOCALAPPDATA%\\ModOrganizer"]
-exclude_globs = ["**/webcache/**", "**/logs/**", "**/crashDumps/**"]
+id = "stardew-valley"
+name = "Stardew Valley"
+category = "Game Saves"
+paths = ["%APPDATA%\\StardewValley"]
+include_globs = ["Saves/**", "startup_preferences"]
+exclude_globs = ["ErrorLogs/**"]
 registry_keys = []
-repath_extensions = [".ini"]
+repath_extensions = [".xml"]
+
+# ==============================================================================
+# EMULATORS
+# ==============================================================================
 
 [[signatures]]
 id = "rpcs3"
@@ -79,7 +118,7 @@ repath_extensions = [".yml", ".ini"]
 id = "pcsx2"
 name = "PCSX2 (PS2 Emulator)"
 category = "Emulators"
-paths = ["%DOCUMENTS%\\PCSX2"]
+paths = ["%DOCUMENTS%\\PCSX2", "%APPDATA%\\PCSX2"]
 include_globs = ["inis/**", "memcards/**", "sstates/**", "cheats/**", "bios/**"]
 exclude_globs = ["cache/**", "logs/**"]
 registry_keys = []
@@ -87,7 +126,7 @@ repath_extensions = [".ini"]
 
 [[signatures]]
 id = "dolphin"
-name = "Dolphin Emulator"
+name = "Dolphin (GameCube / Wii)"
 category = "Emulators"
 paths = ["%APPDATA%\\Dolphin Emulator", "%DOCUMENTS%\\Dolphin Emulator"]
 include_globs = ["Config/**", "GC/**", "Wii/title/**", "StateSaves/**", "GameSettings/**"]
@@ -106,42 +145,139 @@ registry_keys = []
 repath_extensions = [".json"]
 
 [[signatures]]
-id = "minecraft"
-name = "Minecraft (Java Edition)"
-category = "Mods & Games"
-paths = ["%APPDATA%\\.minecraft"]
-include_globs = ["saves/**", "options.txt", "servers.dat", "resourcepacks/**", "shaderpacks/**", "config/**"]
-exclude_globs = ["logs/**", "crash-reports/**", "webcache2/**", "assets/**"]
+id = "yuzu"
+name = "Yuzu / Suyu / Sudachi / Citron (Switch)"
+category = "Emulators"
+paths = ["%APPDATA%\\yuzu", "%APPDATA%\\suyu", "%APPDATA%\\sudachi", "%APPDATA%\\citron"]
+include_globs = ["config/**", "keys/**", "nand/user/save/**", "load/**"]
+exclude_globs = ["shader/**", "log/**", "cache/**", "*.log"]
 registry_keys = []
-repath_extensions = [".txt", ".json"]
+repath_extensions = [".ini", ".json"]
 
 [[signatures]]
-id = "cyberpunk-2077"
-name = "Cyberpunk 2077"
-category = "Mods & Games"
-paths = ["%SAVEDGAMES%\\CD Projekt Red\\Cyberpunk 2077", "%LOCALAPPDATA%\\CD Projekt Red\\Cyberpunk 2077"]
-exclude_globs = ["cache/**"]
+id = "citra-azahar"
+name = "Citra / Lime3DS / Azahar (3DS)"
+category = "Emulators"
+paths = ["%APPDATA%\\Citra", "%APPDATA%\\Lime3DS", "%APPDATA%\\Azahar"]
+include_globs = ["config/**", "sdmc/**", "nand/**", "sysdata/**", "cheats/**"]
+exclude_globs = ["shaders/**", "log/**", "cache/**"]
 registry_keys = []
-repath_extensions = [".json", ".ini"]
+repath_extensions = [".ini"]
 
 [[signatures]]
-id = "elden-ring"
-name = "Elden Ring"
-category = "Mods & Games"
-paths = ["%APPDATA%\\EldenRing"]
-exclude_globs = []
+id = "cemu"
+name = "Cemu (Wii U Emulator)"
+category = "Emulators"
+paths = ["%APPDATA%\\Cemu"]
+include_globs = ["settings.xml", "controllerProfiles/**", "mlc01/usr/save/**"]
+exclude_globs = ["shaderCache/**", "log.txt"]
 registry_keys = []
 repath_extensions = [".xml"]
 
 [[signatures]]
-id = "obs-studio"
-name = "OBS Studio"
-category = "Creative & Streaming"
-paths = ["%APPDATA%\\obs-studio"]
-include_globs = ["basic/**", "global.ini", "plugin_config/**"]
-exclude_globs = ["logs/**", "crashes/**", "profiler_data/**", "plugin_config/obs-browser/Cache/**"]
+id = "ppsspp"
+name = "PPSSPP (PSP Emulator)"
+category = "Emulators"
+paths = ["%DOCUMENTS%\\PPSSPP", "%APPDATA%\\PPSSPP"]
+include_globs = ["PSP/SAVEDATA/**", "PSP/PPSSPP_STATE/**", "PSP/SYSTEM/**", "PSP/Cheats/**"]
+exclude_globs = ["PSP/TEXTURES/**", "logs/**"]
 registry_keys = []
-repath_extensions = [".json", ".ini"]
+repath_extensions = [".ini"]
+
+[[signatures]]
+id = "retroarch"
+name = "RetroArch (Saves, States & Configs)"
+category = "Emulators"
+paths = ["%APPDATA%\\RetroArch"]
+include_globs = ["retroarch.cfg", "saves/**", "states/**", "config/**", "playlists/**", "cheats/**"]
+exclude_globs = ["thumbnails/**", "logs/**", "downloads/**"]
+registry_keys = []
+repath_extensions = [".cfg"]
+
+[[signatures]]
+id = "duckstation"
+name = "DuckStation (PS1 Emulator)"
+category = "Emulators"
+paths = ["%DOCUMENTS%\\DuckStation", "%APPDATA%\\DuckStation"]
+include_globs = ["settings.ini", "memcards/**", "savestates/**", "cheats/**", "bios/**"]
+exclude_globs = ["cache/**", "shaders/**"]
+registry_keys = []
+repath_extensions = [".ini"]
+
+[[signatures]]
+id = "xenia"
+name = "Xenia (Xbox 360 Emulator)"
+category = "Emulators"
+paths = ["%DOCUMENTS%\\Xenia"]
+include_globs = ["content/**", "xenia*.toml"]
+exclude_globs = ["cache*/**", "*.log"]
+registry_keys = []
+repath_extensions = [".toml"]
+
+[[signatures]]
+id = "vita3k"
+name = "Vita3K (PS Vita Emulator)"
+category = "Emulators"
+paths = ["%APPDATA%\\Vita3K"]
+include_globs = ["Vita3K/config.yml", "Vita3K/ux0/user/**"]
+exclude_globs = ["Vita3K/cache/**", "Vita3K/shaderlog/**"]
+registry_keys = []
+repath_extensions = [".yml"]
+
+[[signatures]]
+id = "shadps4"
+name = "shadPS4 (PS4 Emulator)"
+category = "Emulators"
+paths = ["%APPDATA%\\shadPS4"]
+include_globs = ["config.toml", "savedata/**", "user/**"]
+exclude_globs = ["cache/**", "logs/**"]
+registry_keys = []
+repath_extensions = [".toml"]
+
+# ==============================================================================
+# MODS & GAMING TOOLS
+# ==============================================================================
+
+[[signatures]]
+id = "bakkesmod"
+name = "BakkesMod (Rocket League)"
+category = "Mods & Gaming Tools"
+paths = ["%APPDATA%\\bakkesmod\\bakkesmod"]
+include_globs = ["cfg/**", "data/**", "plugins/settings/**"]
+exclude_globs = ["bakkesmod.log", "plugins/*.dll"]
+registry_keys = []
+repath_extensions = [".cfg", ".json"]
+
+[[signatures]]
+id = "vortex"
+name = "Vortex Mod Manager"
+category = "Mods & Gaming Tools"
+paths = ["%APPDATA%\\Vortex"]
+exclude_globs = ["temp/**", "Cache/**", "GPUCache/**", "Code Cache/**", "*.log"]
+registry_keys = []
+repath_extensions = [".json"]
+
+[[signatures]]
+id = "mod-organizer-2"
+name = "Mod Organizer 2"
+category = "Mods & Gaming Tools"
+paths = ["%LOCALAPPDATA%\\ModOrganizer"]
+exclude_globs = ["**/webcache/**", "**/logs/**", "**/crashDumps/**"]
+registry_keys = []
+repath_extensions = [".ini"]
+
+[[signatures]]
+id = "msi-afterburner-reshade"
+name = "ReShade & MSI Afterburner Profiles"
+category = "Mods & Gaming Tools"
+paths = ["%USERPROFILE%\\ReShade-Presets", "%APPDATA%\\ReShade"]
+exclude_globs = ["**/*.log"]
+registry_keys = ["HKCU\\Software\\MSI\\Afterburner"]
+repath_extensions = [".ini"]
+
+# ==============================================================================
+# DEVELOPER TOOLS
+# ==============================================================================
 
 [[signatures]]
 id = "vscode"
@@ -200,50 +336,18 @@ registry_keys = []
 repath_extensions = [".gitconfig", ".json", ".toml", ".yaml", ".yml", ".ini"]
 
 [[signatures]]
-id = "putty"
-name = "PuTTY Sessions & Settings"
-category = "Windows Utilities"
-paths = []
-registry_keys = ["HKCU\\Software\\SimonTatham\\PuTTY"]
-repath_extensions = []
-
-[[signatures]]
-id = "sharex"
-name = "ShareX"
-category = "Windows Utilities"
-paths = ["%DOCUMENTS%\\ShareX"]
-include_globs = ["ApplicationConfig.json", "HotkeysConfig.json", "UploadersConfig.json", "History.json"]
-exclude_globs = ["Logs/**", "Screenshots/**"]
+id = "notepadplusplus"
+name = "Notepad++"
+category = "Developer Tools"
+paths = ["%APPDATA%\\Notepad++"]
+include_globs = ["config.xml", "shortcuts.xml", "langs.xml", "stylers.xml", "session.xml", "contextMenu.xml", "userDefineLangs/**", "backup/**"]
+exclude_globs = ["plugins/*.dll"]
 registry_keys = []
-repath_extensions = [".json"]
+repath_extensions = [".xml"]
 
-[[signatures]]
-id = "7zip"
-name = "7-Zip Settings"
-category = "Windows Utilities"
-paths = []
-registry_keys = ["HKCU\\Software\\7-Zip"]
-repath_extensions = []
-
-[[signatures]]
-id = "everything-search"
-name = "Voidtools Everything"
-category = "Windows Utilities"
-paths = ["%APPDATA%\\Everything"]
-include_globs = ["Everything.ini", "Filters.csv", "Bookmarks.csv"]
-exclude_globs = ["*.db"]
-registry_keys = []
-repath_extensions = [".ini"]
-
-[[signatures]]
-id = "yuzu"
-name = "Yuzu (Switch Emulator)"
-category = "Emulators"
-paths = ["%APPDATA%\\yuzu"]
-include_globs = ["config/**", "keys/**", "nand/user/save/**", "load/**"]
-exclude_globs = ["shader/**", "log/**", "cache/**", "*.log"]
-registry_keys = []
-repath_extensions = [".ini", ".json"]
+# ==============================================================================
+# BROWSERS & COMMS
+# ==============================================================================
 
 [[signatures]]
 id = "discord"
@@ -295,30 +399,61 @@ exclude_globs = ["**/cache2/**", "**/startupCache/**", "**/storage/default/**", 
 registry_keys = []
 repath_extensions = [".js", ".json"]
 
+# ==============================================================================
+# CREATIVE & UTILITIES
+# ==============================================================================
+
 [[signatures]]
-id = "notepadplusplus"
-name = "Notepad++"
-category = "Developer Tools"
-paths = ["%APPDATA%\\Notepad++"]
-include_globs = ["config.xml", "shortcuts.xml", "langs.xml", "stylers.xml", "session.xml", "contextMenu.xml", "userDefineLangs/**", "backup/**"]
-exclude_globs = ["plugins/*.dll"]
+id = "obs-studio"
+name = "OBS Studio"
+category = "Creative & Utilities"
+paths = ["%APPDATA%\\obs-studio"]
+include_globs = ["basic/**", "global.ini", "plugin_config/**"]
+exclude_globs = ["logs/**", "crashes/**", "profiler_data/**", "plugin_config/obs-browser/Cache/**"]
 registry_keys = []
-repath_extensions = [".xml"]
+repath_extensions = [".json", ".ini"]
+
+[[signatures]]
+id = "putty"
+name = "PuTTY Sessions & Settings"
+category = "Creative & Utilities"
+paths = []
+registry_keys = ["HKCU\\Software\\SimonTatham\\PuTTY"]
+repath_extensions = []
+
+[[signatures]]
+id = "sharex"
+name = "ShareX"
+category = "Creative & Utilities"
+paths = ["%DOCUMENTS%\\ShareX"]
+include_globs = ["ApplicationConfig.json", "HotkeysConfig.json", "UploadersConfig.json", "History.json"]
+exclude_globs = ["Logs/**", "Screenshots/**"]
+registry_keys = []
+repath_extensions = [".json"]
+
+[[signatures]]
+id = "7zip"
+name = "7-Zip Settings"
+category = "Creative & Utilities"
+paths = []
+registry_keys = ["HKCU\\Software\\7-Zip"]
+repath_extensions = []
+
+[[signatures]]
+id = "everything-search"
+name = "Voidtools Everything"
+category = "Creative & Utilities"
+paths = ["%APPDATA%\\Everything"]
+include_globs = ["Everything.ini", "Filters.csv", "Bookmarks.csv"]
+exclude_globs = ["*.db"]
+registry_keys = []
+repath_extensions = [".ini"]
 
 [[signatures]]
 id = "winscp"
 name = "WinSCP Sessions & Config"
-category = "Windows Utilities"
+category = "Creative & Utilities"
 paths = ["%APPDATA%\\WinSCP.ini"]
 exclude_globs = []
 registry_keys = ["HKCU\\Software\\Martin Prikryl\\WinSCP 2"]
-repath_extensions = [".ini"]
-
-[[signatures]]
-id = "msi-afterburner-reshade"
-name = "ReShade & MSI Afterburner Profiles"
-category = "Mods & Games"
-paths = ["%USERPROFILE%\\ReShade-Presets", "%APPDATA%\\ReShade"]
-exclude_globs = ["**/*.log"]
-registry_keys = ["HKCU\\Software\\MSI\\Afterburner"]
 repath_extensions = [".ini"]

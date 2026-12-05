@@ -68,6 +68,24 @@ public sealed class SmartRestoreEngine
     public static string GetItemGroupKey(string? signatureId, string category) =>
         !string.IsNullOrWhiteSpace(signatureId) ? $"sig:{signatureId}" : $"cat:{category}";
 
+    private static string FormatFallbackDisplayName(string? signatureId, string category)
+    {
+        if (string.IsNullOrWhiteSpace(signatureId))
+        {
+            return category;
+        }
+
+        // Convert dynamic heuristic IDs (e.g. "gamesave:my-games:elden-ring") into readable labels
+        var trimmed = signatureId;
+        var lastColon = trimmed.LastIndexOf(':');
+        if (lastColon >= 0 && lastColon + 1 < trimmed.Length)
+        {
+            trimmed = trimmed[(lastColon + 1)..];
+        }
+
+        return trimmed.Replace('-', ' ').Replace('_', ' ');
+    }
+
     public IReadOnlyList<SnapshotGroupInfo> InspectSnapshotGroups(
         BackupManifest manifest,
         SignatureDatabase? signatureDb = null,
@@ -91,7 +109,7 @@ public sealed class SmartRestoreEngine
             {
                 var displayName = file.SignatureId is not null && sigById.TryGetValue(file.SignatureId, out var sig)
                     ? sig.Name
-                    : file.Category;
+                    : FormatFallbackDisplayName(file.SignatureId, file.Category);
                 g = (displayName, file.Category, file.SignatureId, [], []);
                 groups[key] = g;
             }
@@ -160,6 +178,11 @@ public sealed class SmartRestoreEngine
         var fileActions = new List<DryRunFileItem>();
         foreach (var file in manifest.Files)
         {
+            if (options.SelectedCategories is not null && !options.SelectedCategories.Contains(file.Category))
+            {
+                continue;
+            }
+
             var groupKey = GetItemGroupKey(file.SignatureId, file.Category);
             if (options.SelectedItemKeys is not null && !options.SelectedItemKeys.Contains(groupKey))
             {
@@ -243,7 +266,12 @@ public sealed class SmartRestoreEngine
             {
                 var category = reg.SignatureId is not null && sigById.TryGetValue(reg.SignatureId, out var sig)
                     ? sig.Category
-                    : "Windows Utilities";
+                    : "Creative & Utilities";
+                if (options.SelectedCategories is not null && !options.SelectedCategories.Contains(category))
+                {
+                    continue;
+                }
+
                 var groupKey = GetItemGroupKey(reg.SignatureId, category);
                 if (options.SelectedItemKeys is null || options.SelectedItemKeys.Contains(groupKey))
                 {

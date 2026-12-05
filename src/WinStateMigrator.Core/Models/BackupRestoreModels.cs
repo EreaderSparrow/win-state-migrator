@@ -97,7 +97,8 @@ public sealed record RestoreOptions(
     ConflictResolutionMode GlobalConflictMode = ConflictResolutionMode.BackupExistingToBak,
     IReadOnlyDictionary<string, ConflictResolutionMode>? CategoryConflictOverrides = null,
     IReadOnlySet<string>? SelectedItemKeys = null,
-    IDictionary<string, string>? CustomTargetTokens = null);
+    IDictionary<string, string>? CustomTargetTokens = null,
+    IReadOnlySet<string>? SelectedCategories = null);
 
 public sealed record SnapshotGroupInfo(
     string GroupKey,

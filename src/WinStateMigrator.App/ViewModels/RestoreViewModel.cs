@@ -273,7 +273,7 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
                 Categories.Clear();
                 foreach (var catGroup in groups.GroupBy(g => g.Category, StringComparer.OrdinalIgnoreCase))
                 {
-                    var vm = new RestoreCategoryNodeViewModel(catGroup.Key, catGroup, () => { });
+                    var vm = new RestoreCategoryNodeViewModel(catGroup.Key, catGroup, () => _shell.RefreshActiveCategoryCommands());
                     vm.ApplyFilter(SearchText);
                     Categories.Add(vm);
                 }
@@ -301,6 +301,7 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
                 DryRunSummaryBanner = "Snapshot loaded. Click 'Run Dry-Run Preview' to inspect exact destination paths and conflict actions.";
 
                 HasLoadedSnapshot = true;
+                _shell.RefreshActiveCategoryCommands();
                 _shell.AppendLog(new AuditLogEntry(
                     DateTimeOffset.UtcNow,
                     AuditSeverity.Success,
@@ -310,14 +311,68 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
         });
     }
 
-    private async Task RunDryRunPreviewAsync()
+    public RestoreCategoryNodeViewModel? FindCategory(string categoryName) =>
+        Categories.FirstOrDefault(c => c.CategoryName.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
+
+    public void SetCategoryGroupsChecked(string categoryName, bool isChecked)
+    {
+        var cat = FindCategory(categoryName);
+        if (cat is not null)
+        {
+            cat.IsChecked = isChecked;
+        }
+    }
+
+    public bool CanRestoreCategory(string categoryName)
+    {
+        if (_shell.IsBusy || !HasLoadedSnapshot)
+        {
+            return false;
+        }
+
+        var cat = FindCategory(categoryName);
+        return cat is not null && cat.Groups.Any(g => g.IsChecked);
+    }
+
+    public async Task RunCategoryDryRunAsync(string categoryName)
     {
         if (_loadedManifest is null)
         {
             return;
         }
 
-        var options = BuildCurrentRestoreOptions();
+        var options = BuildCurrentRestoreOptions(categoryName);
+        await RunDryRunInternalAsync(options, switchToFullDiffView: true);
+    }
+
+    public async Task ExecuteCategoryRestoreAsync(string categoryName)
+    {
+        if (_loadedManifest is null)
+        {
+            return;
+        }
+
+        var options = BuildCurrentRestoreOptions(categoryName);
+        await ExecuteRestoreInternalAsync(options, $"Restoring {categoryName}");
+    }
+
+    private Task RunDryRunPreviewAsync()
+    {
+        if (_loadedManifest is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        return RunDryRunInternalAsync(BuildCurrentRestoreOptions(null), switchToFullDiffView: false);
+    }
+
+    private async Task RunDryRunInternalAsync(RestoreOptions options, bool switchToFullDiffView)
+    {
+        if (_loadedManifest is null)
+        {
+            return;
+        }
+
         await _shell.ExecuteManagedOperationAsync("Computing Dry-Run Diff", async _ =>
         {
             var plan = await Task.Run(() => _restoreEngine.BuildDryRunPlan(_loadedManifest, options));
@@ -353,6 +408,11 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
                     $"{plan.RegistryKeysToModify} HKCU key(s) to update. (0 bytes written to disk)";
 
                 SelectedSubTabIndex = 1; // Switch to Dry-Run Diff Preview sub-tab
+                if (switchToFullDiffView)
+                {
+                    _shell.OpenDryRunPreviewInTools();
+                }
+
                 _shell.AppendLog(new AuditLogEntry(
                     DateTimeOffset.UtcNow,
                     AuditSeverity.Info,
@@ -362,14 +422,23 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
         });
     }
 
-    private async Task ExecuteSmartRestoreAsync()
+    private Task ExecuteSmartRestoreAsync()
+    {
+        if (_loadedManifest is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        return ExecuteRestoreInternalAsync(BuildCurrentRestoreOptions(null), "Executing Smart Restore");
+    }
+
+    private async Task ExecuteRestoreInternalAsync(RestoreOptions options, string operationTitle)
     {
         if (_loadedManifest is null)
         {
             return;
         }
 
-        var options = BuildCurrentRestoreOptions();
         var plan = await Task.Run(() => _restoreEngine.BuildDryRunPlan(_loadedManifest, options));
 
         if (plan.FilesToWrite == 0 && plan.RegistryKeysToModify == 0)
@@ -383,7 +452,7 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
         }
 
         var confirm = MessageBox.Show(
-            $"Ready to execute Smart Restore?\n\n" +
+            $"Ready to execute {operationTitle}?\n\n" +
             $"• Files to write: {plan.FilesToWrite:N0} ({ByteSizeFormatter.Format(plan.TotalBytesToWrite)})\n" +
             $"• Configs to re-path: {plan.FilesToRepath:N0}\n" +
             $"• Files skipped: {plan.FilesSkipped:N0}\n" +
@@ -399,7 +468,7 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await _shell.ExecuteManagedOperationAsync("Executing Smart Restore", async token =>
+        await _shell.ExecuteManagedOperationAsync(operationTitle, async token =>
         {
             var summary = await _restoreEngine.ExecuteRestoreAsync(
                 _loadedManifest,
@@ -504,9 +573,13 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
         }
     }
 
-    private RestoreOptions BuildCurrentRestoreOptions()
+    private RestoreOptions BuildCurrentRestoreOptions(string? filterCategory = null)
     {
-        var selectedKeys = Categories
+        var categoryScope = string.IsNullOrWhiteSpace(filterCategory)
+            ? Categories.AsEnumerable()
+            : Categories.Where(c => c.CategoryName.Equals(filterCategory, StringComparison.OrdinalIgnoreCase));
+
+        var selectedKeys = categoryScope
             .SelectMany(c => c.Groups)
             .Where(g => g.IsChecked)
             .Select(g => g.Model.GroupKey)
@@ -521,6 +594,10 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
             }
         }
 
+        HashSet<string>? selectedCategories = string.IsNullOrWhiteSpace(filterCategory)
+            ? null
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase) { filterCategory };
+
         return new RestoreOptions(
             SnapshotDirectory: _loadedSnapshotDir,
             ConfigOnlyOverlay: ConfigOnlyOverlay,
@@ -528,7 +605,8 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
             IncludeRegistry: IncludeRegistry,
             GlobalConflictMode: SelectedGlobalConflictMode.Mode,
             CategoryConflictOverrides: categoryOverrides,
-            SelectedItemKeys: selectedKeys);
+            SelectedItemKeys: selectedKeys,
+            SelectedCategories: selectedCategories);
     }
 
     private void SelectInstalledAndProfile()

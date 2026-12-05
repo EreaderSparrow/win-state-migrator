@@ -2,834 +2,1080 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:WinStateMigrator.App.ViewModels"
-        Title="WinState Migrator — Reinstall-Safe Windows User State &amp; App Config Utility"
-        Height="840"
-        Width="1280"
-        MinHeight="700"
-        MinWidth="1000"
+        Title="WinState Migrator — Reinstall-Safe Windows User State &amp; Game Save Utility"
+        Height="820"
+        Width="1240"
+        MinHeight="660"
+        MinWidth="960"
         Background="#12151C"
         Foreground="#F3F4F6"
         WindowStartupLocation="CenterScreen">
-    <Grid Margin="18,14,18,14">
+    <Window.Resources>
+        <Style x:Key="SidebarNavButtonStyle" TargetType="Button">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="#D1D5DB" />
+            <Setter Property="Padding" Value="12,9" />
+            <Setter Property="Margin" Value="0,0,0,3" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#202634" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#24324D" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B82F6" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ModeToggleButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="#9CA3AF" />
+            <Setter Property="Padding" Value="18,7" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#252C3B" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="175" />
+            <RowDefinition Height="38" />
         </Grid.RowDefinitions>
 
-        <!-- TOP HEADER BAR -->
-        <Grid Grid.Row="0" Margin="0,0,0,10">
+        <!-- MAIN 2-COLUMN LAYOUT -->
+        <Grid Grid.Row="0">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="245" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="WinState Migrator" FontSize="23" FontWeight="SemiBold" Foreground="#F9FAFB" VerticalAlignment="Center" />
-                    <Border Style="{StaticResource PillBorderStyle}" Margin="12,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="Portable • Offline • .NET 9" FontSize="11.5" Foreground="{StaticResource AccentTextBrush}" />
-                    </Border>
-                </StackPanel>
-                <TextBlock Text="Snapshot user state, AppData configs, game saves, dotfiles &amp; HKCU registry keys — and safely merge them onto a clean Windows install."
-                           Foreground="{StaticResource MutedTextBrush}"
-                           TextTrimming="CharacterEllipsis"
-                           FontSize="12"
-                           Margin="0,3,0,0" />
-            </StackPanel>
-
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <Border Style="{StaticResource PillBorderStyle}" Margin="0,0,8,0" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding MachineContextBadge}" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
-                </Border>
-                <Border Style="{StaticResource PillBorderStyle}" Margin="0,0,8,0" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding ElevationBadgeText}" FontSize="12" />
-                </Border>
-                <Button Content="Relaunch as Admin (Enable VSS)"
-                        Command="{Binding RelaunchAsAdminCommand}"
-                        Visibility="{Binding IsElevated, Converter={StaticResource InverseBoolToVis}}"
-                        Background="#252A36"
-                        Foreground="#F3F4F6"
-                        BorderBrush="#3B4458"
-                        Padding="12,6"
-                        VerticalAlignment="Center"
-                        ToolTip="Volume Shadow Copy (VSS) reading of exclusively locked files requires Administrator privileges." />
-            </StackPanel>
-        </Grid>
-
-        <!-- PRIMARY WORKFLOW TABS -->
-        <TabControl x:Name="PrimaryTabs" Grid.Row="1" Background="#161A23" BorderBrush="#2D3444" Margin="0,0,0,10">
-
-            <!-- ========================================================================= -->
-            <!-- TAB 1: BACKUP SYSTEM STATE                                                -->
-            <!-- ========================================================================= -->
-            <TabItem Header="  1. Backup System State  ">
-                <Grid Margin="10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="350" />
-                    </Grid.ColumnDefinitions>
-
-                    <!-- Left: Discovery Controls & Categorized Checklist Tree -->
-                    <Grid Grid.Column="0" Margin="0,0,14,0">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-
-                        <!-- Scan Toolbar -->
-                        <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,10">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-
-                                <Button Grid.Column="0"
-                                        Content="Scan This PC"
-                                        Command="{Binding Backup.ScanSystemCommand}"
-                                        FontWeight="SemiBold"
-                                        Padding="14,7"
-                                        Margin="0,0,8,0" />
-
-                                <Button Grid.Column="1"
-                                        Content="+ Pin Custom Folder..."
-                                        Command="{Binding Backup.AddCustomFolderCommand}"
-                                        Padding="12,7"
-                                        Margin="0,0,12,0" />
-
-                                <TextBox Grid.Column="2"
-                                         Text="{Binding Backup.SearchText, UpdateSourceTrigger=PropertyChanged}"
-                                         VerticalContentAlignment="Center"
-                                         Margin="0,0,10,0"
-                                         ToolTip="Filter discovered apps, game saves, categories, or paths" />
-
-                                <Button Grid.Column="3"
-                                        Content="Select All"
-                                        Command="{Binding Backup.SelectAllCommand}"
-                                        Padding="10,7"
-                                        Margin="0,0,6,0" />
-
-                                <Button Grid.Column="4"
-                                        Content="Clear"
-                                        Command="{Binding Backup.ClearSelectionCommand}"
-                                        Padding="10,7" />
-                            </Grid>
-                        </Border>
-
-                        <TextBlock Grid.Row="1"
-                                   Text="{Binding Backup.ScanSummaryText}"
+            <!-- =================================================================== -->
+            <!-- LEFT NAVIGATION SIDEBAR                                             -->
+            <!-- =================================================================== -->
+            <Border Grid.Column="0"
+                    Background="#161A23"
+                    BorderBrush="#252C3B"
+                    BorderThickness="0,0,1,0"
+                    Padding="14,16,14,14">
+                <DockPanel LastChildFill="True">
+                    <!-- Brand Header -->
+                    <StackPanel DockPanel.Dock="Top" Margin="2,0,2,18">
+                        <TextBlock Text="WinState Migrator"
+                                   FontSize="19"
+                                   FontWeight="SemiBold"
+                                   Foreground="#F9FAFB" />
+                        <TextBlock Text="{Binding MachineContextBadge}"
+                                   FontFamily="Cascadia Mono, Consolas"
+                                   FontSize="11.5"
                                    Foreground="{StaticResource MutedTextBrush}"
-                                   FontSize="12"
-                                   Margin="4,0,0,8" />
-
-                        <!-- Categorized TreeView -->
-                        <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="6">
-                            <TreeView ItemsSource="{Binding Backup.Categories}"
-                                      BorderThickness="0"
-                                      Background="Transparent"
-                                      VirtualizingStackPanel.IsVirtualizing="True"
-                                      VirtualizingStackPanel.VirtualizationMode="Recycling">
-                                <TreeView.ItemContainerStyle>
-                                    <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
-                                        <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
-                                        <Setter Property="Visibility" Value="{Binding IsVisible, Converter={StaticResource BoolToVis}}" />
-                                        <Setter Property="Padding" Value="4,3" />
-                                    </Style>
-                                </TreeView.ItemContainerStyle>
-
-                                <TreeView.Resources>
-                                    <HierarchicalDataTemplate DataType="{x:Type vm:BackupCategoryNodeViewModel}"
-                                                              ItemsSource="{Binding Items}">
-                                        <HierarchicalDataTemplate.ItemContainerStyle>
-                                            <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
-                                                <Setter Property="Visibility" Value="{Binding IsVisible, Converter={StaticResource BoolToVis}}" />
-                                                <Setter Property="Padding" Value="4,2" />
-                                            </Style>
-                                        </HierarchicalDataTemplate.ItemContainerStyle>
-
-                                        <StackPanel Orientation="Horizontal" Margin="2,3">
-                                            <CheckBox IsChecked="{Binding IsChecked}"
-                                                      IsThreeState="True"
-                                                      VerticalAlignment="Center"
-                                                      Margin="0,0,8,0" />
-                                            <TextBlock Text="{Binding Name}"
-                                                       FontWeight="SemiBold"
-                                                       FontSize="13.5"
-                                                       VerticalAlignment="Center" />
-                                            <Border Style="{StaticResource PillBorderStyle}" Margin="10,0,0,0">
-                                                <TextBlock Text="{Binding FormattedSize}"
-                                                           Foreground="{StaticResource AccentTextBrush}"
-                                                           FontSize="11.5"
-                                                           FontWeight="SemiBold" />
-                                            </Border>
-                                            <TextBlock Text="{Binding SummaryBadge}"
-                                                       Foreground="{StaticResource MutedTextBrush}"
-                                                       FontSize="11.5"
-                                                       VerticalAlignment="Center"
-                                                       Margin="10,0,0,0" />
-                                        </StackPanel>
-                                    </HierarchicalDataTemplate>
-
-                                    <DataTemplate DataType="{x:Type vm:BackupItemNodeViewModel}">
-                                        <StackPanel Orientation="Horizontal" Margin="2,2">
-                                            <CheckBox IsChecked="{Binding IsChecked}"
-                                                      VerticalAlignment="Center"
-                                                      Margin="0,0,8,0" />
-                                            <TextBlock Text="{Binding DisplayName}"
-                                                       FontWeight="Medium"
-                                                       VerticalAlignment="Center" />
-                                            <Border Style="{StaticResource PillBorderStyle}" Margin="8,0,0,0">
-                                                <TextBlock Text="{Binding FormattedSize}" FontSize="11" />
-                                            </Border>
-                                            <TextBlock Text="{Binding FileCountText}"
-                                                       Foreground="{StaticResource MutedTextBrush}"
-                                                       FontSize="11.5"
-                                                       VerticalAlignment="Center"
-                                                       Margin="8,0,0,0" />
-                                            <TextBlock Text="{Binding RegistryText}"
-                                                       Visibility="{Binding HasRegistry, Converter={StaticResource BoolToVis}}"
-                                                       Foreground="{StaticResource AccentTextBrush}"
-                                                       FontSize="11.5"
-                                                       VerticalAlignment="Center"
-                                                       Margin="8,0,0,0" />
-                                            <TextBlock Text="{Binding TokenizedPath}"
-                                                       Foreground="{StaticResource MutedTextBrush}"
-                                                       FontFamily="Cascadia Mono, Consolas"
-                                                       FontSize="11"
-                                                       VerticalAlignment="Center"
-                                                       Margin="12,0,0,0" />
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </TreeView.Resources>
-                            </TreeView>
-                        </Border>
-                    </Grid>
-
-                    <!-- Right: Backup Options, Snapshot Mode & Destination Card -->
-                    <Border Grid.Column="1" Style="{StaticResource CardBorderStyle}">
+                                   Margin="0,3,0,10" />
                         <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="*" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
-                                <StackPanel>
-                                    <TextBlock Text="Snapshot Configuration" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8" />
-
-                                    <CheckBox Content="Exclude Ephemeral Cache &amp; Temp Folders"
-                                              IsChecked="{Binding Backup.ExcludeCaches}"
-                                              Margin="0,0,0,6"
-                                              ToolTip="Skips Cache, Code Cache, GPUCache, ShaderCache, CrashDumps, Temp &amp; node_modules during scan." />
-                                    <CheckBox Content="Include Curated HKCU Registry Keys"
-                                              IsChecked="{Binding Backup.IncludeRegistry}"
-                                              Margin="0,0,0,6" />
-                                    <CheckBox Content="Export Installed Software (winget/scoop)"
-                                              IsChecked="{Binding Backup.ExportInstalledApps}"
-                                              Margin="0,0,0,6" />
-                                    <CheckBox Content="Compress Payloads with Zstandard (.zst)"
-                                              IsChecked="{Binding Backup.UseZstdCompression}"
-                                              Margin="0,0,0,6" />
-                                    <CheckBox Content="Verify SHA-256 Checksums After Backup"
-                                              IsChecked="{Binding Backup.VerifyIntegrity}"
-                                              Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Snapshot &amp; Incremental Sync Mode"
-                                               FontWeight="Medium"
-                                               FontSize="12"
-                                               Margin="0,0,0,4" />
-                                    <ComboBox ItemsSource="{x:Static vm:BackupViewModel.SnapshotModeOptions}"
-                                              SelectedItem="{Binding Backup.SelectedSnapshotMode}"
-                                              DisplayMemberPath="Label"
-                                              Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Target Backup Folder (External / Secondary Drive)"
-                                               FontWeight="Medium"
-                                               FontSize="12"
-                                               Margin="0,0,0,4" />
-                                    <Grid Margin="0,0,0,8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBox Grid.Column="0"
-                                                 Text="{Binding Backup.DestinationPath, UpdateSourceTrigger=PropertyChanged}"
-                                                 FontFamily="Cascadia Mono, Consolas"
-                                                 FontSize="11.5"
-                                                 VerticalContentAlignment="Center"
-                                                 Margin="0,0,6,0" />
-                                        <Button Grid.Column="1"
-                                                Content="Browse..."
-                                                Command="{Binding Backup.BrowseDestinationCommand}"
-                                                Padding="10,5" />
-                                    </Grid>
-                                </StackPanel>
-                            </ScrollViewer>
-
-                            <StackPanel Grid.Row="1" Margin="0,8,0,0">
-                                <Border Background="{StaticResource CardElevatedBrush}"
-                                        BorderBrush="{StaticResource CardBorderBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="6"
-                                        Padding="10"
-                                        Margin="0,0,0,10">
-                                    <StackPanel>
-                                        <TextBlock Text="Selected Payload Summary" FontWeight="SemiBold" FontSize="12.5" Margin="0,0,0,6" />
-                                        <DockPanel Margin="0,0,0,3">
-                                            <TextBlock Text="Selected Files:" Foreground="{StaticResource MutedTextBrush}" FontSize="12" />
-                                            <TextBlock Text="{Binding Backup.SelectedFilesCount}" HorizontalAlignment="Right" FontWeight="SemiBold" FontSize="12" />
-                                        </DockPanel>
-                                        <DockPanel Margin="0,0,0,3">
-                                            <TextBlock Text="Estimated Size:" Foreground="{StaticResource MutedTextBrush}" FontSize="12" />
-                                            <TextBlock Text="{Binding Backup.FormattedSelectedSize}"
-                                                       HorizontalAlignment="Right"
-                                                       FontWeight="SemiBold"
-                                                       FontSize="12"
-                                                       Foreground="{StaticResource AccentTextBrush}" />
-                                        </DockPanel>
-                                        <DockPanel>
-                                            <TextBlock Text="HKCU Registry Subtrees:" Foreground="{StaticResource MutedTextBrush}" FontSize="12" />
-                                            <TextBlock Text="{Binding Backup.SelectedRegistryCount}" HorizontalAlignment="Right" FontWeight="SemiBold" FontSize="12" />
-                                        </DockPanel>
-                                    </StackPanel>
-                                </Border>
-
-                                <Button Content="Start Path-Normalized Backup"
-                                        Command="{Binding Backup.StartBackupCommand}"
-                                        Background="#2563EB"
-                                        Foreground="#FFFFFF"
-                                        BorderBrush="#3B82F6"
-                                        FontWeight="SemiBold"
-                                        FontSize="13.5"
-                                        Padding="14,10"
-                                        HorizontalAlignment="Stretch" />
-                            </StackPanel>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Border Style="{StaticResource PillBorderStyle}" Grid.Column="0" Margin="0,0,6,0">
+                                <TextBlock Text="{Binding ElevationBadgeText}"
+                                           FontSize="11"
+                                           Foreground="{StaticResource AccentTextBrush}"
+                                           TextTrimming="CharacterEllipsis" />
+                            </Border>
+                            <Button Grid.Column="1"
+                                    Content="Admin"
+                                    Command="{Binding RelaunchAsAdminCommand}"
+                                    Visibility="{Binding IsElevated, Converter={StaticResource InverseBoolToVis}}"
+                                    Background="#252A36"
+                                    Foreground="#F3F4F6"
+                                    BorderBrush="#3B4458"
+                                    FontSize="11"
+                                    Padding="8,3"
+                                    ToolTip="Relaunch as Administrator to enable Volume Shadow Copy (VSS) for locked files." />
                         </Grid>
-                    </Border>
-                </Grid>
-            </TabItem>
+                    </StackPanel>
 
-            <!-- ========================================================================= -->
-            <!-- TAB 2: RESTORE TO THIS PC (SMART RESTORE ENGINE)                          -->
-            <!-- ========================================================================= -->
-            <TabItem Header="  2. Restore to This PC (Smart Merge)  ">
-                <Grid Margin="10">
+                    <!-- Quick Full Scan Button at Bottom of Sidebar -->
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+                        <Button Content="Scan Entire PC"
+                                Command="{Binding Backup.ScanSystemCommand}"
+                                Background="#252A36"
+                                Foreground="#E5E7EB"
+                                BorderBrush="#3B4458"
+                                Padding="12,8"
+                                FontWeight="Medium"
+                                HorizontalAlignment="Stretch" />
+                    </StackPanel>
+
+                    <!-- Scrollable Category & Tool Navigation -->
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Text="CATEGORIES"
+                                       FontSize="10.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#6B7280"
+                                       Margin="6,0,0,6" />
+
+                            <ItemsControl ItemsSource="{Binding CategorySections}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:NavSectionItem}">
+                                        <Button Style="{StaticResource SidebarNavButtonStyle}"
+                                                Command="{Binding DataContext.SelectSectionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0"
+                                                           Text="{Binding Title}"
+                                                           FontSize="13"
+                                                           FontWeight="Medium"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <Border Grid.Column="1"
+                                                        Background="#252C3B"
+                                                        CornerRadius="10"
+                                                        Padding="7,1"
+                                                        Margin="6,0,0,0"
+                                                        VerticalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding BadgeText}" Value="">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding BadgeText}"
+                                                               FontSize="11"
+                                                               Foreground="{StaticResource AccentTextBrush}"
+                                                               FontWeight="SemiBold" />
+                                                </Border>
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <TextBlock Text="TOOLS"
+                                       FontSize="10.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#6B7280"
+                                       Margin="6,16,0,6" />
+
+                            <ItemsControl ItemsSource="{Binding ToolSections}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:NavSectionItem}">
+                                        <Button Style="{StaticResource SidebarNavButtonStyle}"
+                                                Command="{Binding DataContext.SelectSectionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0"
+                                                           Text="{Binding Title}"
+                                                           FontSize="13"
+                                                           FontWeight="Medium"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <Border Grid.Column="1"
+                                                        Background="#252C3B"
+                                                        CornerRadius="10"
+                                                        Padding="7,1"
+                                                        Margin="6,0,0,0"
+                                                        VerticalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding BadgeText}" Value="">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding BadgeText}"
+                                                               FontSize="11"
+                                                               Foreground="{StaticResource MutedTextBrush}"
+                                                               FontWeight="SemiBold" />
+                                                </Border>
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+
+            <!-- =================================================================== -->
+            <!-- RIGHT MAIN WORKSPACE                                                -->
+            <!-- =================================================================== -->
+            <Grid Grid.Column="1" Margin="24,20,24,16">
+
+                <!-- =============================================================== -->
+                <!-- VIEW 1: DEDICATED PER-CATEGORY WORKSPACE                        -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsCategoryView, Converter={StaticResource BoolToVis}}">
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <!-- Top Snapshot Loader & Action Bar -->
-                    <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,10">
-                        <StackPanel>
+                    <!-- Category Header + Backup/Restore Mode Switcher -->
+                    <Grid Grid.Row="0" Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="{Binding SelectedSection.Title}"
+                                       FontSize="24"
+                                       FontWeight="SemiBold"
+                                       Foreground="#F9FAFB" />
+                            <TextBlock Text="{Binding SelectedSection.Subtitle}"
+                                       Foreground="{StaticResource MutedTextBrush}"
+                                       FontSize="12.5"
+                                       TextWrapping="Wrap"
+                                       Margin="0,4,0,0" />
+                        </StackPanel>
+
+                        <!-- Segmented Backup / Restore Toggle -->
+                        <Border Grid.Column="1"
+                                Background="#1A1F2B"
+                                BorderBrush="#2D3444"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="4"
+                                VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="Backup"
+                                        Command="{Binding SwitchToBackupModeCommand}">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource ModeToggleButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsCategoryBackupMode}" Value="True">
+                                                    <Setter Property="Background" Value="#2563EB" />
+                                                    <Setter Property="Foreground" Value="#FFFFFF" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Restore"
+                                        Command="{Binding SwitchToRestoreModeCommand}"
+                                        Margin="4,0,0,0">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource ModeToggleButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsCategoryRestoreMode}" Value="True">
+                                                    <Setter Property="Background" Value="#2563EB" />
+                                                    <Setter Property="Foreground" Value="#FFFFFF" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- Drive Picker Card (Shown for Game Saves & Emulators in Backup mode) -->
+                    <Border Grid.Row="1"
+                            Style="{StaticResource CardBorderStyle}"
+                            Padding="14,10"
+                            Margin="0,0,0,12"
+                            Visibility="{Binding ShowDrivePicker, Converter={StaticResource BoolToVis}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <TextBlock Grid.Column="0"
+                                       Text="Drives to search for saves:"
+                                       FontSize="12.5"
+                                       FontWeight="Medium"
+                                       Foreground="#D1D5DB"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,14,0" />
+
+                            <ItemsControl Grid.Column="1"
+                                          ItemsSource="{Binding Backup.AvailableDrives}"
+                                          VerticalAlignment="Center">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:DriveSelectionOption}">
+                                        <Border Background="#252A36"
+                                                BorderBrush="#333A4B"
+                                                BorderThickness="1"
+                                                CornerRadius="6"
+                                                Padding="10,4"
+                                                Margin="0,0,8,0">
+                                            <CheckBox Content="{Binding Label}"
+                                                      IsChecked="{Binding IsSelected}"
+                                                      FontFamily="Cascadia Mono, Consolas"
+                                                      FontWeight="SemiBold"
+                                                      FontSize="12"
+                                                      VerticalAlignment="Center" />
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <Button Grid.Column="2"
+                                    Content="+ Pin Game Folder..."
+                                    Command="{Binding AddCustomFolderActiveCategoryCommand}"
+                                    Padding="10,5"
+                                    FontSize="12"
+                                    VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+
+                    <!-- =========================================================== -->
+                    <!-- CATEGORY BACKUP MODE PANEL                                  -->
+                    <!-- =========================================================== -->
+                    <Grid Grid.Row="2" Visibility="{Binding IsCategoryBackupMode, Converter={StaticResource BoolToVis}}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Clean Action & Filter Toolbar -->
+                        <Grid Grid.Row="0" Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Button Grid.Column="0"
+                                    Content="{Binding ScanActiveCategoryButtonLabel}"
+                                    Command="{Binding ScanActiveCategoryCommand}"
+                                    Background="#2563EB"
+                                    Foreground="#FFFFFF"
+                                    BorderBrush="#3B82F6"
+                                    FontWeight="SemiBold"
+                                    Padding="16,8"
+                                    Margin="0,0,12,0" />
+
+                            <TextBox Grid.Column="1"
+                                     Text="{Binding Backup.SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                     VerticalContentAlignment="Center"
+                                     Margin="0,0,10,0"
+                                     ToolTip="Filter items in this category by name or path" />
+
+                            <Button Grid.Column="2"
+                                    Content="+ Pin Folder"
+                                    Command="{Binding AddCustomFolderActiveCategoryCommand}"
+                                    Visibility="{Binding ShowDrivePicker, Converter={StaticResource InverseBoolToVis}}"
+                                    Padding="11,7"
+                                    Margin="0,0,6,0" />
+
+                            <Button Grid.Column="3"
+                                    Content="Select All"
+                                    Command="{Binding SelectAllActiveCategoryCommand}"
+                                    Padding="11,7"
+                                    Margin="0,0,6,0" />
+
+                            <Button Grid.Column="4"
+                                    Content="Clear"
+                                    Command="{Binding ClearActiveCategoryCommand}"
+                                    Padding="11,7" />
+                        </Grid>
+
+                        <!-- Spacious Item List Card -->
+                        <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="8" Margin="0,0,0,12">
+                            <Grid>
+                                <!-- Empty State Prompt -->
+                                <StackPanel VerticalAlignment="Center"
+                                            HorizontalAlignment="Center"
+                                            Visibility="{Binding HasActiveBackupItems, Converter={StaticResource InverseBoolToVis}}">
+                                    <TextBlock Text="No items scanned in this category yet."
+                                               FontSize="15"
+                                               FontWeight="Medium"
+                                               Foreground="#D1D5DB"
+                                               HorizontalAlignment="Center" />
+                                    <TextBlock Text="Click the Scan button above to discover saves, configs, and settings."
+                                               FontSize="12.5"
+                                               Foreground="{StaticResource MutedTextBrush}"
+                                               HorizontalAlignment="Center"
+                                               Margin="0,6,0,0" />
+                                </StackPanel>
+
+                                <!-- Discovered Items List -->
+                                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                              Visibility="{Binding HasActiveBackupItems, Converter={StaticResource BoolToVis}}">
+                                    <ItemsControl ItemsSource="{Binding ActiveBackupCategory.Items}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:BackupItemNodeViewModel}">
+                                                <Border Background="#222733"
+                                                        BorderBrush="#2E3545"
+                                                        BorderThickness="1"
+                                                        CornerRadius="7"
+                                                        Padding="12,10"
+                                                        Margin="4,3"
+                                                        Visibility="{Binding IsVisible, Converter={StaticResource BoolToVis}}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <CheckBox Grid.Column="0"
+                                                                  IsChecked="{Binding IsChecked}"
+                                                                  VerticalAlignment="Center"
+                                                                  Margin="0,0,12,0" />
+
+                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding DisplayName}"
+                                                                       FontSize="13.5"
+                                                                       FontWeight="SemiBold"
+                                                                       Foreground="#F3F4F6" />
+                                                            <TextBlock Text="{Binding TokenizedPath}"
+                                                                       FontFamily="Cascadia Mono, Consolas"
+                                                                       FontSize="11"
+                                                                       Foreground="{StaticResource MutedTextBrush}"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       Margin="0,2,0,0" />
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                            <TextBlock Text="{Binding RegistryText}"
+                                                                       Visibility="{Binding HasRegistry, Converter={StaticResource BoolToVis}}"
+                                                                       Foreground="{StaticResource AccentTextBrush}"
+                                                                       FontSize="11.5"
+                                                                       VerticalAlignment="Center"
+                                                                       Margin="0,0,10,0" />
+                                                            <TextBlock Text="{Binding FileCountText}"
+                                                                       Foreground="{StaticResource MutedTextBrush}"
+                                                                       FontSize="12"
+                                                                       VerticalAlignment="Center"
+                                                                       Margin="0,0,10,0" />
+                                                            <Border Style="{StaticResource PillBorderStyle}">
+                                                                <TextBlock Text="{Binding FormattedSize}"
+                                                                           FontSize="11.5"
+                                                                           FontWeight="SemiBold"
+                                                                           Foreground="{StaticResource AccentTextBrush}" />
+                                                            </Border>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Grid>
+                        </Border>
+
+                        <!-- Clean Bottom Backup Action Bar + Collapsible Options -->
+                        <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="14,12">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock Grid.Column="0"
+                                               Text="Backup Folder:"
+                                               FontWeight="Medium"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,10,0" />
+
+                                    <TextBox Grid.Column="1"
+                                             Text="{Binding Backup.DestinationPath, UpdateSourceTrigger=PropertyChanged}"
+                                             FontFamily="Cascadia Mono, Consolas"
+                                             FontSize="12"
+                                             VerticalContentAlignment="Center"
+                                             Margin="0,0,8,0" />
+
+                                    <Button Grid.Column="2"
+                                            Content="Browse..."
+                                            Command="{Binding Backup.BrowseDestinationCommand}"
+                                            Padding="12,7"
+                                            Margin="0,0,12,0" />
+
+                                    <Button Grid.Column="3"
+                                            Content="{Binding BackupActiveCategoryButtonLabel}"
+                                            Command="{Binding BackupActiveCategoryCommand}"
+                                            Background="#2563EB"
+                                            Foreground="#FFFFFF"
+                                            BorderBrush="#3B82F6"
+                                            FontWeight="SemiBold"
+                                            Padding="18,8" />
+                                </Grid>
+
+                                <DockPanel Margin="0,8,0,0">
+                                    <TextBlock DockPanel.Dock="Right"
+                                               Text="{Binding ActiveCategoryBackupSummary}"
+                                               Foreground="{StaticResource AccentTextBrush}"
+                                               FontSize="12"
+                                               VerticalAlignment="Center" />
+
+                                    <Expander Header="Backup Options (Compression, Registry, Snapshot Mode)"
+                                              Foreground="{StaticResource MutedTextBrush}"
+                                              FontSize="12">
+                                        <WrapPanel Margin="0,8,0,0">
+                                            <CheckBox Content="Exclude Caches" IsChecked="{Binding Backup.ExcludeCaches}" Margin="0,0,16,6" />
+                                            <CheckBox Content="Include HKCU Registry" IsChecked="{Binding Backup.IncludeRegistry}" Margin="0,0,16,6" />
+                                            <CheckBox Content="Zstd Compression" IsChecked="{Binding Backup.UseZstdCompression}" Margin="0,0,16,6" />
+                                            <CheckBox Content="SHA-256 Verify" IsChecked="{Binding Backup.VerifyIntegrity}" Margin="0,0,16,6" />
+                                            <ComboBox ItemsSource="{x:Static vm:BackupViewModel.SnapshotModeOptions}"
+                                                      SelectedItem="{Binding Backup.SelectedSnapshotMode}"
+                                                      DisplayMemberPath="Label"
+                                                      Width="310"
+                                                      FontSize="11.5" />
+                                        </WrapPanel>
+                                    </Expander>
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- =========================================================== -->
+                    <!-- CATEGORY RESTORE MODE PANEL                                 -->
+                    <!-- =========================================================== -->
+                    <Grid Grid.Row="2" Visibility="{Binding IsCategoryRestoreMode, Converter={StaticResource BoolToVis}}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Snapshot Loader Bar -->
+                        <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="12,10" Margin="0,0,0,12">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock Grid.Column="0"
+                                               Text="Snapshot Folder:"
+                                               FontWeight="Medium"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,10,0" />
+                                    <TextBox Grid.Column="1"
+                                             Text="{Binding Restore.SnapshotPath, UpdateSourceTrigger=PropertyChanged}"
+                                             FontFamily="Cascadia Mono, Consolas"
+                                             FontSize="12"
+                                             VerticalContentAlignment="Center"
+                                             Margin="0,0,8,0" />
+                                    <Button Grid.Column="2"
+                                            Content="Browse Snapshot..."
+                                            Command="{Binding Restore.BrowseSnapshotCommand}"
+                                            Padding="12,7"
+                                            Margin="0,0,6,0" />
+                                    <Button Grid.Column="3"
+                                            Content="Load"
+                                            Command="{Binding Restore.LoadSnapshotCommand}"
+                                            Padding="12,7" />
+                                </Grid>
+                                <TextBlock Text="{Binding Restore.SnapshotHeadline}"
+                                           Foreground="{StaticResource AccentTextBrush}"
+                                           FontSize="11.5"
+                                           Margin="0,6,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Category Restore Items List -->
+                        <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="8" Margin="0,0,0,12">
+                            <Grid>
+                                <StackPanel VerticalAlignment="Center"
+                                            HorizontalAlignment="Center"
+                                            Visibility="{Binding HasActiveRestoreGroups, Converter={StaticResource InverseBoolToVis}}">
+                                    <TextBlock Text="No items for this category in the loaded snapshot."
+                                               FontSize="15"
+                                               FontWeight="Medium"
+                                               Foreground="#D1D5DB"
+                                               HorizontalAlignment="Center" />
+                                    <TextBlock Text="Browse to a backup snapshot folder above (for this category or a full backup) and click Load."
+                                               FontSize="12.5"
+                                               Foreground="{StaticResource MutedTextBrush}"
+                                               HorizontalAlignment="Center"
+                                               Margin="0,6,0,0" />
+                                </StackPanel>
+
+                                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                              Visibility="{Binding HasActiveRestoreGroups, Converter={StaticResource BoolToVis}}">
+                                    <ItemsControl ItemsSource="{Binding ActiveRestoreCategory.Groups}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:RestoreGroupNodeViewModel}">
+                                                <Border Background="#222733"
+                                                        BorderBrush="#2E3545"
+                                                        BorderThickness="1"
+                                                        CornerRadius="7"
+                                                        Padding="12,10"
+                                                        Margin="4,3"
+                                                        Visibility="{Binding IsVisible, Converter={StaticResource BoolToVis}}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <CheckBox Grid.Column="0"
+                                                                  IsChecked="{Binding IsChecked}"
+                                                                  VerticalAlignment="Center"
+                                                                  Margin="0,0,12,0" />
+
+                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Text="{Binding DisplayName}"
+                                                                           FontSize="13.5"
+                                                                           FontWeight="SemiBold"
+                                                                           Foreground="#F3F4F6"
+                                                                           VerticalAlignment="Center" />
+                                                                <Border Background="{Binding InstallStatus, Converter={StaticResource InstallStatusToBrush}}"
+                                                                        CornerRadius="4"
+                                                                        Padding="7,2"
+                                                                        Margin="10,0,0,0"
+                                                                        VerticalAlignment="Center">
+                                                                    <TextBlock Text="{Binding InstallStatusText}" FontSize="11" />
+                                                                </Border>
+                                                            </StackPanel>
+                                                            <TextBlock Text="{Binding SamplePath}"
+                                                                       FontFamily="Cascadia Mono, Consolas"
+                                                                       FontSize="11"
+                                                                       Foreground="{StaticResource MutedTextBrush}"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       Margin="0,3,0,0" />
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                            <TextBlock Text="{Binding CountsBadge}"
+                                                                       Foreground="{StaticResource MutedTextBrush}"
+                                                                       FontSize="12"
+                                                                       VerticalAlignment="Center"
+                                                                       Margin="0,0,10,0" />
+                                                            <Border Style="{StaticResource PillBorderStyle}">
+                                                                <TextBlock Text="{Binding FormattedSize}"
+                                                                           FontSize="11.5"
+                                                                           FontWeight="SemiBold"
+                                                                           Foreground="{StaticResource AccentTextBrush}" />
+                                                            </Border>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Grid>
+                        </Border>
+
+                        <!-- Category Restore Action Bar -->
+                        <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="14,12">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
 
                                 <TextBlock Grid.Column="0"
-                                           Text="Snapshot Folder:"
-                                           VerticalAlignment="Center"
+                                           Text="Conflict Rule:"
                                            FontWeight="Medium"
+                                           VerticalAlignment="Center"
                                            Margin="0,0,10,0" />
 
-                                <TextBox Grid.Column="1"
-                                         Text="{Binding Restore.SnapshotPath, UpdateSourceTrigger=PropertyChanged}"
-                                         FontFamily="Cascadia Mono, Consolas"
-                                         VerticalContentAlignment="Center"
-                                         Margin="0,0,8,0" />
+                                <ComboBox Grid.Column="1"
+                                          ItemsSource="{x:Static vm:RestoreViewModel.GlobalConflictModeOptions}"
+                                          SelectedItem="{Binding Restore.SelectedGlobalConflictMode}"
+                                          DisplayMemberPath="Label"
+                                          Margin="0,0,12,0"
+                                          VerticalAlignment="Center" />
 
                                 <Button Grid.Column="2"
-                                        Content="Browse Snapshot..."
-                                        Command="{Binding Restore.BrowseSnapshotCommand}"
-                                        Padding="12,7"
-                                        Margin="0,0,6,0" />
-
-                                <Button Grid.Column="3"
-                                        Content="Reload"
-                                        Command="{Binding Restore.LoadSnapshotCommand}"
-                                        Padding="10,7"
-                                        Margin="0,0,14,0" />
-
-                                <Button Grid.Column="4"
-                                        Content="Run Dry-Run Preview"
-                                        Command="{Binding Restore.RunDryRunCommand}"
-                                        Padding="14,7"
+                                        Content="Preview Diff"
+                                        Command="{Binding DryRunActiveCategoryCommand}"
+                                        Padding="14,8"
                                         Margin="0,0,8,0" />
 
-                                <Button Grid.Column="5"
-                                        Content="Execute Smart Restore"
-                                        Command="{Binding Restore.ExecuteRestoreCommand}"
+                                <Button Grid.Column="3"
+                                        Content="{Binding RestoreActiveCategoryButtonLabel}"
+                                        Command="{Binding RestoreActiveCategoryCommand}"
+                                        Background="#2563EB"
+                                        Foreground="#FFFFFF"
+                                        BorderBrush="#3B82F6"
                                         FontWeight="SemiBold"
-                                        Padding="14,7" />
+                                        Padding="18,8" />
                             </Grid>
+                        </Border>
+                    </Grid>
+                </Grid>
 
-                            <TextBlock Text="{Binding Restore.SnapshotHeadline}"
-                                       Foreground="{StaticResource AccentTextBrush}"
-                                       FontSize="12"
-                                       Margin="0,8,0,0" />
-                        </StackPanel>
-                    </Border>
+                <!-- =============================================================== -->
+                <!-- VIEW 2: FULL SNAPSHOT, DIFF PREVIEW, WINGET APPS & WATCH MODE   -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsFullToolsView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
 
-                    <!-- Inner Restore Sub-Tabs -->
-                    <TabControl Grid.Row="1" SelectedIndex="{Binding Restore.SelectedSubTabIndex}">
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="Full Snapshot &amp; Migration Tools"
+                                   FontSize="22"
+                                   FontWeight="SemiBold"
+                                   Foreground="#F9FAFB" />
+                        <TextBlock Text="Back up or restore all categories together, inspect Dry-Run Diffs, batch-reinstall Winget apps, or arm Watch Mode."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
 
-                        <!-- SUB-TAB 2A: TARGET CHECKLIST, TOKEN REMAPPING & CONFLICT RULES -->
-                        <TabItem Header="Checklist, Path Remap &amp; Conflict Rules">
-                            <Grid Margin="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="385" />
-                                </Grid.ColumnDefinitions>
+                    <TabControl Grid.Row="1"
+                                SelectedIndex="{Binding FullToolsTabIndex}"
+                                Background="#161A23"
+                                BorderBrush="#2D3444">
+                        <!-- Full Backup All Categories -->
+                        <TabItem Header="  Full Backup (All Categories)  ">
+                            <Grid Margin="12">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
 
-                                <!-- Left: Categorized Restore Checklist with Installed Status & Per-Category Overrides -->
-                                <Grid Grid.Column="0" Margin="0,0,12,0">
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="*" />
-                                    </Grid.RowDefinitions>
+                                <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,10">
+                                    <Button Content="Scan Entire PC" Command="{Binding Backup.ScanSystemCommand}" FontWeight="SemiBold" Padding="14,7" Margin="0,0,8,0" />
+                                    <Button Content="Select All" Command="{Binding Backup.SelectAllCommand}" Padding="10,7" Margin="0,0,6,0" />
+                                    <Button Content="Clear" Command="{Binding Backup.ClearSelectionCommand}" Padding="10,7" Margin="0,0,12,0" />
+                                    <TextBlock Text="{Binding Backup.ScanSummaryText}" Foreground="{StaticResource MutedTextBrush}" VerticalAlignment="Center" FontSize="12" />
+                                </StackPanel>
 
-                                    <Grid Grid.Row="0" Margin="0,0,0,8">
+                                <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="8" Margin="0,0,0,10">
+                                    <TreeView ItemsSource="{Binding Backup.Categories}" BorderThickness="0" Background="Transparent">
+                                        <TreeView.ItemContainerStyle>
+                                            <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
+                                                <Setter Property="IsExpanded" Value="False" />
+                                                <Setter Property="Padding" Value="4,3" />
+                                            </Style>
+                                        </TreeView.ItemContainerStyle>
+                                        <TreeView.Resources>
+                                            <HierarchicalDataTemplate DataType="{x:Type vm:BackupCategoryNodeViewModel}" ItemsSource="{Binding Items}">
+                                                <StackPanel Orientation="Horizontal" Margin="2,3">
+                                                    <CheckBox IsChecked="{Binding IsChecked}" IsThreeState="True" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center" />
+                                                    <Border Style="{StaticResource PillBorderStyle}" Margin="10,0,0,0">
+                                                        <TextBlock Text="{Binding FormattedSize}" Foreground="{StaticResource AccentTextBrush}" FontSize="11.5" />
+                                                    </Border>
+                                                    <TextBlock Text="{Binding SummaryBadge}" Foreground="{StaticResource MutedTextBrush}" FontSize="11.5" VerticalAlignment="Center" Margin="10,0,0,0" />
+                                                </StackPanel>
+                                            </HierarchicalDataTemplate>
+                                            <DataTemplate DataType="{x:Type vm:BackupItemNodeViewModel}">
+                                                <StackPanel Orientation="Horizontal" Margin="2,2">
+                                                    <CheckBox IsChecked="{Binding IsChecked}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                    <TextBlock Text="{Binding DisplayName}" FontWeight="Medium" VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding FormattedSize}" Foreground="{StaticResource AccentTextBrush}" FontSize="11.5" VerticalAlignment="Center" Margin="10,0,0,0" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </TreeView.Resources>
+                                    </TreeView>
+                                </Border>
+
+                                <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="12,10">
+                                    <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-
-                                        <TextBox Grid.Column="0"
-                                                 Text="{Binding Restore.SearchText, UpdateSourceTrigger=PropertyChanged}"
-                                                 VerticalContentAlignment="Center"
-                                                 Margin="0,0,8,0"
-                                                 ToolTip="Filter snapshot items by name, path, or install status" />
-
-                                        <Button Grid.Column="1"
-                                                Content="Installed + Profile"
-                                                Command="{Binding Restore.SelectInstalledAndProfileCommand}"
-                                                Padding="9,5"
-                                                Margin="0,0,5,0" />
-                                        <Button Grid.Column="2"
-                                                Content="Missing Apps"
-                                                Command="{Binding Restore.SelectMissingAppsCommand}"
-                                                Padding="9,5"
-                                                Margin="0,0,5,0" />
-                                        <Button Grid.Column="3"
-                                                Content="All"
-                                                Command="{Binding Restore.SelectAllGroupsCommand}"
-                                                Padding="9,5"
-                                                Margin="0,0,5,0" />
-                                        <Button Grid.Column="4"
-                                                Content="None"
-                                                Command="{Binding Restore.ClearGroupsCommand}"
-                                                Padding="9,5" />
-                                    </Grid>
-
-                                    <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="6">
-                                        <TreeView ItemsSource="{Binding Restore.Categories}"
-                                                  BorderThickness="0"
-                                                  Background="Transparent">
-                                            <TreeView.ItemContainerStyle>
-                                                <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
-                                                    <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
-                                                    <Setter Property="Visibility" Value="{Binding IsVisible, Converter={StaticResource BoolToVis}}" />
-                                                    <Setter Property="Padding" Value="4,3" />
-                                                </Style>
-                                            </TreeView.ItemContainerStyle>
-
-                                            <TreeView.Resources>
-                                                <HierarchicalDataTemplate DataType="{x:Type vm:RestoreCategoryNodeViewModel}"
-                                                                          ItemsSource="{Binding Groups}">
-                                                    <HierarchicalDataTemplate.ItemContainerStyle>
-                                                        <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
-                                                            <Setter Property="Visibility" Value="{Binding IsVisible, Converter={StaticResource BoolToVis}}" />
-                                                            <Setter Property="Padding" Value="4,2" />
-                                                        </Style>
-                                                    </HierarchicalDataTemplate.ItemContainerStyle>
-
-                                                    <StackPanel Orientation="Horizontal" Margin="2,3">
-                                                        <CheckBox IsChecked="{Binding IsChecked}"
-                                                                  IsThreeState="True"
-                                                                  VerticalAlignment="Center"
-                                                                  Margin="0,0,8,0" />
-                                                        <TextBlock Text="{Binding CategoryName}"
-                                                                   FontWeight="SemiBold"
-                                                                   FontSize="13.5"
-                                                                   VerticalAlignment="Center" />
-                                                        <Border Style="{StaticResource PillBorderStyle}" Margin="8,0,0,0">
-                                                            <TextBlock Text="{Binding FormattedSize}"
-                                                                       Foreground="{StaticResource AccentTextBrush}"
-                                                                       FontSize="11" />
-                                                        </Border>
-                                                        <TextBlock Text="{Binding CountSummary}"
-                                                                   Foreground="{StaticResource MutedTextBrush}"
-                                                                   FontSize="11.5"
-                                                                   VerticalAlignment="Center"
-                                                                   Margin="8,0,12,0" />
-                                                        <ComboBox ItemsSource="{x:Static vm:RestoreCategoryNodeViewModel.ConflictOverrideChoices}"
-                                                                  SelectedItem="{Binding SelectedOverride}"
-                                                                  DisplayMemberPath="Label"
-                                                                  FontSize="11"
-                                                                  Padding="6,2"
-                                                                  Width="215" />
-                                                    </StackPanel>
-                                                </HierarchicalDataTemplate>
-
-                                                <DataTemplate DataType="{x:Type vm:RestoreGroupNodeViewModel}">
-                                                    <StackPanel Orientation="Horizontal" Margin="2,2">
-                                                        <CheckBox IsChecked="{Binding IsChecked}"
-                                                                  VerticalAlignment="Center"
-                                                                  Margin="0,0,8,0" />
-                                                        <TextBlock Text="{Binding DisplayName}"
-                                                                   FontWeight="Medium"
-                                                                   VerticalAlignment="Center" />
-                                                        <Border Background="{Binding InstallStatus, Converter={StaticResource InstallStatusToBrush}}"
-                                                                CornerRadius="4"
-                                                                Padding="7,2"
-                                                                Margin="8,0,0,0"
-                                                                VerticalAlignment="Center">
-                                                            <TextBlock Text="{Binding InstallStatusText}" FontSize="11" />
-                                                        </Border>
-                                                        <Border Style="{StaticResource PillBorderStyle}" Margin="8,0,0,0">
-                                                            <TextBlock Text="{Binding FormattedSize}" FontSize="11" />
-                                                        </Border>
-                                                        <TextBlock Text="{Binding CountsBadge}"
-                                                                   Foreground="{StaticResource MutedTextBrush}"
-                                                                   FontSize="11.5"
-                                                                   VerticalAlignment="Center"
-                                                                   Margin="8,0,0,0" />
-                                                    </StackPanel>
-                                                </DataTemplate>
-                                            </TreeView.Resources>
-                                        </TreeView>
-                                    </Border>
-                                </Grid>
-
-                                <!-- Right: Smart Merge Settings & Environment Token Remapping Table -->
-                                <Border Grid.Column="1" Style="{StaticResource CardBorderStyle}">
-                                    <Grid>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="*" />
-                                        </Grid.RowDefinitions>
-
-                                        <StackPanel Grid.Row="0">
-                                            <TextBlock Text="Smart Merge &amp; Re-Pathing Rules" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,10" />
-                                            <CheckBox Content="Config-Only Overlay (Skip .exe / .dll binaries)"
-                                                      IsChecked="{Binding Restore.ConfigOnlyOverlay}"
-                                                      Margin="0,0,0,7" />
-                                            <CheckBox Content="Rewrite Old User Paths in Configs (.json/.ini/.xml/.cfg)"
-                                                      IsChecked="{Binding Restore.EnableFileRepathing}"
-                                                      Margin="0,0,0,7" />
-                                            <CheckBox Content="Import &amp; Re-Path HKCU Registry Keys"
-                                                      IsChecked="{Binding Restore.IncludeRegistry}"
-                                                      Margin="0,0,0,10" />
-
-                                            <TextBlock Text="Global Conflict Resolution Policy"
-                                                       FontSize="12"
-                                                       FontWeight="Medium"
-                                                       Margin="0,0,0,4" />
-                                            <ComboBox ItemsSource="{x:Static vm:RestoreViewModel.GlobalConflictModeOptions}"
-                                                      SelectedItem="{Binding Restore.SelectedGlobalConflictMode}"
-                                                      DisplayMemberPath="Label"
-                                                      Margin="0,0,0,14" />
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <CheckBox Content="Export Installed Apps (winget/scoop)" IsChecked="{Binding Backup.ExportInstalledApps}" Margin="0,0,16,0" />
+                                            <TextBlock Text="{Binding Backup.FormattedSelectedSize, StringFormat='Selected: {0}'}" Foreground="{StaticResource AccentTextBrush}" FontWeight="SemiBold" VerticalAlignment="Center" />
                                         </StackPanel>
-
-                                        <TextBlock Grid.Row="1"
-                                                   Text="Username &amp; Drive Token Remap Preview"
-                                                   FontSize="13"
-                                                   FontWeight="SemiBold"
-                                                   Margin="0,0,0,6" />
-
-                                        <DataGrid Grid.Row="2"
-                                                  ItemsSource="{Binding Restore.TokenRemappings}"
-                                                  AutoGenerateColumns="False"
-                                                  IsReadOnly="True"
-                                                  HeadersVisibility="Column"
-                                                  GridLinesVisibility="Horizontal"
-                                                  FontSize="11"
-                                                  FontFamily="Cascadia Mono, Consolas">
-                                            <DataGrid.Columns>
-                                                <DataGridTextColumn Header="Token" Binding="{Binding Token}" Width="115" />
-                                                <DataGridTextColumn Header="Old Source Path" Binding="{Binding SourcePath}" Width="125" />
-                                                <DataGridTextColumn Header="This PC Path" Binding="{Binding CurrentLocalPath}" Width="*" />
-                                            </DataGrid.Columns>
-                                        </DataGrid>
+                                        <Button Grid.Column="1" Content="Browse Folder..." Command="{Binding Backup.BrowseDestinationCommand}" Padding="12,7" Margin="0,0,8,0" />
+                                        <Button Grid.Column="2" Content="Start Full Backup" Command="{Binding Backup.StartBackupCommand}" Background="#2563EB" Foreground="#FFFFFF" BorderBrush="#3B82F6" FontWeight="SemiBold" Padding="18,8" />
                                     </Grid>
                                 </Border>
                             </Grid>
                         </TabItem>
 
-                        <!-- SUB-TAB 2B: DRY-RUN DIFF PREVIEW -->
-                        <TabItem Header="Dry-Run Diff Preview">
-                            <Grid Margin="8">
+                        <!-- Full Restore, Diff Preview & Installed Apps -->
+                        <TabItem Header="  Full Restore, Diff Preview &amp; Apps  ">
+                            <Grid Margin="12">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="2*" />
                                     <RowDefinition Height="*" />
                                 </Grid.RowDefinitions>
 
-                                <Border Grid.Row="0" Style="{StaticResource PillBorderStyle}" Padding="12,8" Margin="0,0,0,8">
-                                    <TextBlock Text="{Binding Restore.DryRunSummaryBanner}"
-                                               Foreground="{StaticResource AccentTextBrush}"
-                                               FontWeight="Medium" />
-                                </Border>
+                                <Grid Grid.Row="0" Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0" Text="{Binding Restore.SnapshotPath, UpdateSourceTrigger=PropertyChanged}" FontFamily="Cascadia Mono, Consolas" VerticalContentAlignment="Center" Margin="0,0,8,0" />
+                                    <Button Grid.Column="1" Content="Browse..." Command="{Binding Restore.BrowseSnapshotCommand}" Padding="11,7" Margin="0,0,6,0" />
+                                    <Button Grid.Column="2" Content="Load" Command="{Binding Restore.LoadSnapshotCommand}" Padding="11,7" Margin="0,0,10,0" />
+                                    <Button Grid.Column="3" Content="Dry-Run Diff" Command="{Binding Restore.RunDryRunCommand}" Padding="12,7" Margin="0,0,6,0" />
+                                    <Button Grid.Column="4" Content="Restore All Selected" Command="{Binding Restore.ExecuteRestoreCommand}" Background="#2563EB" Foreground="#FFFFFF" FontWeight="SemiBold" Padding="14,7" />
+                                </Grid>
 
-                                <DataGrid Grid.Row="1"
-                                          ItemsSource="{Binding Restore.DryRunFiles}"
-                                          AutoGenerateColumns="False"
-                                          IsReadOnly="True"
-                                          HeadersVisibility="Column"
-                                          GridLinesVisibility="Horizontal"
-                                          Margin="0,0,0,8"
-                                          FontSize="11.5">
-                                    <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Action" Binding="{Binding ActionBadge}" Width="115" />
-                                        <DataGridTextColumn Header="Re-Path" Binding="{Binding RepathBadge}" Width="75" />
-                                        <DataGridTextColumn Header="Size" Binding="{Binding FormattedSize}" Width="80" />
-                                        <DataGridTextColumn Header="Category" Binding="{Binding Category}" Width="140" />
-                                        <DataGridTextColumn Header="Resolved Destination Path" Binding="{Binding DestinationPath}" Width="360" />
-                                        <DataGridTextColumn Header="Reason / Rule" Binding="{Binding Reason}" Width="*" />
-                                    </DataGrid.Columns>
-                                </DataGrid>
+                                <TabControl Grid.Row="1" SelectedIndex="{Binding Restore.SelectedSubTabIndex}">
+                                    <TabItem Header="Checklist &amp; Token Remap">
+                                        <Grid Margin="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="340" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="6" Margin="0,0,10,0">
+                                                <TreeView ItemsSource="{Binding Restore.Categories}" BorderThickness="0" Background="Transparent">
+                                                    <TreeView.Resources>
+                                                        <HierarchicalDataTemplate DataType="{x:Type vm:RestoreCategoryNodeViewModel}" ItemsSource="{Binding Groups}">
+                                                            <StackPanel Orientation="Horizontal" Margin="2,3">
+                                                                <CheckBox IsChecked="{Binding IsChecked}" IsThreeState="True" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                                <TextBlock Text="{Binding CategoryName}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                                <TextBlock Text="{Binding FormattedSize}" Foreground="{StaticResource AccentTextBrush}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </HierarchicalDataTemplate>
+                                                        <DataTemplate DataType="{x:Type vm:RestoreGroupNodeViewModel}">
+                                                            <StackPanel Orientation="Horizontal" Margin="2,2">
+                                                                <CheckBox IsChecked="{Binding IsChecked}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                                <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" />
+                                                                <Border Background="{Binding InstallStatus, Converter={StaticResource InstallStatusToBrush}}" CornerRadius="4" Padding="6,1" Margin="8,0,0,0">
+                                                                    <TextBlock Text="{Binding InstallStatusText}" FontSize="10.5" />
+                                                                </Border>
+                                                            </StackPanel>
+                                                        </DataTemplate>
+                                                    </TreeView.Resources>
+                                                </TreeView>
+                                            </Border>
+                                            <Border Grid.Column="1" Style="{StaticResource CardBorderStyle}">
+                                                <StackPanel>
+                                                    <CheckBox Content="Config-Only Overlay (Skip .exe/.dll)" IsChecked="{Binding Restore.ConfigOnlyOverlay}" Margin="0,0,0,6" />
+                                                    <CheckBox Content="Rewrite Old User Paths in Configs" IsChecked="{Binding Restore.EnableFileRepathing}" Margin="0,0,0,6" />
+                                                    <CheckBox Content="Import HKCU Registry Keys" IsChecked="{Binding Restore.IncludeRegistry}" Margin="0,0,0,10" />
+                                                    <TextBlock Text="Path Token Remap Preview" FontWeight="SemiBold" Margin="0,0,0,6" />
+                                                    <DataGrid ItemsSource="{Binding Restore.TokenRemappings}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" FontSize="11" Height="280">
+                                                        <DataGrid.Columns>
+                                                            <DataGridTextColumn Header="Token" Binding="{Binding Token}" Width="110" />
+                                                            <DataGridTextColumn Header="This PC Path" Binding="{Binding CurrentLocalPath}" Width="*" />
+                                                        </DataGrid.Columns>
+                                                    </DataGrid>
+                                                </StackPanel>
+                                            </Border>
+                                        </Grid>
+                                    </TabItem>
 
-                                <DataGrid Grid.Row="2"
-                                          ItemsSource="{Binding Restore.DryRunRegistryItems}"
-                                          AutoGenerateColumns="False"
-                                          IsReadOnly="True"
-                                          HeadersVisibility="Column"
-                                          GridLinesVisibility="Horizontal"
-                                          FontSize="11.5">
-                                    <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Registry Action" Binding="{Binding ActionBadge}" Width="155" />
-                                        <DataGridTextColumn Header="HKCU Key Path" Binding="{Binding KeyPath}" Width="310" />
-                                        <DataGridTextColumn Header="Values" Binding="{Binding ValueCount}" Width="65" />
-                                        <DataGridTextColumn Header="Re-Pathed" Binding="{Binding RepathedCount}" Width="80" />
-                                        <DataGridTextColumn Header="Preview Changes" Binding="{Binding Details}" Width="*" />
-                                    </DataGrid.Columns>
-                                </DataGrid>
+                                    <TabItem Header="Dry-Run Diff Preview">
+                                        <Grid Margin="8">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                            </Grid.RowDefinitions>
+                                            <Border Grid.Row="0" Style="{StaticResource PillBorderStyle}" Padding="10,7" Margin="0,0,0,8">
+                                                <TextBlock Text="{Binding Restore.DryRunSummaryBanner}" Foreground="{StaticResource AccentTextBrush}" FontWeight="Medium" />
+                                            </Border>
+                                            <DataGrid Grid.Row="1" ItemsSource="{Binding Restore.DryRunFiles}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" FontSize="11.5">
+                                                <DataGrid.Columns>
+                                                    <DataGridTextColumn Header="Action" Binding="{Binding ActionBadge}" Width="115" />
+                                                    <DataGridTextColumn Header="Re-Path" Binding="{Binding RepathBadge}" Width="75" />
+                                                    <DataGridTextColumn Header="Size" Binding="{Binding FormattedSize}" Width="80" />
+                                                    <DataGridTextColumn Header="Category" Binding="{Binding Category}" Width="135" />
+                                                    <DataGridTextColumn Header="Destination Path" Binding="{Binding DestinationPath}" Width="330" />
+                                                    <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*" />
+                                                </DataGrid.Columns>
+                                            </DataGrid>
+                                        </Grid>
+                                    </TabItem>
+
+                                    <TabItem Header="Installed Apps &amp; Watch Mode">
+                                        <Grid Margin="8">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                            </Grid.RowDefinitions>
+                                            <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="12,10" Margin="0,0,0,10">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding Restore.WatchModeStatusText}" Foreground="{StaticResource MutedTextBrush}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
+                                                    <Button Grid.Column="1" Content="{Binding Restore.WatchButtonLabel}" Command="{Binding Restore.ToggleWatchModeCommand}" Padding="12,7" Margin="0,0,8,0" />
+                                                    <Button Grid.Column="2" Content="Install Selected Winget Apps" Command="{Binding Restore.BatchInstallWingetCommand}" Padding="12,7" />
+                                                </Grid>
+                                            </Border>
+                                            <DataGrid Grid.Row="1" ItemsSource="{Binding Restore.WingetPackages}" AutoGenerateColumns="False" HeadersVisibility="Column" FontSize="12">
+                                                <DataGrid.Columns>
+                                                    <DataGridCheckBoxColumn Header="Install" Binding="{Binding IsSelected}" Width="60" />
+                                                    <DataGridTextColumn Header="Name" Binding="{Binding Name}" IsReadOnly="True" Width="250" />
+                                                    <DataGridTextColumn Header="Package ID" Binding="{Binding PackageId}" IsReadOnly="True" Width="*" />
+                                                    <DataGridTextColumn Header="Version" Binding="{Binding Version}" IsReadOnly="True" Width="110" />
+                                                </DataGrid.Columns>
+                                            </DataGrid>
+                                        </Grid>
+                                    </TabItem>
+                                </TabControl>
                             </Grid>
-                        </TabItem>
-
-                        <!-- SUB-TAB 2C: INSTALLED SOFTWARE INVENTORY & WINGET BATCH REINSTALL -->
-                        <TabItem Header="Reinstall Apps (installed__apps.json)">
-                            <Grid Margin="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-
-                                <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Margin="0,0,8,0">
-                                    <Grid>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="*" />
-                                        </Grid.RowDefinitions>
-
-                                        <DockPanel Grid.Row="0" Margin="0,0,0,8">
-                                            <StackPanel DockPanel.Dock="Left">
-                                                <TextBlock Text="Package Manager Inventory (winget / scoop / choco)" FontWeight="SemiBold" FontSize="13.5" />
-                                                <TextBlock Text="Explicit opt-in: runs 'winget install' only for checked packages."
-                                                           Foreground="{StaticResource MutedTextBrush}" FontSize="11.5" />
-                                            </StackPanel>
-                                            <Button DockPanel.Dock="Right"
-                                                    Content="Batch Install Selected via Winget"
-                                                    Command="{Binding Restore.BatchInstallWingetCommand}"
-                                                    HorizontalAlignment="Right"
-                                                    Padding="12,6" />
-                                        </DockPanel>
-
-                                        <DataGrid Grid.Row="1"
-                                                  ItemsSource="{Binding Restore.WingetPackages}"
-                                                  AutoGenerateColumns="False"
-                                                  HeadersVisibility="Column"
-                                                  GridLinesVisibility="Horizontal"
-                                                  FontSize="11.5">
-                                            <DataGrid.Columns>
-                                                <DataGridCheckBoxColumn Header="Install" Binding="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}" Width="60" />
-                                                <DataGridTextColumn Header="Manager" Binding="{Binding Manager}" IsReadOnly="True" Width="75" />
-                                                <DataGridTextColumn Header="Package Identifier" Binding="{Binding PackageId}" IsReadOnly="True" Width="*" />
-                                                <DataGridTextColumn Header="Version" Binding="{Binding Version}" IsReadOnly="True" Width="110" />
-                                            </DataGrid.Columns>
-                                        </DataGrid>
-                                    </Grid>
-                                </Border>
-
-                                <Border Grid.Column="1" Style="{StaticResource CardBorderStyle}">
-                                    <Grid>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="*" />
-                                        </Grid.RowDefinitions>
-
-                                        <StackPanel Grid.Row="0" Margin="0,0,0,8">
-                                            <TextBlock Text="Non-Store &amp; Standalone Installed Applications" FontWeight="SemiBold" FontSize="13.5" />
-                                            <TextBlock Text="Reference list exported from source PC Win32 Uninstall registry hives."
-                                                       Foreground="{StaticResource MutedTextBrush}" FontSize="11.5" />
-                                        </StackPanel>
-
-                                        <DataGrid Grid.Row="1"
-                                                  ItemsSource="{Binding Restore.StandaloneApps}"
-                                                  AutoGenerateColumns="False"
-                                                  IsReadOnly="True"
-                                                  HeadersVisibility="Column"
-                                                  GridLinesVisibility="Horizontal"
-                                                  FontSize="11.5">
-                                            <DataGrid.Columns>
-                                                <DataGridTextColumn Header="Application Name" Binding="{Binding DisplayName}" Width="*" />
-                                                <DataGridTextColumn Header="Version" Binding="{Binding DisplayVersion}" Width="95" />
-                                                <DataGridTextColumn Header="Publisher" Binding="{Binding Publisher}" Width="140" />
-                                            </DataGrid.Columns>
-                                        </DataGrid>
-                                    </Grid>
-                                </Border>
-                            </Grid>
-                        </TabItem>
-
-                        <!-- SUB-TAB 2D: DEFERRED / IN-SESSION WATCH & AUTO-RESTORE MODE -->
-                        <TabItem Header="Watch &amp; Auto-Restore Mode">
-                            <Border Style="{StaticResource CardBorderStyle}" Margin="8">
-                                <StackPanel MaxWidth="760" HorizontalAlignment="Left">
-                                    <TextBlock Text="In-Session Deferred Watch &amp; Auto-Restore" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8" />
-                                    <TextBlock TextWrapping="Wrap"
-                                               Foreground="{StaticResource MutedTextBrush}"
-                                               Margin="0,0,0,14"
-                                               Text="Installing games, emulators, or creative tools right now? Arm Watch Mode while keeping WinState Migrator open. As soon as an installer creates a missing app's folder in AppData, Documents, or Saved Games, WinState Migrator waits briefly for the installer to settle and automatically overlays your saved configurations and HKCU registry keys — leaving zero background services behind when you close this window." />
-
-                                    <Border Style="{StaticResource PillBorderStyle}" Padding="12,10" Margin="0,0,0,14">
-                                        <TextBlock Text="{Binding Restore.WatchModeStatusText}"
-                                                   Foreground="{StaticResource AccentTextBrush}"
-                                                   FontWeight="Medium"
-                                                   TextWrapping="Wrap" />
-                                    </Border>
-
-                                    <Button Content="{Binding Restore.WatchButtonLabel}"
-                                            Command="{Binding Restore.ToggleWatchModeCommand}"
-                                            FontWeight="SemiBold"
-                                            Padding="16,10"
-                                            HorizontalAlignment="Left" />
-                                </StackPanel>
-                            </Border>
                         </TabItem>
                     </TabControl>
                 </Grid>
-            </TabItem>
-        </TabControl>
 
-        <!-- BOTTOM PERSISTENT LIVE PROGRESS & AUDIT LOG DRAWER -->
-        <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="12">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
+                <!-- =============================================================== -->
+                <!-- VIEW 3: FULL ACTIVITY LOG                                       -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsActivityLogView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
 
-                <!-- Telemetry Strip -->
-                <Grid Grid.Row="0" Margin="0,0,0,6">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
+                    <Grid Grid.Row="0" Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
 
-                    <TextBlock Grid.Column="0"
-                               Text="{Binding CurrentPhase}"
-                               FontWeight="SemiBold"
-                               Foreground="{StaticResource AccentTextBrush}"
-                               VerticalAlignment="Center"
-                               Margin="0,0,10,0" />
-
-                    <TextBlock Grid.Column="1"
-                               Text="{Binding CurrentItem}"
-                               Foreground="{StaticResource MutedTextBrush}"
-                               FontFamily="Cascadia Mono, Consolas"
-                               FontSize="11.5"
-                               TextTrimming="CharacterEllipsis"
-                               VerticalAlignment="Center"
-                               Margin="0,0,12,0" />
-
-                    <Border Grid.Column="2" Style="{StaticResource PillBorderStyle}" Margin="0,0,6,0">
-                        <TextBlock Text="{Binding ThroughputText}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" />
-                    </Border>
-
-                    <Border Grid.Column="3" Style="{StaticResource PillBorderStyle}" Margin="0,0,6,0">
-                        <TextBlock Text="{Binding CountersText}" FontSize="11.5" />
-                    </Border>
-
-                    <Border Grid.Column="4" Style="{StaticResource PillBorderStyle}" Margin="0,0,8,0">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="VSS: " Foreground="{StaticResource MutedTextBrush}" FontSize="11.5" />
-                            <TextBlock Text="{Binding VssCount}" FontWeight="SemiBold" FontSize="11.5" Margin="0,0,8,0" />
-                            <TextBlock Text="Skipped: " Foreground="{StaticResource MutedTextBrush}" FontSize="11.5" />
-                            <TextBlock Text="{Binding SkippedWarningCount}" FontWeight="SemiBold" FontSize="11.5" />
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Activity Log" FontSize="22" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                            <TextBlock Text="Timestamped record of scans, backups, restores, VSS reads, and rewritten paths." Foreground="{StaticResource MutedTextBrush}" FontSize="12.5" Margin="0,3,0,0" />
                         </StackPanel>
+
+                        <Button Grid.Column="1" Content="Export Log..." Command="{Binding ExportAuditLogCommand}" Padding="12,7" Margin="0,0,8,0" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="Clear" Command="{Binding ClearAuditLogCommand}" Padding="12,7" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="8">
+                        <DataGrid ItemsSource="{Binding AuditLogs}"
+                                  AutoGenerateColumns="False"
+                                  IsReadOnly="True"
+                                  HeadersVisibility="Column"
+                                  GridLinesVisibility="Horizontal"
+                                  FontSize="12">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Time" Binding="{Binding TimeText}" Width="75" />
+                                <DataGridTextColumn Header="Level" Binding="{Binding SeverityLabel}" Width="85" />
+                                <DataGridTextColumn Header="Stage" Binding="{Binding Stage}" Width="105" />
+                                <DataGridTextColumn Header="Message" Binding="{Binding Message}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
                     </Border>
-
-                    <Button Grid.Column="5"
-                            Content="Cancel"
-                            Command="{Binding CancelOperationCommand}"
-                            Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"
-                            Padding="10,3"
-                            Margin="0,0,6,0" />
-
-                    <Button Grid.Column="6"
-                            Content="Export Audit Log..."
-                            Command="{Binding ExportAuditLogCommand}"
-                            Padding="10,3" />
                 </Grid>
+            </Grid>
+        </Grid>
 
-                <!-- Progress Bar -->
-                <ProgressBar Grid.Row="1"
-                             Height="6"
-                             Minimum="0"
-                             Maximum="100"
-                             Value="{Binding ProgressPercent, Mode=OneWay}"
+        <!-- =================================================================== -->
+        <!-- SLIM BOTTOM STATUS BAR                                              -->
+        <!-- =================================================================== -->
+        <Border Grid.Row="1"
+                Background="#161A23"
+                BorderBrush="#252C3B"
+                BorderThickness="0,1,0,0"
+                Padding="16,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="170" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0"
+                           Text="{Binding CurrentPhase}"
+                           FontWeight="SemiBold"
+                           FontSize="12"
+                           Foreground="{StaticResource AccentTextBrush}"
+                           VerticalAlignment="Center"
+                           Margin="0,0,10,0" />
+
+                <TextBlock Grid.Column="1"
+                           Text="{Binding CurrentItem}"
+                           FontSize="12"
+                           Foreground="{StaticResource MutedTextBrush}"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center"
+                           Margin="0,0,14,0" />
+
+                <ProgressBar Grid.Column="2"
+                             Height="8"
+                             Value="{Binding ProgressPercent}"
                              IsIndeterminate="{Binding IsIndeterminate}"
-                             Margin="0,0,0,8" />
+                             VerticalAlignment="Center"
+                             Margin="0,0,12,0" />
 
-                <!-- Live Color-Coded Audit Log -->
-                <ListBox Grid.Row="2"
-                         ItemsSource="{Binding AuditLogs}"
-                         Background="Transparent"
-                         BorderThickness="0"
-                         FontFamily="Cascadia Mono, Consolas"
-                         FontSize="11.5"
-                         VirtualizingStackPanel.IsVirtualizing="True"
-                         VirtualizingStackPanel.VirtualizationMode="Recycling">
-                    <ListBox.ItemTemplate>
-                        <DataTemplate DataType="{x:Type vm:AuditLogItemViewModel}">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="{Binding TimeText}"
-                                           Foreground="{StaticResource MutedTextBrush}"
-                                           Margin="0,0,8,0" />
-                                <TextBlock Text="{Binding SeverityLabel}"
-                                           Foreground="{Binding Severity, Converter={StaticResource SeverityToBrush}}"
-                                           FontWeight="SemiBold"
-                                           Width="72" />
-                                <TextBlock Text="{Binding Stage}"
-                                           Foreground="{StaticResource AccentTextBrush}"
-                                           Width="88" />
-                                <TextBlock Text="{Binding Message}" />
-                            </StackPanel>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
+                <TextBlock Grid.Column="3"
+                           Text="{Binding CountersText}"
+                           FontFamily="Cascadia Mono, Consolas"
+                           FontSize="11.5"
+                           Foreground="#D1D5DB"
+                           VerticalAlignment="Center"
+                           Margin="0,0,10,0" />
+
+                <Button Grid.Column="4"
+                        Content="Cancel"
+                        Command="{Binding CancelOperationCommand}"
+                        Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"
+                        Padding="10,3"
+                        FontSize="11.5"
+                        VerticalAlignment="Center" />
             </Grid>
         </Border>
     </Grid>

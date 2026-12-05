@@ -11,6 +11,8 @@ public sealed class PathTokenizer
     private static readonly Guid FolderIdDownloads = new("374DE290-123F-4565-9164-39C4925E467B");
     private static readonly Guid FolderIdSavedGames = new("4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4");
     private static readonly Guid FolderIdLocalAppDataLow = new("A520A1A4-1780-4FF6-BD18-167343C5AF16");
+    private static readonly Guid FolderIdPublic = new("DFDF76A2-C82A-4D63-906A-5644AC457385");
+    private static readonly Guid FolderIdPublicDocuments = new("ED4824AF-DCE4-45A8-81E2-FC7965083634");
 
     private readonly Dictionary<string, string> _tokenMap;
     private readonly IReadOnlyList<(string Token, string ResolvedPath)> _orderedTokens;
@@ -44,6 +46,15 @@ public sealed class PathTokenizer
     {
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var systemDrive = Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\', '/') ?? "C:";
+        var publicDir = TryGetKnownFolderPath(FolderIdPublic)
+            ?? Environment.GetEnvironmentVariable("PUBLIC")
+            ?? Path.Combine(systemDrive + Path.DirectorySeparatorChar, "Users", "Public");
+        var publicDocuments = Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments);
+        if (string.IsNullOrWhiteSpace(publicDocuments))
+        {
+            publicDocuments = TryGetKnownFolderPath(FolderIdPublicDocuments)
+                ?? Path.Combine(publicDir, "Documents");
+        }
 
         return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -56,6 +67,10 @@ public sealed class PathTokenizer
             ["%PICTURES%"] = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
             ["%VIDEOS%"] = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
             ["%SAVEDGAMES%"] = TryGetKnownFolderPath(FolderIdSavedGames) ?? Path.Combine(userProfile, "Saved Games"),
+            ["%PUBLICDOCUMENTS%"] = publicDocuments,
+            ["%PUBLIC%"] = publicDir,
+            ["%PROGRAMFILESX86%"] = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            ["%PROGRAMFILES%"] = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             ["%PROGRAMDATA%"] = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             ["%USERPROFILE%"] = userProfile,
             ["%SYSTEMDRIVE%"] = systemDrive
@@ -170,6 +185,9 @@ public sealed class PathTokenizer
     private static int GetTokenSpecificityRank(string token) =>
         token.ToUpperInvariant() switch
         {
+            "%PROGRAMFILESX86%" => 20,
+            "%PROGRAMFILES%" => 25,
+            "%PUBLIC%" => 85,
             "%USERPROFILE%" => 90,
             "%PROGRAMDATA%" => 95,
             "%SYSTEMDRIVE%" => 100,

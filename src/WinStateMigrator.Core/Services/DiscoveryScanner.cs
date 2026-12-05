@@ -91,6 +91,11 @@ public sealed class DiscoveryScanner
         statusProgress?.Report("Scanning curated app, game & emulator signatures...");
         foreach (var sig in signatureDb.Signatures)
         {
+            if (!MatchesCategoryFilter(options.FilterCategory, sig.Category))
+            {
+                continue;
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
             var discoveredFiles = new List<DiscoveredFileEntry>();
             var matcher = GlobFilterEngine.BuildSignatureMatcher(sig);
@@ -156,22 +161,56 @@ public sealed class DiscoveryScanner
                 RegistryTargets: registryTargets));
         }
 
+        // 1.5. Universal Game & Emulator Save Discovery (Official, Steam-Emu, Repacks, Multi-Drive Portable)
+        if (options.IncludeUniversalGameSaveScan &&
+            (string.IsNullOrWhiteSpace(options.FilterCategory) ||
+             options.FilterCategory.Equals(GameSaveDiscoveryService.GameSavesCategory, StringComparison.OrdinalIgnoreCase) ||
+             options.FilterCategory.Equals(GameSaveDiscoveryService.EmulatorsCategory, StringComparison.OrdinalIgnoreCase)))
+        {
+            var gameSaveService = new GameSaveDiscoveryService(_tokenizer);
+            gameSaveService.ScanUniversalGameSaves(
+                options,
+                filterEngine,
+                claimedFiles,
+                claimedRoots,
+                item =>
+                {
+                    if (MatchesCategoryFilter(options.FilterCategory, item.Category))
+                    {
+                        AddItem(item);
+                    }
+                },
+                statusProgress,
+                cancellationToken);
+        }
+
         // 2. Scan Standard User Profile Folders & Unclaimed Root Dotfiles
-        if (options.IncludeStandardProfileFolders)
+        if (options.IncludeStandardProfileFolders &&
+            (string.IsNullOrWhiteSpace(options.FilterCategory) ||
+             options.FilterCategory.Equals("AppData & Profile", StringComparison.OrdinalIgnoreCase) ||
+             options.FilterCategory.Equals("Developer Tools", StringComparison.OrdinalIgnoreCase)))
         {
             statusProgress?.Report("Scanning user profile folders & dotfiles...");
-            ScanUserProfileAndDotfiles(options, filterEngine, claimedFiles, claimedRoots, AddItem, cancellationToken);
+            ScanUserProfileAndDotfiles(options, filterEngine, claimedFiles, claimedRoots, item =>
+            {
+                if (MatchesCategoryFilter(options.FilterCategory, item.Category))
+                {
+                    AddItem(item);
+                }
+            }, cancellationToken);
         }
 
         // 3. Smart AppData Harvester (Roaming, Local, LocalLow)
-        if (options.IncludeAppDataHarvester)
+        if (options.IncludeAppDataHarvester &&
+            MatchesCategoryFilter(options.FilterCategory, "AppData & Profile"))
         {
             statusProgress?.Report("Harvesting AppData configurations (pruning caches)...");
             ScanAppDataHarvester(options, filterEngine, claimedFiles, claimedRoots, AddItem, cancellationToken);
         }
 
         // 4. Root-Drive Non-Standard User Folders (e.g., C:\Games, C:\Dev, C:\Tools)
-        if (options.IncludeRootDriveFolders)
+        if (options.IncludeRootDriveFolders &&
+            MatchesCategoryFilter(options.FilterCategory, "AppData & Profile"))
         {
             statusProgress?.Report("Checking root drive for custom folders...");
             ScanRootDriveFolders(options, filterEngine, claimedFiles, claimedRoots, AddItem, cancellationToken);
@@ -189,34 +228,33 @@ public sealed class DiscoveryScanner
                     continue;
                 }
 
-                ScanCustomPath(customPath, options, filterEngine, claimedFiles, AddItem, cancellationToken);
+                var customCategory = string.IsNullOrWhiteSpace(options.FilterCategory)
+                    ? "AppData & Profile"
+                    : options.FilterCategory;
+                ScanCustomPath(customPath, options, filterEngine, claimedFiles, AddItem, cancellationToken, customCategory);
             }
         }
 
         var categoryDescriptions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["Mods & Games"] = "Game saves, mod managers, sandbox worlds & ReShade presets",
-            ["Emulators"] = "Console emulator saves, memory cards, BIOS & controller profiles",
-            ["Developer Tools"] = "IDEs, terminals, PowerShell profiles, SSH/GPG keys & cloud dotfiles",
-            ["Creative & Streaming"] = "OBS Studio scenes, profiles & media production settings",
-            ["Browsers & Comms"] = "Browser bookmarks, preferences, extension configs & Discord settings",
-            ["Windows Utilities"] = "Power-user desktop utilities & HKCU registry sessions",
-            ["User Profile Folders"] = "Standard profile folders (Saved Games, Documents, Desktop, Pictures, Downloads, Videos)",
-            ["AppData Configs"] = "Additional Roaming, Local & LocalLow app configs with ephemeral caches excluded",
-            ["Root & Custom Folders"] = "Non-standard C:\\ root directories & user-pinned folders"
+            ["Game Saves"] = "Official, Steam, Epic, Ubisoft, repack (FitGirl/ElAmigos/CODEX/RUNE/Goldberg/OnlineFix) & portable in-folder game saves",
+            ["Emulators"] = "Console emulator saves, memory cards, save states, BIOS & controller configs (AppData + portable drives)",
+            ["Mods & Gaming Tools"] = "BakkesMod, Vortex, Mod Organizer 2, ReShade & MSI Afterburner profiles",
+            ["Developer Tools"] = "VS Code, Cursor, Windows Terminal, PowerShell profiles, SSH/GPG/Git dotfiles & Notepad++",
+            ["Browsers & Comms"] = "Chrome, Edge, Brave, Firefox bookmarks/preferences & Discord settings",
+            ["Creative & Utilities"] = "OBS Studio, ShareX, PuTTY, 7-Zip, Voidtools Everything & WinSCP",
+            ["AppData & Profile"] = "Remaining AppData configs, User Profile folders (Documents, Desktop, Pictures...) & custom folders"
         };
 
         var categoryOrder = new[]
         {
-            "Mods & Games",
+            "Game Saves",
             "Emulators",
+            "Mods & Gaming Tools",
             "Developer Tools",
-            "Creative & Streaming",
             "Browsers & Comms",
-            "Windows Utilities",
-            "User Profile Folders",
-            "AppData Configs",
-            "Root & Custom Folders"
+            "Creative & Utilities",
+            "AppData & Profile"
         };
 
         var orderedCategories = itemsByCategory
@@ -277,7 +315,7 @@ public sealed class DiscoveryScanner
             var files = new List<DiscoveredFileEntry>();
             foreach (var file in EnumerateDirectorySafe(dirPath, filterEngine, options.ExcludeCaches, cancellationToken, claimedRoots))
             {
-                if (TryBuildFileEntry(file, "User Profile Folders", null, null, claimedFiles, out var entry))
+                if (TryBuildFileEntry(file, "AppData & Profile", null, null, claimedFiles, out var entry))
                 {
                     files.Add(entry);
                 }
@@ -286,7 +324,7 @@ public sealed class DiscoveryScanner
             addItem(new DiscoveredItem(
                 Id: $"profile:{token.Trim('%').ToLowerInvariant()}",
                 DisplayName: label,
-                Category: "User Profile Folders",
+                Category: "AppData & Profile",
                 SourceKind: DiscoverySourceKind.ProfileFolder,
                 SignatureId: null,
                 TokenizedDisplayPath: token,
@@ -437,7 +475,7 @@ public sealed class DiscoveryScanner
                         continue;
                     }
 
-                    if (TryBuildFileEntry(file, "AppData Configs", null, null, claimedFiles, out var entry))
+                    if (TryBuildFileEntry(file, "AppData & Profile", null, null, claimedFiles, out var entry))
                     {
                         files.Add(entry);
                     }
@@ -449,7 +487,7 @@ public sealed class DiscoveryScanner
                     addItem(new DiscoveredItem(
                         Id: $"appdata:{hiveLabel.ToLowerInvariant()}:{vendorName.ToLowerInvariant()}",
                         DisplayName: $"{vendorName} ({hiveLabel})",
-                        Category: "AppData Configs",
+                        Category: "AppData & Profile",
                         SourceKind: DiscoverySourceKind.AppDataHarvester,
                         SignatureId: null,
                         TokenizedDisplayPath: tokenizedVendor,
@@ -501,7 +539,7 @@ public sealed class DiscoveryScanner
             var files = new List<DiscoveredFileEntry>();
             foreach (var file in EnumerateDirectorySafe(dir, filterEngine, options.ExcludeCaches, cancellationToken, claimedRoots, maxFilesPerItem: 10000))
             {
-                if (TryBuildFileEntry(file, "Root & Custom Folders", null, null, claimedFiles, out var entry))
+                if (TryBuildFileEntry(file, "AppData & Profile", null, null, claimedFiles, out var entry))
                 {
                     files.Add(entry);
                 }
@@ -512,7 +550,7 @@ public sealed class DiscoveryScanner
                 addItem(new DiscoveredItem(
                     Id: $"root:{name.ToLowerInvariant()}",
                     DisplayName: $"{sysDrive}{name}",
-                    Category: "Root & Custom Folders",
+                    Category: "AppData & Profile",
                     SourceKind: DiscoverySourceKind.RootDriveFolder,
                     SignatureId: null,
                     TokenizedDisplayPath: _tokenizer.Tokenize(dir),
@@ -529,7 +567,8 @@ public sealed class DiscoveryScanner
         GlobFilterEngine filterEngine,
         HashSet<string>? claimedFiles = null,
         Action<DiscoveredItem>? addItem = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string targetCategory = "AppData & Profile")
     {
         claimedFiles ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var normalized = PathTokenizer.NormalizePath(customPath);
@@ -537,7 +576,7 @@ public sealed class DiscoveryScanner
 
         if (File.Exists(normalized))
         {
-            if (TryBuildFileEntry(normalized, "Root & Custom Folders", null, null, claimedFiles, out var single))
+            if (TryBuildFileEntry(normalized, targetCategory, null, null, claimedFiles, out var single))
             {
                 files.Add(single);
             }
@@ -546,7 +585,7 @@ public sealed class DiscoveryScanner
         {
             foreach (var file in EnumerateDirectorySafe(normalized, filterEngine, options.ExcludeCaches, cancellationToken))
             {
-                if (TryBuildFileEntry(file, "Root & Custom Folders", null, null, claimedFiles, out var entry))
+                if (TryBuildFileEntry(file, targetCategory, null, null, claimedFiles, out var entry))
                 {
                     files.Add(entry);
                 }
@@ -561,7 +600,7 @@ public sealed class DiscoveryScanner
         var item = new DiscoveredItem(
             Id: $"custom:{normalized.ToLowerInvariant()}",
             DisplayName: $"Custom: {Path.GetFileName(normalized)}",
-            Category: "Root & Custom Folders",
+            Category: targetCategory,
             SourceKind: DiscoverySourceKind.CustomFolder,
             SignatureId: null,
             TokenizedDisplayPath: _tokenizer.Tokenize(normalized),
@@ -572,6 +611,10 @@ public sealed class DiscoveryScanner
         addItem?.Invoke(item);
         return item;
     }
+
+    private static bool MatchesCategoryFilter(string? filterCategory, string itemCategory) =>
+        string.IsNullOrWhiteSpace(filterCategory) ||
+        filterCategory.Equals(itemCategory, StringComparison.OrdinalIgnoreCase);
 
     private bool TryBuildFileEntry(
         string filePath,

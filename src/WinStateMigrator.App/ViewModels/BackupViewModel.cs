@@ -31,7 +31,7 @@ public sealed class BackupViewModel : ObservableObject
     private bool _verifyIntegrity = true;
     private SnapshotModeOption _selectedSnapshotMode;
     private string _destinationPath;
-    private string _scanSummaryText = "Click 'Scan This PC' to discover user state, AppData configs, game saves, dotfiles & HKCU registry keys.";
+    private string _scanSummaryText = "Pick a category on the left and click Scan, or run a Full PC Scan.";
     private int _selectedFilesCount;
     private int _selectedRegistryCount;
     private string _formattedSelectedSize = "0 B";
@@ -43,6 +43,8 @@ public sealed class BackupViewModel : ObservableObject
         _destinationPath = SuggestDefaultBackupDrivePath();
 
         Categories = [];
+        AvailableDrives = [];
+        RefreshAvailableDrives();
 
         ScanSystemCommand = new AsyncRelayCommand(ScanSystemAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
         AddCustomFolderCommand = new AsyncRelayCommand(AddCustomFolderAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
@@ -50,9 +52,11 @@ public sealed class BackupViewModel : ObservableObject
         SelectAllCommand = new RelayCommand(() => SetAllChecked(true), () => Categories.Count > 0 && !_shell.IsBusy);
         ClearSelectionCommand = new RelayCommand(() => SetAllChecked(false), () => Categories.Count > 0 && !_shell.IsBusy);
         StartBackupCommand = new AsyncRelayCommand(StartBackupAsync, CanStartBackup, _shell.HandleUnhandledError);
+        RefreshDrivesCommand = new RelayCommand(RefreshAvailableDrives, () => !_shell.IsBusy);
     }
 
     public ObservableCollection<BackupCategoryNodeViewModel> Categories { get; }
+    public ObservableCollection<DriveSelectionOption> AvailableDrives { get; }
 
     public AsyncRelayCommand ScanSystemCommand { get; }
     public AsyncRelayCommand AddCustomFolderCommand { get; }
@@ -60,6 +64,7 @@ public sealed class BackupViewModel : ObservableObject
     public RelayCommand SelectAllCommand { get; }
     public RelayCommand ClearSelectionCommand { get; }
     public AsyncRelayCommand StartBackupCommand { get; }
+    public RelayCommand RefreshDrivesCommand { get; }
 
     public string SearchText
     {
@@ -85,7 +90,13 @@ public sealed class BackupViewModel : ObservableObject
     public bool IncludeRegistry
     {
         get => _includeRegistry;
-        set => SetProperty(ref _includeRegistry, value);
+        set
+        {
+            if (SetProperty(ref _includeRegistry, value))
+            {
+                RecalculateSelectionMetrics();
+            }
+        }
     }
 
     public bool ExportInstalledApps
@@ -120,6 +131,7 @@ public sealed class BackupViewModel : ObservableObject
             if (SetProperty(ref _destinationPath, value))
             {
                 StartBackupCommand.RaiseCanExecuteChanged();
+                _shell.RefreshActiveCategoryCommands();
             }
         }
     }
@@ -148,6 +160,33 @@ public sealed class BackupViewModel : ObservableObject
         private set => SetProperty(ref _formattedSelectedSize, value);
     }
 
+    public void RefreshAvailableDrives()
+    {
+        var previousSelected = AvailableDrives
+            .Where(d => d.IsSelected)
+            .Select(d => d.DriveRoot)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var drives = GameSaveDiscoveryService.GetAvailableFixedAndRemovableDrives();
+        AvailableDrives.Clear();
+        foreach (var drive in drives)
+        {
+            var defaultSelected = previousSelected.Count > 0
+                ? previousSelected.Contains(drive)
+                : true; // Select detected fixed/removable drives by default so C: and D: are immediately checked
+            AvailableDrives.Add(new DriveSelectionOption(drive, defaultSelected));
+        }
+    }
+
+    public IReadOnlyList<string> GetSelectedGameDrives() =>
+        AvailableDrives
+            .Where(d => d.IsSelected)
+            .Select(d => d.DriveRoot)
+            .ToList();
+
+    public BackupCategoryNodeViewModel? FindCategory(string categoryName) =>
+        Categories.FirstOrDefault(c => c.Name.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
+
     public void RefreshCommandStates()
     {
         ScanSystemCommand.RaiseCanExecuteChanged();
@@ -156,6 +195,7 @@ public sealed class BackupViewModel : ObservableObject
         SelectAllCommand.RaiseCanExecuteChanged();
         ClearSelectionCommand.RaiseCanExecuteChanged();
         StartBackupCommand.RaiseCanExecuteChanged();
+        RefreshDrivesCommand.RaiseCanExecuteChanged();
     }
 
     public async Task ScanSystemAsync()
@@ -165,7 +205,8 @@ public sealed class BackupViewModel : ObservableObject
             var options = new ScanOptions(
                 ExcludeCaches: ExcludeCaches,
                 IncludeRegistry: IncludeRegistry,
-                CustomPaths: _customPaths);
+                CustomPaths: _customPaths,
+                SelectedGameDrives: GetSelectedGameDrives());
 
             var progress = new Progress<string>(status =>
             {
@@ -179,12 +220,12 @@ public sealed class BackupViewModel : ObservableObject
                 Categories.Clear();
                 foreach (var cat in result.Categories)
                 {
-                    var vm = new BackupCategoryNodeViewModel(cat, RecalculateSelectionMetrics);
+                    var vm = new BackupCategoryNodeViewModel(cat, OnAnySelectionChanged);
                     vm.ApplyFilter(SearchText);
                     Categories.Add(vm);
                 }
 
-                RecalculateSelectionMetrics();
+                OnAnySelectionChanged();
                 ScanSummaryText =
                     $"Discovered {result.Categories.Count} categories • {result.TotalFiles:N0} files ({ByteSizeFormatter.Format(result.TotalBytes)}) • {result.TotalRegistryKeys} HKCU registry keys.";
 
@@ -193,16 +234,78 @@ public sealed class BackupViewModel : ObservableObject
                     AuditSeverity.Success,
                     "Scanner",
                     ScanSummaryText));
+                _shell.RefreshSidebarBadges();
                 RefreshCommandStates();
             });
         });
     }
 
-    private async Task AddCustomFolderAsync()
+    public async Task ScanSingleCategoryAsync(string categoryName)
+    {
+        await _shell.ExecuteManagedOperationAsync($"Scanning {categoryName}", async token =>
+        {
+            var options = new ScanOptions(
+                ExcludeCaches: ExcludeCaches,
+                IncludeRegistry: IncludeRegistry,
+                CustomPaths: _customPaths,
+                SelectedGameDrives: GetSelectedGameDrives(),
+                FilterCategory: categoryName);
+
+            var progress = new Progress<string>(status =>
+            {
+                _shell.SetStatusPhase($"Scanning {categoryName}", status);
+            });
+
+            var result = await _scanner.ScanSystemAsync(options, progress, token);
+
+            _shell.RunOnUiThread(() =>
+            {
+                var existing = FindCategory(categoryName);
+                var scannedCat = result.Categories.FirstOrDefault(c => c.Name.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
+
+                if (existing is not null)
+                {
+                    var idx = Categories.IndexOf(existing);
+                    Categories.RemoveAt(idx);
+                    if (scannedCat is not null)
+                    {
+                        var vm = new BackupCategoryNodeViewModel(scannedCat, OnAnySelectionChanged);
+                        vm.ApplyFilter(SearchText);
+                        Categories.Insert(idx, vm);
+                    }
+                }
+                else if (scannedCat is not null)
+                {
+                    var vm = new BackupCategoryNodeViewModel(scannedCat, OnAnySelectionChanged);
+                    vm.ApplyFilter(SearchText);
+                    Categories.Add(vm);
+                }
+
+                OnAnySelectionChanged();
+                var itemCount = scannedCat?.Items.Count ?? 0;
+                var fileCount = scannedCat?.TotalFiles ?? 0;
+                var totalBytes = scannedCat?.TotalBytes ?? 0;
+                ScanSummaryText =
+                    $"{categoryName}: found {itemCount} item(s) • {fileCount:N0} files ({ByteSizeFormatter.Format(totalBytes)}).";
+
+                _shell.AppendLog(new AuditLogEntry(
+                    DateTimeOffset.UtcNow,
+                    AuditSeverity.Success,
+                    "Scanner",
+                    ScanSummaryText));
+                _shell.RefreshSidebarBadges();
+                RefreshCommandStates();
+            });
+        });
+    }
+
+    public async Task AddCustomFolderForCategoryAsync(string? targetCategory)
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "Pin a Custom Folder to Backup (e.g., C:\\Games, D:\\Projects)"
+            Title = string.IsNullOrWhiteSpace(targetCategory)
+                ? "Pin a Custom Folder to Backup (e.g., C:\\Games, D:\\Projects)"
+                : $"Pin a Custom Folder into '{targetCategory}'"
         };
 
         if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FolderName))
@@ -215,8 +318,17 @@ public sealed class BackupViewModel : ObservableObject
             _customPaths.Add(dialog.FolderName);
         }
 
-        await ScanSystemAsync();
+        if (!string.IsNullOrWhiteSpace(targetCategory))
+        {
+            await ScanSingleCategoryAsync(targetCategory);
+        }
+        else
+        {
+            await ScanSystemAsync();
+        }
     }
+
+    private Task AddCustomFolderAsync() => AddCustomFolderForCategoryAsync(null);
 
     private void BrowseDestination()
     {
@@ -236,13 +348,29 @@ public sealed class BackupViewModel : ObservableObject
         }
     }
 
+    public void SetCategoryChecked(string categoryName, bool isChecked)
+    {
+        var cat = FindCategory(categoryName);
+        if (cat is not null)
+        {
+            cat.IsChecked = isChecked;
+            OnAnySelectionChanged();
+        }
+    }
+
     private void SetAllChecked(bool isChecked)
     {
         foreach (var cat in Categories)
         {
             cat.IsChecked = isChecked;
         }
+        OnAnySelectionChanged();
+    }
+
+    private void OnAnySelectionChanged()
+    {
         RecalculateSelectionMetrics();
+        _shell.RefreshActiveCategoryCommands();
     }
 
     private void RecalculateSelectionMetrics()
@@ -260,17 +388,45 @@ public sealed class BackupViewModel : ObservableObject
         StartBackupCommand.RaiseCanExecuteChanged();
     }
 
-    private List<DiscoveredItem> GetSelectedItems() =>
-        Categories
-            .SelectMany(c => c.Items)
+    public List<DiscoveredItem> GetSelectedItems(string? categoryName = null)
+    {
+        var source = string.IsNullOrWhiteSpace(categoryName)
+            ? Categories.SelectMany(c => c.Items)
+            : (FindCategory(categoryName)?.Items ?? Enumerable.Empty<BackupItemNodeViewModel>());
+
+        return source
             .Where(i => i.IsChecked)
             .Select(i => i.Model)
             .ToList();
+    }
+
+    public bool CanBackupCategory(string categoryName)
+    {
+        if (_shell.IsBusy || string.IsNullOrWhiteSpace(DestinationPath))
+        {
+            return false;
+        }
+
+        var items = GetSelectedItems(categoryName);
+        return items.Any(i => i.Files.Count > 0 || (IncludeRegistry && i.RegistryTargets.Count > 0));
+    }
 
     private bool CanStartBackup() =>
         !_shell.IsBusy &&
         !string.IsNullOrWhiteSpace(DestinationPath) &&
         (SelectedFilesCount > 0 || SelectedRegistryCount > 0 || ExportInstalledApps);
+
+    public async Task StartCategoryBackupAsync(string categoryName, string folderSlug)
+    {
+        var selectedItems = GetSelectedItems(categoryName);
+        if (selectedItems.Count == 0 || string.IsNullOrWhiteSpace(DestinationPath))
+        {
+            return;
+        }
+
+        var categoryDest = Path.Combine(DestinationPath, folderSlug);
+        await RunBackupInternalAsync(selectedItems, categoryDest, $"Backing up {categoryName}", exportApps: false);
+    }
 
     private async Task StartBackupAsync()
     {
@@ -280,8 +436,16 @@ public sealed class BackupViewModel : ObservableObject
             return;
         }
 
-        // Guard against accidentally backing up a folder into itself
-        var normalizedDest = PathTokenizer.NormalizePath(DestinationPath);
+        await RunBackupInternalAsync(selectedItems, DestinationPath, "Running Full Backup", exportApps: ExportInstalledApps);
+    }
+
+    private async Task RunBackupInternalAsync(
+        List<DiscoveredItem> selectedItems,
+        string targetDestination,
+        string operationTitle,
+        bool exportApps)
+    {
+        var normalizedDest = PathTokenizer.NormalizePath(targetDestination);
         if (selectedItems.SelectMany(i => i.Files).Any(f =>
                 f.SourceAbsolutePath.StartsWith(normalizedDest + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
         {
@@ -294,14 +458,14 @@ public sealed class BackupViewModel : ObservableObject
         }
 
         var options = new BackupOptions(
-            DestinationPath: DestinationPath,
+            DestinationPath: targetDestination,
             SnapshotMode: SelectedSnapshotMode.Mode,
             Compression: UseZstdCompression ? CompressionKind.Zstd : CompressionKind.None,
             IncludeRegistry: IncludeRegistry,
-            ExportInstalledApps: ExportInstalledApps,
+            ExportInstalledApps: exportApps,
             VerifyIntegrityAfterBackup: VerifyIntegrity);
 
-        await _shell.ExecuteManagedOperationAsync("Running Backup", async token =>
+        await _shell.ExecuteManagedOperationAsync(operationTitle, async token =>
         {
             var summary = await _backupEngine.RunBackupAsync(
                 selectedItems,
@@ -311,10 +475,7 @@ public sealed class BackupViewModel : ObservableObject
 
             _shell.RunOnUiThread(() =>
             {
-                if (string.IsNullOrWhiteSpace(_shell.Restore.SnapshotPath))
-                {
-                    _shell.Restore.SnapshotPath = summary.SnapshotDirectory;
-                }
+                _shell.Restore.SnapshotPath = summary.SnapshotDirectory;
             });
         });
     }

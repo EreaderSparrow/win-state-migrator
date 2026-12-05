@@ -41,7 +41,10 @@ public partial class App : Application
 
                 if (!string.IsNullOrWhiteSpace(restorePng))
                 {
-                    window.PrimaryTabs.SelectedIndex = 1;
+                    if (window.DataContext is ViewModels.MainViewModel restoreVm)
+                    {
+                        restoreVm.IsCategoryRestoreMode = true;
+                    }
                     window.UpdateLayout();
                     await Task.Delay(200);
                     window.UpdateLayout();

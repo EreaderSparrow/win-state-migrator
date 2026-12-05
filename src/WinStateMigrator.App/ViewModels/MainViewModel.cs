@@ -22,15 +22,47 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private int _vssCount;
     private int _skippedWarningCount;
 
+    private NavSectionItem _selectedSection;
+    private bool _isCategoryRestoreMode;
+    private int _fullToolsTabIndex;
+
     public MainViewModel()
     {
         IsElevated = ElevationHelper.IsProcessElevated();
         MachineContextBadge = $"{Environment.UserName}@{Environment.MachineName}";
-        ElevationBadgeText = IsElevated ? "Administrator (VSS Enabled)" : "Standard User (Shared-Read Mode)";
+        ElevationBadgeText = IsElevated ? "Admin (VSS Ready)" : "Standard User";
 
         AuditLogs = [];
         Backup = new BackupViewModel(this);
         Restore = new RestoreViewModel(this);
+
+        CategorySections =
+        [
+            new("Game Saves", "Game Saves", "Official launchers, Steam, repacks (FitGirl/ElAmigos/CODEX/RUNE/Goldberg/OnlineFix) & portable drives", NavSectionKind.Category, supportsDrivePicker: true, folderSlug: "GameSaves"),
+            new("Emulators", "Emulators", "RPCS3, PCSX2, Dolphin, Ryujinx, Yuzu/Suyu, Cemu, PPSSPP, RetroArch, DuckStation & portable emulators", NavSectionKind.Category, supportsDrivePicker: true, folderSlug: "Emulators"),
+            new("Mods & Gaming Tools", "Mods & Gaming Tools", "BakkesMod, Vortex, Mod Organizer 2, ReShade & MSI Afterburner profiles", NavSectionKind.Category, folderSlug: "ModsAndGamingTools"),
+            new("Developer Tools", "Developer Tools", "VS Code, Cursor, Windows Terminal, PowerShell profiles, SSH/Git dotfiles & Notepad++", NavSectionKind.Category, folderSlug: "DeveloperTools"),
+            new("Browsers & Comms", "Browsers & Comms", "Chrome, Edge, Brave, Firefox bookmarks/preferences & Discord settings", NavSectionKind.Category, folderSlug: "BrowsersAndComms"),
+            new("Creative & Utilities", "Creative & Utilities", "OBS Studio, ShareX, PuTTY, 7-Zip, Voidtools Everything & WinSCP", NavSectionKind.Category, folderSlug: "CreativeAndUtilities"),
+            new("AppData & Profile", "AppData & Profile", "Remaining AppData configs, Documents/Desktop/Pictures & custom folders", NavSectionKind.Category, folderSlug: "AppDataAndProfile")
+        ];
+
+        ToolSections =
+        [
+            new("FullSnapshotTools", "Full Snapshot & Apps", "Multi-category backup/restore, Dry-Run Diff Preview, Winget app reinstall & Watch Mode", NavSectionKind.FullTools),
+            new("ActivityLog", "Activity Log", "Complete timestamped audit log of scans, backups, restores & re-pathed files", NavSectionKind.ActivityLog)
+        ];
+
+        _selectedSection = CategorySections[0];
+        _selectedSection.IsSelected = true;
+
+        SelectSectionCommand = new RelayCommand(param =>
+        {
+            if (param is NavSectionItem item)
+            {
+                SelectedSection = item;
+            }
+        });
 
         RelaunchAsAdminCommand = new RelayCommand(RelaunchElevated, () => !IsElevated && !IsBusy);
         CancelOperationCommand = new RelayCommand(CancelActiveOperation, () => IsBusy);
@@ -39,7 +71,64 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             AuditLogs.Clear();
             ExportAuditLogCommand.RaiseCanExecuteChanged();
+            RefreshSidebarBadges();
         }, () => AuditLogs.Count > 0 && !IsBusy);
+
+        SwitchToBackupModeCommand = new RelayCommand(() => IsCategoryRestoreMode = false);
+        SwitchToRestoreModeCommand = new RelayCommand(() => IsCategoryRestoreMode = true);
+
+        ScanActiveCategoryCommand = new AsyncRelayCommand(
+            () => Backup.ScanSingleCategoryAsync(SelectedSection.Key),
+            () => !IsBusy && IsCategoryView,
+            HandleUnhandledError);
+
+        AddCustomFolderActiveCategoryCommand = new AsyncRelayCommand(
+            () => Backup.AddCustomFolderForCategoryAsync(SelectedSection.Key),
+            () => !IsBusy && IsCategoryView,
+            HandleUnhandledError);
+
+        SelectAllActiveCategoryCommand = new RelayCommand(
+            () =>
+            {
+                if (IsCategoryRestoreMode)
+                {
+                    Restore.SetCategoryGroupsChecked(SelectedSection.Key, true);
+                }
+                else
+                {
+                    Backup.SetCategoryChecked(SelectedSection.Key, true);
+                }
+            },
+            () => !IsBusy && IsCategoryView);
+
+        ClearActiveCategoryCommand = new RelayCommand(
+            () =>
+            {
+                if (IsCategoryRestoreMode)
+                {
+                    Restore.SetCategoryGroupsChecked(SelectedSection.Key, false);
+                }
+                else
+                {
+                    Backup.SetCategoryChecked(SelectedSection.Key, false);
+                }
+            },
+            () => !IsBusy && IsCategoryView);
+
+        BackupActiveCategoryCommand = new AsyncRelayCommand(
+            () => Backup.StartCategoryBackupAsync(SelectedSection.Key, SelectedSection.FolderSlug),
+            () => IsCategoryView && Backup.CanBackupCategory(SelectedSection.Key),
+            HandleUnhandledError);
+
+        DryRunActiveCategoryCommand = new AsyncRelayCommand(
+            () => Restore.RunCategoryDryRunAsync(SelectedSection.Key),
+            () => IsCategoryView && Restore.CanRestoreCategory(SelectedSection.Key),
+            HandleUnhandledError);
+
+        RestoreActiveCategoryCommand = new AsyncRelayCommand(
+            () => Restore.ExecuteCategoryRestoreAsync(SelectedSection.Key),
+            () => IsCategoryView && Restore.CanRestoreCategory(SelectedSection.Key),
+            HandleUnhandledError);
 
         AppendLog(new AuditLogEntry(
             DateTimeOffset.UtcNow,
@@ -47,12 +136,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             "Startup",
             IsElevated
                 ? "WinState Migrator running with Administrator privileges (Volume Shadow Copy ready for locked files)."
-                : "WinState Migrator running in Standard User mode. Click 'Relaunch as Admin' if you need VSS for exclusively locked browser/SQLite files."));
+                : "WinState Migrator running in Standard User mode. Click 'Admin (VSS)' if you need VSS for exclusively locked files."));
     }
 
     public BackupViewModel Backup { get; }
     public RestoreViewModel Restore { get; }
     public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
+    public ObservableCollection<NavSectionItem> CategorySections { get; }
+    public ObservableCollection<NavSectionItem> ToolSections { get; }
 
     public bool IsElevated { get; }
     public string MachineContextBadge { get; }
@@ -62,6 +153,100 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand CancelOperationCommand { get; }
     public AsyncRelayCommand ExportAuditLogCommand { get; }
     public RelayCommand ClearAuditLogCommand { get; }
+
+    public RelayCommand SwitchToBackupModeCommand { get; }
+    public RelayCommand SwitchToRestoreModeCommand { get; }
+    public RelayCommand SelectSectionCommand { get; }
+    public AsyncRelayCommand ScanActiveCategoryCommand { get; }
+    public AsyncRelayCommand AddCustomFolderActiveCategoryCommand { get; }
+    public RelayCommand SelectAllActiveCategoryCommand { get; }
+    public RelayCommand ClearActiveCategoryCommand { get; }
+    public AsyncRelayCommand BackupActiveCategoryCommand { get; }
+    public AsyncRelayCommand DryRunActiveCategoryCommand { get; }
+    public AsyncRelayCommand RestoreActiveCategoryCommand { get; }
+
+    public NavSectionItem SelectedSection
+    {
+        get => _selectedSection;
+        set
+        {
+            if (value is not null && !ReferenceEquals(_selectedSection, value))
+            {
+                _selectedSection.IsSelected = false;
+                _selectedSection = value;
+                _selectedSection.IsSelected = true;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsCategoryView));
+                OnPropertyChanged(nameof(IsFullToolsView));
+                OnPropertyChanged(nameof(IsActivityLogView));
+                OnPropertyChanged(nameof(ShowDrivePicker));
+                OnPropertyChanged(nameof(ActiveBackupCategory));
+                OnPropertyChanged(nameof(ActiveRestoreCategory));
+                OnPropertyChanged(nameof(HasActiveBackupItems));
+                OnPropertyChanged(nameof(HasActiveRestoreGroups));
+                OnPropertyChanged(nameof(ActiveCategoryBackupSummary));
+                OnPropertyChanged(nameof(ScanActiveCategoryButtonLabel));
+                OnPropertyChanged(nameof(BackupActiveCategoryButtonLabel));
+                OnPropertyChanged(nameof(RestoreActiveCategoryButtonLabel));
+                RefreshActiveCategoryCommands();
+            }
+        }
+    }
+
+    public bool IsCategoryRestoreMode
+    {
+        get => _isCategoryRestoreMode;
+        set
+        {
+            if (SetProperty(ref _isCategoryRestoreMode, value))
+            {
+                OnPropertyChanged(nameof(IsCategoryBackupMode));
+                OnPropertyChanged(nameof(ShowDrivePicker));
+                RefreshActiveCategoryCommands();
+            }
+        }
+    }
+
+    public bool IsCategoryBackupMode => !IsCategoryRestoreMode;
+    public bool IsCategoryView => SelectedSection.Kind == NavSectionKind.Category;
+    public bool IsFullToolsView => SelectedSection.Kind == NavSectionKind.FullTools;
+    public bool IsActivityLogView => SelectedSection.Kind == NavSectionKind.ActivityLog;
+    public bool ShowDrivePicker => IsCategoryView && IsCategoryBackupMode && SelectedSection.SupportsDrivePicker;
+
+    public BackupCategoryNodeViewModel? ActiveBackupCategory =>
+        IsCategoryView ? Backup.FindCategory(SelectedSection.Key) : null;
+
+    public RestoreCategoryNodeViewModel? ActiveRestoreCategory =>
+        IsCategoryView ? Restore.FindCategory(SelectedSection.Key) : null;
+
+    public bool HasActiveBackupItems => ActiveBackupCategory is { Items.Count: > 0 };
+    public bool HasActiveRestoreGroups => ActiveRestoreCategory is { Groups.Count: > 0 };
+
+    public string ScanActiveCategoryButtonLabel => $"Scan {SelectedSection.Title}";
+    public string BackupActiveCategoryButtonLabel => $"Backup {SelectedSection.Title}";
+    public string RestoreActiveCategoryButtonLabel => $"Restore {SelectedSection.Title}";
+
+    public string ActiveCategoryBackupSummary
+    {
+        get
+        {
+            if (!IsCategoryView)
+            {
+                return string.Empty;
+            }
+
+            var selected = Backup.GetSelectedItems(SelectedSection.Key);
+            var files = selected.Sum(i => i.Files.Count);
+            var bytes = selected.Sum(i => i.TotalBytes);
+            return $"{selected.Count} item(s) selected • {files:N0} files • {ByteSizeFormatter.Format(bytes)}";
+        }
+    }
+
+    public int FullToolsTabIndex
+    {
+        get => _fullToolsTabIndex;
+        set => SetProperty(ref _fullToolsTabIndex, value);
+    }
 
     public bool IsBusy
     {
@@ -75,6 +260,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 ClearAuditLogCommand.RaiseCanExecuteChanged();
                 Backup.RefreshCommandStates();
                 Restore.RefreshCommandStates();
+                RefreshActiveCategoryCommands();
             }
         }
     }
@@ -125,6 +311,41 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         get => _skippedWarningCount;
         private set => SetProperty(ref _skippedWarningCount, value);
+    }
+
+    public void OpenDryRunPreviewInTools()
+    {
+        SelectedSection = ToolSections[0];
+        FullToolsTabIndex = 1; // Full Restore tab
+        Restore.SelectedSubTabIndex = 1; // Dry-Run Diff Preview sub-tab
+    }
+
+    public void RefreshSidebarBadges()
+    {
+        foreach (var sec in CategorySections)
+        {
+            var cat = Backup.FindCategory(sec.Key);
+            sec.BadgeText = cat is { Items.Count: > 0 } ? $"{cat.Items.Count}" : string.Empty;
+        }
+
+        ToolSections[1].BadgeText = AuditLogs.Count > 0 ? $"{AuditLogs.Count}" : string.Empty;
+    }
+
+    public void RefreshActiveCategoryCommands()
+    {
+        OnPropertyChanged(nameof(ActiveBackupCategory));
+        OnPropertyChanged(nameof(ActiveRestoreCategory));
+        OnPropertyChanged(nameof(HasActiveBackupItems));
+        OnPropertyChanged(nameof(HasActiveRestoreGroups));
+        OnPropertyChanged(nameof(ActiveCategoryBackupSummary));
+
+        ScanActiveCategoryCommand.RaiseCanExecuteChanged();
+        AddCustomFolderActiveCategoryCommand.RaiseCanExecuteChanged();
+        SelectAllActiveCategoryCommand.RaiseCanExecuteChanged();
+        ClearActiveCategoryCommand.RaiseCanExecuteChanged();
+        BackupActiveCategoryCommand.RaiseCanExecuteChanged();
+        DryRunActiveCategoryCommand.RaiseCanExecuteChanged();
+        RestoreActiveCategoryCommand.RaiseCanExecuteChanged();
     }
 
     public async Task ExecuteManagedOperationAsync(string operationTitle, Func<CancellationToken, Task> work)
@@ -217,6 +438,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
             ExportAuditLogCommand.RaiseCanExecuteChanged();
             ClearAuditLogCommand.RaiseCanExecuteChanged();
+            RefreshSidebarBadges();
         });
     }
 
