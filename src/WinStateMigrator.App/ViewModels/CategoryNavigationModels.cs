@@ -5,8 +5,10 @@ namespace WinStateMigrator.App.ViewModels;
 public enum NavSectionKind
 {
     Category,
+    BackupManager,
     AdvancedSearch,
     FileExplorer,
+    Win11Debloat,
     FullTools,
     ActivityLog
 }

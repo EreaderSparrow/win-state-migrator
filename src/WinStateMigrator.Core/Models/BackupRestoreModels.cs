@@ -3,7 +3,8 @@ namespace WinStateMigrator.Core.Models;
 public enum SnapshotMode
 {
     NewTimestampedSnapshot,
-    IncrementalUpdateExisting
+    IncrementalUpdateExisting,
+    MergeKeepLatest
 }
 
 public enum CompressionKind

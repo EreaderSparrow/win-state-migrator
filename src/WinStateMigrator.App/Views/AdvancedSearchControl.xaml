@@ -96,16 +96,16 @@
                     <CheckBox Content="Aa" IsChecked="{Binding CaseSensitive}" VerticalAlignment="Center" Margin="0,0,8,6" FontSize="11.5" ToolTip="Case sensitive" />
                     <CheckBox Content="Full Path" IsChecked="{Binding MatchFullPath}" VerticalAlignment="Center" Margin="0,0,14,6" FontSize="11.5" />
 
-                    <TextBlock Text="Min:" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,6" />
-                    <TextBox Text="{Binding MinSizeText, UpdateSourceTrigger=PropertyChanged}" Width="56" VerticalContentAlignment="Center" Margin="0,0,3,6" />
-                    <ComboBox ItemsSource="{x:Static vm:AdvancedSearchViewModel.SizeUnits}" SelectedItem="{Binding MinSizeUnit}" Width="56" FontSize="11" Margin="0,0,10,6" />
+                    <TextBlock Text="Min:" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,6" />
+                    <TextBox Text="{Binding MinSizeText, UpdateSourceTrigger=PropertyChanged}" Width="66" VerticalContentAlignment="Center" Margin="0,0,4,6" />
+                    <ComboBox ItemsSource="{x:Static vm:AdvancedSearchViewModel.SizeUnits}" SelectedItem="{Binding MinSizeUnit}" MinWidth="74" FontSize="11.5" Margin="0,0,12,6" />
 
-                    <TextBlock Text="Max:" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,6" />
-                    <TextBox Text="{Binding MaxSizeText, UpdateSourceTrigger=PropertyChanged}" Width="56" VerticalContentAlignment="Center" Margin="0,0,3,6" />
-                    <ComboBox ItemsSource="{x:Static vm:AdvancedSearchViewModel.SizeUnits}" SelectedItem="{Binding MaxSizeUnit}" Width="56" FontSize="11" Margin="0,0,12,6" />
+                    <TextBlock Text="Max:" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,6" />
+                    <TextBox Text="{Binding MaxSizeText, UpdateSourceTrigger=PropertyChanged}" Width="66" VerticalContentAlignment="Center" Margin="0,0,4,6" />
+                    <ComboBox ItemsSource="{x:Static vm:AdvancedSearchViewModel.SizeUnits}" SelectedItem="{Binding MaxSizeUnit}" MinWidth="74" FontSize="11.5" Margin="0,0,14,6" />
 
-                    <TextBlock Text="Modified:" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,6" />
-                    <ComboBox ItemsSource="{x:Static vm:AdvancedSearchViewModel.DatePresets}" SelectedItem="{Binding SelectedDatePreset}" Width="125" FontSize="11.5" Margin="0,0,12,6" />
+                    <TextBlock Text="Modified:" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,6" />
+                    <ComboBox ItemsSource="{x:Static vm:AdvancedSearchViewModel.DatePresets}" SelectedItem="{Binding SelectedDatePreset}" MinWidth="148" FontSize="11.5" Margin="0,0,14,6" />
 
                     <CheckBox Content="Hidden" IsChecked="{Binding IncludeHidden}" VerticalAlignment="Center" Margin="0,0,10,6" FontSize="11.5" />
                     <CheckBox Content="Skip OS" IsChecked="{Binding ExcludeSystemFolders}" VerticalAlignment="Center" Margin="0,0,14,6" FontSize="11.5" />

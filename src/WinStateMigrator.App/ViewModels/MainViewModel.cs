@@ -49,6 +49,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Restore = new RestoreViewModel(this);
         FileExplorer = new FileExplorerViewModel(this);
         AdvancedSearch = new AdvancedSearchViewModel(this);
+        BackupManager = new BackupManagerViewModel(this);
+        Win11Debloat = new Win11DebloatViewModel(this);
         _selectedLayoutMode = LayoutModeOptions[0];
 
         CategorySections =
@@ -62,8 +64,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         ToolSections =
         [
+            new("BackupManager", "Backup Manager", "View, verify, merge duplicate backups (keep latest file), and manage snapshots", NavSectionKind.BackupManager),
             new("AdvancedSearch", "Advanced Search", "Multi-drive search by video/file type, size, date, partial name or regex — move or copy files across drives", NavSectionKind.AdvancedSearch),
             new("FileExplorer", "File Explorer", "Linux-inspired browser with real folder sizes, absolute size sort, views, UTF-8 / xxd preview & terminal launch", NavSectionKind.FileExplorer),
+            new("Win11Debloat", "Win11 Debloat", "1-click safe Windows 11 debloat: Copilot, OneDrive, telemetry, ads, background apps & bloatware", NavSectionKind.Win11Debloat),
             new("FullSnapshotTools", "Full Snapshot & Apps", "Multi-category backup/restore, Dry-Run Diff Preview, Winget app reinstall & Watch Mode", NavSectionKind.FullTools),
             new("ActivityLog", "Activity Log", "Complete timestamped audit log of scans, backups, restores & file moves", NavSectionKind.ActivityLog)
         ];
@@ -182,6 +186,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RestoreViewModel Restore { get; }
     public FileExplorerViewModel FileExplorer { get; }
     public AdvancedSearchViewModel AdvancedSearch { get; }
+    public BackupManagerViewModel BackupManager { get; }
+    public Win11DebloatViewModel Win11Debloat { get; }
     public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
     public ObservableCollection<NavSectionItem> CategorySections { get; }
     public ObservableCollection<NavSectionItem> ToolSections { get; }
@@ -220,8 +226,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 _selectedSection.IsSelected = true;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(IsCategoryView));
+                OnPropertyChanged(nameof(IsBackupManagerView));
                 OnPropertyChanged(nameof(IsAdvancedSearchView));
                 OnPropertyChanged(nameof(IsFileExplorerView));
+                OnPropertyChanged(nameof(IsWin11DebloatView));
                 OnPropertyChanged(nameof(IsFullToolsView));
                 OnPropertyChanged(nameof(IsActivityLogView));
                 OnPropertyChanged(nameof(ShowDrivePicker));
@@ -255,8 +263,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public bool IsCategoryBackupMode => !IsCategoryRestoreMode;
     public bool IsCategoryView => SelectedSection.Kind == NavSectionKind.Category;
+    public bool IsBackupManagerView => SelectedSection.Kind == NavSectionKind.BackupManager;
     public bool IsAdvancedSearchView => SelectedSection.Kind == NavSectionKind.AdvancedSearch;
     public bool IsFileExplorerView => SelectedSection.Kind == NavSectionKind.FileExplorer;
+    public bool IsWin11DebloatView => SelectedSection.Kind == NavSectionKind.Win11Debloat;
     public bool IsFullToolsView => SelectedSection.Kind == NavSectionKind.FullTools;
     public bool IsActivityLogView => SelectedSection.Kind == NavSectionKind.ActivityLog;
     public bool ShowDrivePicker => IsCategoryView && IsCategoryBackupMode && SelectedSection.SupportsDrivePicker;
@@ -332,6 +342,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 ClearAuditLogCommand.RaiseCanExecuteChanged();
                 Backup.RefreshCommandStates();
                 Restore.RefreshCommandStates();
+                BackupManager.RefreshCommandStates();
+                Win11Debloat.RefreshCommandStates();
                 RefreshActiveCategoryCommands();
             }
         }

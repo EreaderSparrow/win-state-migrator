@@ -829,6 +829,194 @@
                 </Grid>
 
                 <!-- =============================================================== -->
+                <!-- VIEW 1M: BACKUP MANAGER (MERGE KEEP-LATEST, VERIFY & CLEANUP)   -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsBackupManagerView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="Backup Manager" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                        <TextBlock Text="Manage your snapshots, verify SHA-256 integrity, or merge multiple backups into 1 unified copy keeping only the latest version of every file."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
+
+                    <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="12,10" Margin="0,0,0,10">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Backup Root:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                <TextBox Grid.Column="1" Text="{Binding BackupManager.BackupRootPath, UpdateSourceTrigger=PropertyChanged}" FontFamily="Cascadia Mono, Consolas" FontSize="12" VerticalContentAlignment="Center" Margin="0,0,8,0" />
+                                <Button Grid.Column="2" Content="Browse..." Command="{Binding BackupManager.BrowseBackupRootCommand}" Padding="11,6" Margin="0,0,6,0" />
+                                <Button Grid.Column="3" Content="Scan Backups" Command="{Binding BackupManager.ScanBackupsCommand}" Background="#2563EB" Foreground="#FFFFFF" BorderBrush="#3B82F6" FontWeight="SemiBold" Padding="14,6" />
+                            </Grid>
+                            <TextBlock Text="{Binding BackupManager.StatusText}" Foreground="{StaticResource AccentTextBrush}" FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="8" Margin="0,0,0,10">
+                        <DataGrid ItemsSource="{Binding BackupManager.Snapshots}"
+                                  SelectedItem="{Binding BackupManager.FocusedSnapshot, Mode=TwoWay}"
+                                  AutoGenerateColumns="False"
+                                  HeadersVisibility="Column"
+                                  GridLinesVisibility="Horizontal"
+                                  FontFamily="Cascadia Mono, Consolas"
+                                  FontSize="11.5">
+                            <DataGrid.Columns>
+                                <DataGridCheckBoxColumn Header="" Binding="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}" Width="34" />
+                                <DataGridTextColumn Header="Snapshot ID" Binding="{Binding SnapshotId}" IsReadOnly="True" Width="175" />
+                                <DataGridTextColumn Header="Date" Binding="{Binding CreatedText}" IsReadOnly="True" Width="125" />
+                                <DataGridTextColumn Header="Categories" Binding="{Binding CategoriesSummary}" IsReadOnly="True" Width="170" />
+                                <DataGridTextColumn Header="Files" Binding="{Binding FileCountText}" IsReadOnly="True" Width="85" />
+                                <DataGridTextColumn Header="Size" Binding="{Binding SizeText}" IsReadOnly="True" Width="85" />
+                                <DataGridTextColumn Header="Folder Path" Binding="{Binding SnapshotDirectory}" IsReadOnly="True" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
+
+                    <Border Grid.Row="3" Style="{StaticResource CardBorderStyle}" Padding="14,12">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Merged Output Folder:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                <TextBox Grid.Column="1" Text="{Binding BackupManager.MergeOutputPath, UpdateSourceTrigger=PropertyChanged}" FontFamily="Cascadia Mono, Consolas" FontSize="12" VerticalContentAlignment="Center" Margin="0,0,8,0" />
+                                <Button Grid.Column="2" Content="Browse..." Command="{Binding BackupManager.BrowseMergeOutputCommand}" Padding="11,6" Margin="0,0,10,0" />
+                                <Button Grid.Column="3" Content="Merge Selected (Keep Latest)" Command="{Binding BackupManager.MergeSelectedCommand}" Background="#2563EB" Foreground="#FFFFFF" BorderBrush="#3B82F6" FontWeight="SemiBold" Padding="16,7" />
+                            </Grid>
+                            <DockPanel Margin="0,8,0,0">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button Content="Verify SHA-256" Command="{Binding BackupManager.VerifyFocusedCommand}" Padding="10,5" FontSize="11.5" Margin="0,0,6,0" />
+                                    <Button Content="Load in Restore" Command="{Binding BackupManager.LoadFocusedIntoRestoreCommand}" Padding="10,5" FontSize="11.5" Margin="0,0,6,0" />
+                                    <Button Content="Inspect Folder" Command="{Binding BackupManager.InspectFocusedInExplorerCommand}" Padding="10,5" FontSize="11.5" Margin="0,0,6,0" />
+                                    <Button Content="Delete Selected" Command="{Binding BackupManager.DeleteSelectedSnapshotsCommand}" Background="#3B1D24" BorderBrush="#7F1D1D" Foreground="#FCA5A5" Padding="10,5" FontSize="11.5" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <CheckBox Content="Send old merged snapshots to Recycle Bin after verification" IsChecked="{Binding BackupManager.DeleteOldAfterMerge}" Margin="0,0,16,0" FontSize="12" />
+                                    <CheckBox Content="Zstd Compression" IsChecked="{Binding BackupManager.UseZstdOnMerge}" FontSize="12" />
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- =============================================================== -->
+                <!-- VIEW 1D: 1-CLICK WIN11 DEBLOAT (NOOB-FRIENDLY)                  -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsWin11DebloatView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                        <TextBlock Text="Windows 11 Debloat (1-Click)" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                        <TextBlock Text="Safe, beginner-friendly 1-click optimization inspired by Win11Debloat — no confusing 50-checkbox menus."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
+
+                    <!-- Big Hero 1-Click Action Card -->
+                    <Border Grid.Row="1" Background="#1A2234" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="10" Padding="20,16" Margin="0,0,0,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,20,0">
+                                <TextBlock Text="Standard Recommended Windows 11 Cleanup" FontSize="17" FontWeight="SemiBold" Foreground="#FFFFFF" />
+                                <TextBlock Text="{Binding Win11Debloat.StatusBanner}" Foreground="#93C5FD" FontSize="12.5" TextWrapping="Wrap" Margin="0,5,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="Relaunch as Admin"
+                                        Command="{Binding RelaunchAsAdminCommand}"
+                                        Visibility="{Binding IsElevated, Converter={StaticResource InverseBoolToVis}}"
+                                        Background="#252A36"
+                                        BorderBrush="#4B5563"
+                                        Padding="14,11"
+                                        Margin="0,0,8,0"
+                                        ToolTip="Recommended so machine-wide Telemetry &amp; OneDrive policies apply too" />
+                                <Button Content="Undo / Restore Defaults"
+                                        Command="{Binding Win11Debloat.UndoDebloatCommand}"
+                                        Background="#252A36"
+                                        BorderBrush="#3B4458"
+                                        Padding="14,11"
+                                        Margin="0,0,10,0" />
+                                <Button Content="Debloat!"
+                                        Command="{Binding Win11Debloat.RunDebloatCommand}"
+                                        Background="#2563EB"
+                                        Foreground="#FFFFFF"
+                                        BorderBrush="#60A5FA"
+                                        FontSize="15"
+                                        FontWeight="Bold"
+                                        Padding="28,11" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Plain-English Explanation of What Gets Disabled -->
+                    <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="14" Margin="0,0,0,12">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel>
+                                <TextBlock Text="What this 1-click button does (safe for everyday users &amp; gamers):"
+                                           FontSize="13.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="#E5E7EB"
+                                           Margin="0,0,0,10" />
+                                <ItemsControl ItemsSource="{Binding Win11Debloat.Highlights}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type vm:DebloatHighlightItem}">
+                                            <Border Background="#222733" BorderBrush="#2E3545" BorderThickness="1" CornerRadius="7" Padding="12,9" Margin="0,0,0,7">
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13" Foreground="#60A5FA" />
+                                                    <TextBlock Text="{Binding Description}" FontSize="12" Foreground="#D1D5DB" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+
+                    <!-- Live Results Log -->
+                    <Border Grid.Row="3" Style="{StaticResource CardBorderStyle}" Padding="10" MaxHeight="160">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <ItemsControl ItemsSource="{Binding Win11Debloat.StepResults}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="#34D399" Margin="0,2">
+                                            <Run Text="✓ " />
+                                            <Run Text="{Binding StepName, Mode=OneWay}" FontWeight="SemiBold" />
+                                            <Run Text=" — " Foreground="#6B7280" />
+                                            <Run Text="{Binding Detail, Mode=OneWay}" Foreground="#D1D5DB" />
+                                        </TextBlock>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+
+                <!-- =============================================================== -->
                 <!-- VIEW 1A: ADVANCED SEARCH & CROSS-DRIVE FILE MOVER               -->
                 <!-- =============================================================== -->
                 <Grid Visibility="{Binding IsAdvancedSearchView, Converter={StaticResource BoolToVis}}">

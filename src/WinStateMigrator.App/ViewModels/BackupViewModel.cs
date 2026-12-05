@@ -14,6 +14,7 @@ public sealed class BackupViewModel : ObservableObject
 {
     public static IReadOnlyList<SnapshotModeOption> SnapshotModeOptions { get; } =
     [
+        new("Merge into Existing Backup & Keep Latest Copy (Single Unified Backup)", SnapshotMode.MergeKeepLatest),
         new("New Timestamped Snapshot (<Folder>\\<Timestamp>)", SnapshotMode.NewTimestampedSnapshot),
         new("Incremental Sync Existing Snapshot Folder (In-Place)", SnapshotMode.IncrementalUpdateExisting)
     ];

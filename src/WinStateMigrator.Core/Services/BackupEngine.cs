@@ -91,8 +91,17 @@ public sealed class BackupEngine
 
         LogAudit(AuditSeverity.Info, "Init", $"Preparing snapshot at '{snapshotDir}' (Mode: {options.SnapshotMode}, Compression: {compressionModeStr}).");
 
-        // Load previous manifest if doing incremental sync or sibling snapshot seed
+        // Load previous manifest if doing incremental sync, merge-keep-latest, or sibling snapshot seed
         var previousEntriesByDest = LoadReusableEntries(options.DestinationPath, snapshotDir, compressionModeStr, out var previousSnapshotDir);
+        BackupManifest? existingInPlaceManifest = null;
+        if (options.SnapshotMode == SnapshotMode.MergeKeepLatest)
+        {
+            var existingManifestPath = Path.Combine(snapshotDir, "manifest.json");
+            if (TryLoadCompatibleManifest(existingManifestPath, compressionModeStr, out var loadedInPlace))
+            {
+                existingInPlaceManifest = loadedInPlace;
+            }
+        }
 
         var manifestFiles = new List<ManifestFileEntry>(allFiles.Count);
         var processedFiles = 0;
@@ -110,6 +119,27 @@ public sealed class BackupEngine
 
                 var relArchivePath = PathTokenizer.ToArchiveRelativePath(file.TokenizedDestination, zstdCompressed: useZstd);
                 var destArchiveFullPath = Path.Combine(snapshotDir, relArchivePath.Replace('/', Path.DirectorySeparatorChar));
+
+                // In MergeKeepLatest mode, if the existing backup already has a strictly newer copy, keep that newer copy!
+                if (options.SnapshotMode == SnapshotMode.MergeKeepLatest &&
+                    previousEntriesByDest.TryGetValue(file.TokenizedDestination, out var existingNewer) &&
+                    existingNewer.LastWriteUtc > file.LastWriteUtc.AddSeconds(1) &&
+                    previousSnapshotDir is not null)
+                {
+                    var existingArchiveFull = Path.Combine(previousSnapshotDir, existingNewer.RelativeArchivePath.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(existingArchiveFull))
+                    {
+                        var existingInfo = new FileInfo(existingArchiveFull);
+                        writtenArchiveBytes += existingInfo.Length;
+                        processedUncompressedBytes += existingNewer.SizeBytes;
+                        processedFiles++;
+                        reusedCount++;
+                        manifestFiles.Add(existingNewer);
+                        ReportFileProgress(progress, "Merging (Kept Newer Existing Copy)", file.TokenizedDestination,
+                            processedFiles, totalFiles, processedUncompressedBytes, totalBytes, stopwatch.Elapsed, vssCount, skippedLockedCount, null);
+                        continue;
+                    }
+                }
 
                 // Check fast incremental reuse (matching tokenizedDestination + sizeBytes + lastWriteUtc + intact archive file)
                 if (previousEntriesByDest.TryGetValue(file.TokenizedDestination, out var prevEntry) &&
@@ -235,7 +265,35 @@ public sealed class BackupEngine
             }
         }
 
-        // Clean up stale payload files if updating an existing snapshot folder in-place
+        // Merge preserved files & registry keys from existing snapshot when in MergeKeepLatest mode
+        if (options.SnapshotMode == SnapshotMode.MergeKeepLatest && existingInPlaceManifest is not null)
+        {
+            var writtenDestSet = manifestFiles
+                .Select(f => f.TokenizedDestination)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var preservedCount = 0;
+            foreach (var oldFile in existingInPlaceManifest.Files)
+            {
+                if (!writtenDestSet.Contains(oldFile.TokenizedDestination))
+                {
+                    var oldArchivePath = Path.Combine(snapshotDir, oldFile.RelativeArchivePath.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(oldArchivePath))
+                    {
+                        manifestFiles.Add(oldFile);
+                        writtenDestSet.Add(oldFile.TokenizedDestination);
+                        preservedCount++;
+                    }
+                }
+            }
+
+            if (preservedCount > 0)
+            {
+                LogAudit(AuditSeverity.Info, "Merge", $"Preserved {preservedCount} existing file(s) from the previous backup while keeping only the latest copy of updated files.");
+            }
+        }
+
+        // Clean up stale payload files if updating an existing snapshot folder in-place (never prune in MergeKeepLatest)
         if (options.SnapshotMode == SnapshotMode.IncrementalUpdateExisting)
         {
             PruneStalePayloadFiles(snapshotDir, manifestFiles);
@@ -255,6 +313,16 @@ public sealed class BackupEngine
                 RegistryExportImportService.WriteRegBackupFile(regFilePath, exportedRegistryKeys);
                 LogAudit(AuditSeverity.Success, "Registry", $"Exported {exportedRegistryKeys.Count} registry key(s) to manifest and registry/hkcu_export.reg.");
             }
+        }
+
+        if (options.SnapshotMode == SnapshotMode.MergeKeepLatest && existingInPlaceManifest is { RegistryKeys.Count: > 0 })
+        {
+            var regMap = existingInPlaceManifest.RegistryKeys.ToDictionary(r => r.KeyPath, StringComparer.OrdinalIgnoreCase);
+            foreach (var freshKey in exportedRegistryKeys)
+            {
+                regMap[freshKey.KeyPath] = freshKey;
+            }
+            exportedRegistryKeys = regMap.Values.ToList();
         }
 
         // Export Installed Software Inventory (winget / scoop / choco / Uninstall registry)
@@ -402,7 +470,7 @@ public sealed class BackupEngine
     private static string ResolveSnapshotDirectory(string destinationPath, SnapshotMode mode, string snapshotId)
     {
         var normalized = PathTokenizer.NormalizePath(destinationPath);
-        if (mode == SnapshotMode.IncrementalUpdateExisting)
+        if (mode is SnapshotMode.IncrementalUpdateExisting or SnapshotMode.MergeKeepLatest)
         {
             return normalized;
         }
