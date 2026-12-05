@@ -122,56 +122,113 @@
                            VerticalAlignment="Center" />
             </Grid>
 
-            <!-- ROW 3: Linux ls -la Entry List -->
+            <!-- ROW 3: Linux ls -la Entry List (compact monospace rows) -->
             <Border Grid.Row="3" Background="#141820" BorderBrush="#2B3242" BorderThickness="1" CornerRadius="6">
-                <ListView x:Name="EntriesListView"
-                          ItemsSource="{Binding Entries}"
-                          SelectedItem="{Binding SelectedEntry, Mode=TwoWay}"
-                          Background="Transparent"
-                          BorderThickness="0"
-                          FontFamily="Cascadia Mono, Consolas"
-                          FontSize="11.5"
-                          MouseDoubleClick="EntriesListView_MouseDoubleClick"
-                          KeyDown="EntriesListView_KeyDown"
-                          VirtualizingStackPanel.IsVirtualizing="True"
-                          VirtualizingStackPanel.VirtualizationMode="Recycling">
-                    <ListView.View>
-                        <GridView>
-                            <GridViewColumn Header="Mode" Width="88">
-                                <GridViewColumn.CellTemplate>
-                                    <DataTemplate DataType="{x:Type vm:FileEntryViewModel}">
-                                        <TextBlock Text="{Binding UnixMode}" Foreground="#6B7280" FontFamily="Cascadia Mono, Consolas" />
-                                    </DataTemplate>
-                                </GridViewColumn.CellTemplate>
-                            </GridViewColumn>
-                            <GridViewColumn Header="Name" Width="210">
-                                <GridViewColumn.CellTemplate>
-                                    <DataTemplate DataType="{x:Type vm:FileEntryViewModel}">
-                                        <TextBlock Text="{Binding Name}"
-                                                   Foreground="{Binding NameColorHex}"
-                                                   FontFamily="Cascadia Mono, Consolas"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   ToolTip="{Binding FullPath}" />
-                                    </DataTemplate>
-                                </GridViewColumn.CellTemplate>
-                            </GridViewColumn>
-                            <GridViewColumn Header="Size" Width="74">
-                                <GridViewColumn.CellTemplate>
-                                    <DataTemplate DataType="{x:Type vm:FileEntryViewModel}">
-                                        <TextBlock Text="{Binding SizeText}" Foreground="#9CA3AF" HorizontalAlignment="Right" FontFamily="Cascadia Mono, Consolas" />
-                                    </DataTemplate>
-                                </GridViewColumn.CellTemplate>
-                            </GridViewColumn>
-                            <GridViewColumn Header="Modified" Width="125">
-                                <GridViewColumn.CellTemplate>
-                                    <DataTemplate DataType="{x:Type vm:FileEntryViewModel}">
-                                        <TextBlock Text="{Binding ModifiedText}" Foreground="#6B7280" FontFamily="Cascadia Mono, Consolas" />
-                                    </DataTemplate>
-                                </GridViewColumn.CellTemplate>
-                            </GridViewColumn>
-                        </GridView>
-                    </ListView.View>
-                </ListView>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Column Header Bar -->
+                    <Border Grid.Row="0" Background="#1B202C" BorderBrush="#2B3242" BorderThickness="0,0,0,1" Padding="10,5">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="86" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="68" />
+                                <ColumnDefinition Width="118" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="MODE" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" FontWeight="SemiBold" Foreground="#6B7280" />
+                            <TextBlock Grid.Column="1" Text="NAME" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" FontWeight="SemiBold" Foreground="#6B7280" />
+                            <TextBlock Grid.Column="2" Text="SIZE" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" FontWeight="SemiBold" Foreground="#6B7280" HorizontalAlignment="Right" Margin="0,0,8,0" />
+                            <TextBlock Grid.Column="3" Text="MODIFIED" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" FontWeight="SemiBold" Foreground="#6B7280" HorizontalAlignment="Right" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Compact Monospace Directory Rows -->
+                    <ListBox Grid.Row="1"
+                             x:Name="EntriesListView"
+                             ItemsSource="{Binding Entries}"
+                             SelectedItem="{Binding SelectedEntry, Mode=TwoWay}"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             MouseDoubleClick="EntriesListView_MouseDoubleClick"
+                             KeyDown="EntriesListView_KeyDown"
+                             VirtualizingStackPanel.IsVirtualizing="True"
+                             VirtualizingStackPanel.VirtualizationMode="Recycling">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="10,3" />
+                                <Setter Property="Margin" Value="0" />
+                                <Setter Property="Background" Value="Transparent" />
+                                <Setter Property="BorderThickness" Value="0" />
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="RowBd"
+                                                    Background="{TemplateBinding Background}"
+                                                    Padding="{TemplateBinding Padding}">
+                                                <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="RowBd" Property="Background" Value="#1E2534" />
+                                                </Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="RowBd" Property="Background" Value="#24324D" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:FileEntryViewModel}">
+                                <Grid ToolTip="{Binding FullPath}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="86" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="68" />
+                                        <ColumnDefinition Width="118" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               Text="{Binding UnixMode}"
+                                               Foreground="#6B7280"
+                                               FontFamily="Cascadia Mono, Consolas"
+                                               FontSize="11"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding Name}"
+                                               Foreground="{Binding NameColorHex}"
+                                               FontFamily="Cascadia Mono, Consolas"
+                                               FontSize="11.5"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,6,0" />
+                                    <TextBlock Grid.Column="2"
+                                               Text="{Binding SizeText}"
+                                               Foreground="#9CA3AF"
+                                               FontFamily="Cascadia Mono, Consolas"
+                                               FontSize="11"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,8,0" />
+                                    <TextBlock Grid.Column="3"
+                                               Text="{Binding ModifiedText}"
+                                               Foreground="#6B7280"
+                                               FontFamily="Cascadia Mono, Consolas"
+                                               FontSize="10.5"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
             </Border>
 
             <!-- ROW 4: Resizable Splitter -->
