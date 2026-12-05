@@ -50,6 +50,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         FileExplorer = new FileExplorerViewModel(this);
         AdvancedSearch = new AdvancedSearchViewModel(this);
         BackupManager = new BackupManagerViewModel(this);
+        SystemSpeed = new SystemSpeedViewModel(this);
         Win11Debloat = new Win11DebloatViewModel(this);
         _selectedLayoutMode = LayoutModeOptions[0];
 
@@ -67,6 +68,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             new("BackupManager", "Backup Manager", "View, verify, merge duplicate backups (keep latest file), and manage snapshots", NavSectionKind.BackupManager),
             new("AdvancedSearch", "Advanced Search", "Multi-drive search by video/file type, size, date, partial name or regex — move or copy files across drives", NavSectionKind.AdvancedSearch),
             new("FileExplorer", "File Explorer", "Linux-inspired browser with real folder sizes, absolute size sort, views, UTF-8 / xxd preview & terminal launch", NavSectionKind.FileExplorer),
+            new("SystemSpeed", "System Speed", "CCleaner-style junk cleaner, Startup Apps manager, and hidden Windows 11 speed/gaming tweaks", NavSectionKind.SystemSpeed),
             new("Win11Debloat", "Win11 Debloat", "1-click safe Windows 11 debloat: Copilot, OneDrive, telemetry, ads, background apps & bloatware", NavSectionKind.Win11Debloat),
             new("FullSnapshotTools", "Full Snapshot & Apps", "Multi-category backup/restore, Dry-Run Diff Preview, Winget app reinstall & Watch Mode", NavSectionKind.FullTools),
             new("ActivityLog", "Activity Log", "Complete timestamped audit log of scans, backups, restores & file moves", NavSectionKind.ActivityLog)
@@ -187,6 +189,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public FileExplorerViewModel FileExplorer { get; }
     public AdvancedSearchViewModel AdvancedSearch { get; }
     public BackupManagerViewModel BackupManager { get; }
+    public SystemSpeedViewModel SystemSpeed { get; }
     public Win11DebloatViewModel Win11Debloat { get; }
     public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
     public ObservableCollection<NavSectionItem> CategorySections { get; }
@@ -229,6 +232,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsBackupManagerView));
                 OnPropertyChanged(nameof(IsAdvancedSearchView));
                 OnPropertyChanged(nameof(IsFileExplorerView));
+                OnPropertyChanged(nameof(IsSystemSpeedView));
                 OnPropertyChanged(nameof(IsWin11DebloatView));
                 OnPropertyChanged(nameof(IsFullToolsView));
                 OnPropertyChanged(nameof(IsActivityLogView));
@@ -266,6 +270,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsBackupManagerView => SelectedSection.Kind == NavSectionKind.BackupManager;
     public bool IsAdvancedSearchView => SelectedSection.Kind == NavSectionKind.AdvancedSearch;
     public bool IsFileExplorerView => SelectedSection.Kind == NavSectionKind.FileExplorer;
+    public bool IsSystemSpeedView => SelectedSection.Kind == NavSectionKind.SystemSpeed;
     public bool IsWin11DebloatView => SelectedSection.Kind == NavSectionKind.Win11Debloat;
     public bool IsFullToolsView => SelectedSection.Kind == NavSectionKind.FullTools;
     public bool IsActivityLogView => SelectedSection.Kind == NavSectionKind.ActivityLog;
@@ -343,6 +348,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 Backup.RefreshCommandStates();
                 Restore.RefreshCommandStates();
                 BackupManager.RefreshCommandStates();
+                SystemSpeed.RefreshCommandStates();
                 Win11Debloat.RefreshCommandStates();
                 RefreshActiveCategoryCommands();
             }

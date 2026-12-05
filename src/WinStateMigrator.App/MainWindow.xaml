@@ -916,6 +916,26 @@
                 </Grid>
 
                 <!-- =============================================================== -->
+                <!-- VIEW 1S: SYSTEM SPEED, JUNK CLEANER & STARTUP MANAGER           -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsSystemSpeedView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="System Speed &amp; Cleaner" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                        <TextBlock Text="CCleaner-style safe cache cleaner, non-destructive Startup Apps manager, and hidden Windows 11 performance boosters."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
+
+                    <views:SystemSpeedControl Grid.Row="1" DataContext="{Binding SystemSpeed}" />
+                </Grid>
+
+                <!-- =============================================================== -->
                 <!-- VIEW 1D: 1-CLICK WIN11 DEBLOAT (NOOB-FRIENDLY)                  -->
                 <!-- =============================================================== -->
                 <Grid Visibility="{Binding IsWin11DebloatView, Converter={StaticResource BoolToVis}}">
