@@ -246,16 +246,16 @@ public sealed class BackupViewModel : ObservableObject
         await ScanSingleCategoryAsync(GameSaveDiscoveryService.GameSavesCategory);
     }
 
-    public async Task PinPathDirectlyAsync(string folderPath, string? targetCategory)
+    public async Task PinPathDirectlyAsync(string targetPath, string? targetCategory)
     {
-        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+        if (string.IsNullOrWhiteSpace(targetPath) || (!File.Exists(targetPath) && !Directory.Exists(targetPath)))
         {
             return;
         }
 
-        if (!_customPaths.Contains(folderPath, StringComparer.OrdinalIgnoreCase))
+        if (!_customPaths.Contains(targetPath, StringComparer.OrdinalIgnoreCase))
         {
-            _customPaths.Add(folderPath);
+            _customPaths.Add(targetPath);
         }
 
         if (!string.IsNullOrWhiteSpace(targetCategory))

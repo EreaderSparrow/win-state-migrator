@@ -870,12 +870,20 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
     private async Task PinCurrentFolderAsync()
     {
-        if (string.IsNullOrWhiteSpace(CurrentDirectory) || !Directory.Exists(CurrentDirectory))
+        var targetPath = SelectedEntry is not null && !SelectedEntry.IsParentLink
+            ? SelectedEntry.FullPath
+            : CurrentDirectory;
+
+        if (string.IsNullOrWhiteSpace(targetPath) || (!File.Exists(targetPath) && !Directory.Exists(targetPath)))
         {
             return;
         }
 
-        await _shell.Backup.PinPathDirectlyAsync(CurrentDirectory, CategoryMapper.UserData);
+        var targetCategory = _shell.IsCategoryView
+            ? _shell.SelectedSection.Key
+            : CategoryMapper.UserData;
+
+        await _shell.Backup.PinPathDirectlyAsync(targetPath, targetCategory);
     }
 
     public void Dispose()

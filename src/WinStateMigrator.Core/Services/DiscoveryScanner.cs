@@ -199,6 +199,25 @@ public sealed class DiscoveryScanner
                 cancellationToken);
         }
 
+        // 1.75. User-Pinned Custom Paths (files or folders explicitly marked '+ Keep' take priority over broad Profile/Downloads buckets)
+        if (options.CustomPaths is { Count: > 0 })
+        {
+            statusProgress?.Report("Scanning pinned files & custom folders...");
+            foreach (var customPath in options.CustomPaths)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(customPath))
+                {
+                    continue;
+                }
+
+                var customCategory = string.IsNullOrWhiteSpace(options.FilterCategory)
+                    ? CategoryMapper.UserData
+                    : CategoryMapper.Normalize(options.FilterCategory);
+                ScanCustomPath(customPath, options, filterEngine, claimedFiles, AddItem, cancellationToken, customCategory);
+            }
+        }
+
         // 2. Scan Standard User Profile Folders (Profile & Downloads) & Unclaimed Root Dotfiles (Software)
         if (options.IncludeStandardProfileFolders &&
             (string.IsNullOrWhiteSpace(options.FilterCategory) ||
@@ -230,25 +249,6 @@ public sealed class DiscoveryScanner
         {
             statusProgress?.Report("Checking root drive for user data folders...");
             ScanRootDriveFolders(options, filterEngine, claimedFiles, claimedRoots, AddItem, cancellationToken);
-        }
-
-        // 5. User-Pinned Custom Paths
-        if (options.CustomPaths is { Count: > 0 })
-        {
-            statusProgress?.Report("Scanning pinned custom folders...");
-            foreach (var customPath in options.CustomPaths)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (string.IsNullOrWhiteSpace(customPath))
-                {
-                    continue;
-                }
-
-                var customCategory = string.IsNullOrWhiteSpace(options.FilterCategory)
-                    ? CategoryMapper.UserData
-                    : CategoryMapper.Normalize(options.FilterCategory);
-                ScanCustomPath(customPath, options, filterEngine, claimedFiles, AddItem, cancellationToken, customCategory);
-            }
         }
 
         var categoryDescriptions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -322,25 +322,89 @@ public sealed class DiscoveryScanner
                 continue;
             }
 
-            var files = new List<DiscoveredFileEntry>();
-            foreach (var file in EnumerateDirectorySafe(dirPath, filterEngine, options.ExcludeCaches, cancellationToken, claimedRoots))
+            // 1. Loose files directly in the root of Downloads / Documents / Desktop / Pictures / Videos
+            var looseFiles = new List<DiscoveredFileEntry>();
+            try
             {
-                if (TryBuildFileEntry(file, targetCat, null, null, claimedFiles, out var entry))
+                foreach (var file in Directory.EnumerateFiles(dirPath, "*", new EnumerationOptions
                 {
-                    files.Add(entry);
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint
+                }))
+                {
+                    if (TryBuildFileEntry(file, targetCat, null, null, claimedFiles, out var entry))
+                    {
+                        looseFiles.Add(entry);
+                    }
                 }
             }
+            catch
+            {
+                // Ignore inaccessible root files
+            }
 
-            addItem(new DiscoveredItem(
-                Id: $"profile:{token.Trim('%').ToLowerInvariant()}",
-                DisplayName: label,
-                Category: targetCat,
-                SourceKind: DiscoverySourceKind.ProfileFolder,
-                SignatureId: null,
-                TokenizedDisplayPath: token,
-                DefaultSelected: selectByDefault,
-                Files: files,
-                RegistryTargets: []));
+            if (looseFiles.Count > 0)
+            {
+                addItem(new DiscoveredItem(
+                    Id: $"profile:{token.Trim('%').ToLowerInvariant()}:loose",
+                    DisplayName: $"{label} (Loose Files)",
+                    Category: targetCat,
+                    SourceKind: DiscoverySourceKind.ProfileFolder,
+                    SignatureId: null,
+                    TokenizedDisplayPath: token,
+                    DefaultSelected: selectByDefault,
+                    Files: looseFiles,
+                    RegistryTargets: []));
+            }
+
+            // 2. Break out each top-level subfolder so the user can cherry-pick exact folders in Downloads/Documents/etc.
+            IEnumerable<string> subDirs;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(dirPath, "*", new EnumerationOptions
+                {
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System
+                });
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var subDir in subDirs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var subName = Path.GetFileName(subDir);
+                if (filterEngine.ShouldSkipDirectory(subDir, options.ExcludeCaches) ||
+                    IsUnderAnyClaimedRoot(subDir, claimedRoots))
+                {
+                    continue;
+                }
+
+                var subFiles = new List<DiscoveredFileEntry>();
+                foreach (var file in EnumerateDirectorySafe(subDir, filterEngine, options.ExcludeCaches, cancellationToken, claimedRoots))
+                {
+                    if (TryBuildFileEntry(file, targetCat, null, null, claimedFiles, out var entry))
+                    {
+                        subFiles.Add(entry);
+                    }
+                }
+
+                if (subFiles.Count > 0)
+                {
+                    addItem(new DiscoveredItem(
+                        Id: $"profile:{token.Trim('%').ToLowerInvariant()}:{subName.ToLowerInvariant()}",
+                        DisplayName: $"{label} / {subName}",
+                        Category: targetCat,
+                        SourceKind: DiscoverySourceKind.ProfileFolder,
+                        SignatureId: null,
+                        TokenizedDisplayPath: _tokenizer.Tokenize(subDir),
+                        DefaultSelected: selectByDefault,
+                        Files: subFiles,
+                        RegistryTargets: []));
+                }
+            }
         }
 
         // Unclaimed dotfiles and dot-directories directly inside %USERPROFILE%
