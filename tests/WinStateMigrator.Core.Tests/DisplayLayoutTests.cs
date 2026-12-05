@@ -1,0 +1,92 @@
+using WinStateMigrator.Core.Models;
+using WinStateMigrator.Core.Services;
+using Xunit;
+
+namespace WinStateMigrator.Core.Tests;
+
+public sealed class DisplayLayoutTests : IDisposable
+{
+    private readonly string _tempRoot;
+
+    public DisplayLayoutTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), $"wsm_disp_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    [Fact]
+    public void FindBestMatchingProfile_PrioritizesExactTopologyThenResolutionThenMonitorCount()
+    {
+        var mon1 = new DisplayMonitorInfo(1, @"\\.\DISPLAY1", true, 0, 0, 2560, 1440, 0, 0, 2560, 1400);
+        var mon2 = new DisplayMonitorInfo(2, @"\\.\DISPLAY2", false, 2560, 0, 1920, 1080, 2560, 0, 1920, 1040);
+        var mon3 = new DisplayMonitorInfo(3, @"\\.\DISPLAY3", false, -1920, 0, 1920, 1080, -1920, 0, 1920, 1040);
+
+        var threeMonitors = new[] { mon3, mon1, mon2 };
+        var twoMonitors = new[] { mon1, mon2 };
+
+        var profile3 = new DisplayLayoutProfile(
+            "p3", "3 Monitors Setup", 3,
+            DisplayLayoutService.BuildExactTopologySignature(threeMonitors),
+            DisplayLayoutService.BuildResolutionSignature(threeMonitors),
+            IconPlacementMode.ExactSavedPositions, 1, true, true, [], [], DateTimeOffset.UtcNow);
+
+        var profile2 = new DisplayLayoutProfile(
+            "p2", "2 Monitors Setup", 2,
+            DisplayLayoutService.BuildExactTopologySignature(twoMonitors),
+            DisplayLayoutService.BuildResolutionSignature(twoMonitors),
+            IconPlacementMode.ArrangeOnTargetMonitor, 2, true, true, [], [], DateTimeOffset.UtcNow);
+
+        var profiles = new[] { profile3, profile2 };
+
+        // Exact 3-monitor match
+        var match3 = DisplayLayoutService.FindBestMatchingProfile(profiles, threeMonitors);
+        Assert.NotNull(match3);
+        Assert.Equal("p3", match3.Id);
+
+        // Unplug 3rd monitor -> automatically matches 2-monitor profile!
+        var match2 = DisplayLayoutService.FindBestMatchingProfile(profiles, twoMonitors);
+        Assert.NotNull(match2);
+        Assert.Equal("p2", match2.Id);
+        Assert.Equal(IconPlacementMode.ArrangeOnTargetMonitor, match2.IconPlacementMode);
+        Assert.Equal(2, match2.TargetMonitorIndex);
+    }
+
+    [Fact]
+    public void SaveAndLoadProfiles_RoundTripsCleanly()
+    {
+        var filePath = Path.Combine(_tempRoot, "display_layouts.json");
+        var profile = new DisplayLayoutProfile(
+            "test-1",
+            "Dual Monitor Gaming",
+            2,
+            "2|2560x1440@0,0:P;1920x1080@2560,0:S",
+            "2|2560x1440;1920x1080",
+            IconPlacementMode.ArrangeOnTargetMonitor,
+            2,
+            true,
+            true,
+            [new DesktopIconPosition("Recycle Bin", 24, 20), new DesktopIconPosition("Steam", 24, 100)],
+            [new AppWindowLayoutEntry("Discord", "Discord", 2560, 0, 3840, 1040, 1)],
+            DateTimeOffset.UtcNow);
+
+        DisplayLayoutService.SaveProfiles([profile], filePath);
+        var loaded = DisplayLayoutService.LoadProfiles(filePath);
+
+        var restored = Assert.Single(loaded);
+        Assert.Equal("Dual Monitor Gaming", restored.Name);
+        Assert.Equal(2, restored.Icons.Count);
+        Assert.Single(restored.Windows);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempRoot))
+            {
+                Directory.Delete(_tempRoot, recursive: true);
+            }
+        }
+        catch { }
+    }
+}

@@ -8,6 +8,7 @@ public enum NavSectionKind
     BackupManager,
     AdvancedSearch,
     FileExplorer,
+    DisplayLayouts,
     SystemSpeed,
     Win11Debloat,
     FullTools,
