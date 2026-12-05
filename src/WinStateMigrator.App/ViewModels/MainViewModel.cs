@@ -35,6 +35,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         AuditLogs = [];
         Backup = new BackupViewModel(this);
         Restore = new RestoreViewModel(this);
+        FileExplorer = new FileExplorerViewModel(this);
 
         CategorySections =
         [
@@ -49,6 +50,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         ToolSections =
         [
+            new("FileExplorer", "File Explorer", "Linux-inspired directory browser with ls -la modes, UTF-8 / xxd hex preview, SHA-256 & terminal launch", NavSectionKind.FileExplorer),
             new("FullSnapshotTools", "Full Snapshot & Apps", "Multi-category backup/restore, Dry-Run Diff Preview, Winget app reinstall & Watch Mode", NavSectionKind.FullTools),
             new("ActivityLog", "Activity Log", "Complete timestamped audit log of scans, backups, restores & re-pathed files", NavSectionKind.ActivityLog)
         ];
@@ -130,6 +132,24 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             () => IsCategoryView && Restore.CanRestoreCategory(SelectedSection.Key),
             HandleUnhandledError);
 
+        InspectBackupItemCommand = new RelayCommand(param =>
+        {
+            if (param is BackupItemNodeViewModel item)
+            {
+                FileExplorer.IsInspectorOpen = true;
+                FileExplorer.InspectTokenizedOrAbsolutePath(item.TokenizedPath);
+            }
+        });
+
+        InspectRestoreGroupCommand = new RelayCommand(param =>
+        {
+            if (param is RestoreGroupNodeViewModel group)
+            {
+                FileExplorer.IsInspectorOpen = true;
+                FileExplorer.InspectTokenizedOrAbsolutePath(group.SamplePath);
+            }
+        });
+
         AppendLog(new AuditLogEntry(
             DateTimeOffset.UtcNow,
             AuditSeverity.Info,
@@ -141,6 +161,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public BackupViewModel Backup { get; }
     public RestoreViewModel Restore { get; }
+    public FileExplorerViewModel FileExplorer { get; }
     public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
     public ObservableCollection<NavSectionItem> CategorySections { get; }
     public ObservableCollection<NavSectionItem> ToolSections { get; }
@@ -164,6 +185,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand BackupActiveCategoryCommand { get; }
     public AsyncRelayCommand DryRunActiveCategoryCommand { get; }
     public AsyncRelayCommand RestoreActiveCategoryCommand { get; }
+    public RelayCommand InspectBackupItemCommand { get; }
+    public RelayCommand InspectRestoreGroupCommand { get; }
 
     public NavSectionItem SelectedSection
     {
@@ -177,10 +200,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 _selectedSection.IsSelected = true;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(IsCategoryView));
+                OnPropertyChanged(nameof(IsFileExplorerView));
                 OnPropertyChanged(nameof(IsFullToolsView));
                 OnPropertyChanged(nameof(IsActivityLogView));
                 OnPropertyChanged(nameof(ShowDrivePicker));
-                OnPropertyChanged(nameof(ActiveBackupCategory));
+                OnPropertyChanged(nameof(IsGameSavesCategory));
+        OnPropertyChanged(nameof(ActiveBackupCategory));
                 OnPropertyChanged(nameof(ActiveRestoreCategory));
                 OnPropertyChanged(nameof(HasActiveBackupItems));
                 OnPropertyChanged(nameof(HasActiveRestoreGroups));
@@ -209,9 +234,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public bool IsCategoryBackupMode => !IsCategoryRestoreMode;
     public bool IsCategoryView => SelectedSection.Kind == NavSectionKind.Category;
+    public bool IsFileExplorerView => SelectedSection.Kind == NavSectionKind.FileExplorer;
     public bool IsFullToolsView => SelectedSection.Kind == NavSectionKind.FullTools;
     public bool IsActivityLogView => SelectedSection.Kind == NavSectionKind.ActivityLog;
     public bool ShowDrivePicker => IsCategoryView && IsCategoryBackupMode && SelectedSection.SupportsDrivePicker;
+    public bool IsGameSavesCategory => IsCategoryView && SelectedSection.Key.Equals(GameSaveDiscoveryService.GameSavesCategory, StringComparison.OrdinalIgnoreCase);
 
     public BackupCategoryNodeViewModel? ActiveBackupCategory =>
         IsCategoryView ? Backup.FindCategory(SelectedSection.Key) : null;
@@ -315,7 +342,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public void OpenDryRunPreviewInTools()
     {
-        SelectedSection = ToolSections[0];
+        SelectedSection = ToolSections.First(s => s.Kind == NavSectionKind.FullTools);
         FullToolsTabIndex = 1; // Full Restore tab
         Restore.SelectedSubTabIndex = 1; // Dry-Run Diff Preview sub-tab
     }
@@ -328,11 +355,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             sec.BadgeText = cat is { Items.Count: > 0 } ? $"{cat.Items.Count}" : string.Empty;
         }
 
-        ToolSections[1].BadgeText = AuditLogs.Count > 0 ? $"{AuditLogs.Count}" : string.Empty;
+        var logSec = ToolSections.FirstOrDefault(s => s.Kind == NavSectionKind.ActivityLog);
+        if (logSec is not null)
+        {
+            logSec.BadgeText = AuditLogs.Count > 0 ? $"{AuditLogs.Count}" : string.Empty;
+        }
     }
 
     public void RefreshActiveCategoryCommands()
     {
+        OnPropertyChanged(nameof(IsGameSavesCategory));
         OnPropertyChanged(nameof(ActiveBackupCategory));
         OnPropertyChanged(nameof(ActiveRestoreCategory));
         OnPropertyChanged(nameof(HasActiveBackupItems));
@@ -516,5 +548,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _activeCts?.Cancel();
         _activeCts?.Dispose();
         Restore.Dispose();
+        FileExplorer.Dispose();
     }
 }

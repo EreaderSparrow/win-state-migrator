@@ -161,13 +161,28 @@ public sealed class DiscoveryScanner
                 RegistryTargets: registryTargets));
         }
 
-        // 1.5. Universal Game & Emulator Save Discovery (Official, Steam-Emu, Repacks, Multi-Drive Portable)
+        // 1.5. Universal Game & Emulator Save Discovery (Ludusavi 20,000+ PCGamingWiki DB + Steam-Emu/Repacks + Multi-Drive)
         if (options.IncludeUniversalGameSaveScan &&
             (string.IsNullOrWhiteSpace(options.FilterCategory) ||
              options.FilterCategory.Equals(GameSaveDiscoveryService.GameSavesCategory, StringComparison.OrdinalIgnoreCase) ||
              options.FilterCategory.Equals(GameSaveDiscoveryService.EmulatorsCategory, StringComparison.OrdinalIgnoreCase)))
         {
-            var gameSaveService = new GameSaveDiscoveryService(_tokenizer);
+            var ludusaviDb = options.LudusaviManifest ?? LudusaviManifestParser.LoadIfCached();
+            if (ludusaviDb.IsLoaded && MatchesCategoryFilter(options.FilterCategory, GameSaveDiscoveryService.GameSavesCategory))
+            {
+                var ludusaviService = new LudusaviDiscoveryService(_tokenizer);
+                ludusaviService.ScanManifestGames(
+                    ludusaviDb,
+                    options,
+                    filterEngine,
+                    claimedFiles,
+                    claimedRoots,
+                    AddItem,
+                    statusProgress,
+                    cancellationToken);
+            }
+
+            var gameSaveService = new GameSaveDiscoveryService(_tokenizer, ludusaviDb.SteamAppNames);
             gameSaveService.ScanUniversalGameSaves(
                 options,
                 filterEngine,

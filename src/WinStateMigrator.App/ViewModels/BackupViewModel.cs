@@ -32,6 +32,7 @@ public sealed class BackupViewModel : ObservableObject
     private SnapshotModeOption _selectedSnapshotMode;
     private string _destinationPath;
     private string _scanSummaryText = "Pick a category on the left and click Scan, or run a Full PC Scan.";
+    private string _ludusaviDbStatusText = "PCGamingWiki DB: Not downloaded (optional)";
     private int _selectedFilesCount;
     private int _selectedRegistryCount;
     private string _formattedSelectedSize = "0 B";
@@ -53,6 +54,8 @@ public sealed class BackupViewModel : ObservableObject
         ClearSelectionCommand = new RelayCommand(() => SetAllChecked(false), () => Categories.Count > 0 && !_shell.IsBusy);
         StartBackupCommand = new AsyncRelayCommand(StartBackupAsync, CanStartBackup, _shell.HandleUnhandledError);
         RefreshDrivesCommand = new RelayCommand(RefreshAvailableDrives, () => !_shell.IsBusy);
+        UpdateLudusaviDbCommand = new AsyncRelayCommand(UpdateLudusaviDatabaseAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
+        RefreshLudusaviStatusText();
     }
 
     public ObservableCollection<BackupCategoryNodeViewModel> Categories { get; }
@@ -65,6 +68,13 @@ public sealed class BackupViewModel : ObservableObject
     public RelayCommand ClearSelectionCommand { get; }
     public AsyncRelayCommand StartBackupCommand { get; }
     public RelayCommand RefreshDrivesCommand { get; }
+    public AsyncRelayCommand UpdateLudusaviDbCommand { get; }
+
+    public string LudusaviDbStatusText
+    {
+        get => _ludusaviDbStatusText;
+        private set => SetProperty(ref _ludusaviDbStatusText, value);
+    }
 
     public string SearchText
     {
@@ -196,6 +206,65 @@ public sealed class BackupViewModel : ObservableObject
         ClearSelectionCommand.RaiseCanExecuteChanged();
         StartBackupCommand.RaiseCanExecuteChanged();
         RefreshDrivesCommand.RaiseCanExecuteChanged();
+        UpdateLudusaviDbCommand.RaiseCanExecuteChanged();
+    }
+
+    public void RefreshLudusaviStatusText()
+    {
+        var cachePath = LudusaviManifestParser.GetDefaultCachePath();
+        if (File.Exists(cachePath))
+        {
+            var info = new FileInfo(cachePath);
+            LudusaviDbStatusText = $"PCGamingWiki DB: Cached ({info.LastWriteTime:yyyy-MM-dd})";
+        }
+        else
+        {
+            LudusaviDbStatusText = "PCGamingWiki DB: Offline (click Update for 20,000+ games)";
+        }
+    }
+
+    public async Task UpdateLudusaviDatabaseAsync()
+    {
+        await _shell.ExecuteManagedOperationAsync("Updating Ludusavi PCGamingWiki DB", async token =>
+        {
+            var progress = new Progress<string>(status => _shell.SetStatusPhase("Game DB Update", status));
+            var db = await LudusaviManifestParser.DownloadAndParseDefaultManifestAsync(null, progress, token);
+
+            _shell.RunOnUiThread(() =>
+            {
+                LudusaviDbStatusText = $"PCGamingWiki DB: {db.Games.Count:N0} games • {db.SteamAppNames.Count:N0} Steam IDs";
+                _shell.AppendLog(new AuditLogEntry(
+                    DateTimeOffset.UtcNow,
+                    AuditSeverity.Success,
+                    "LudusaviDB",
+                    $"Updated PCGamingWiki manifest: {db.Games.Count:N0} Windows game entries and {db.SteamAppNames.Count:N0} Steam AppID mappings."));
+            });
+        });
+
+        // Re-scan Game Saves automatically with the newly downloaded database
+        await ScanSingleCategoryAsync(GameSaveDiscoveryService.GameSavesCategory);
+    }
+
+    public async Task PinPathDirectlyAsync(string folderPath, string? targetCategory)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+        {
+            return;
+        }
+
+        if (!_customPaths.Contains(folderPath, StringComparer.OrdinalIgnoreCase))
+        {
+            _customPaths.Add(folderPath);
+        }
+
+        if (!string.IsNullOrWhiteSpace(targetCategory))
+        {
+            await ScanSingleCategoryAsync(targetCategory);
+        }
+        else
+        {
+            await ScanSystemAsync();
+        }
     }
 
     public async Task ScanSystemAsync()

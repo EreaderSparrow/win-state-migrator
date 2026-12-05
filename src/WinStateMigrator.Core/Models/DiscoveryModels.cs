@@ -10,7 +10,8 @@ public sealed record ScanOptions(
     string? CustomSignaturesPath = null,
     IReadOnlyList<string>? SelectedGameDrives = null,
     bool IncludeUniversalGameSaveScan = true,
-    string? FilterCategory = null);
+    string? FilterCategory = null,
+    LudusaviManifestDatabase? LudusaviManifest = null);
 
 public sealed record DiscoveryResult(
     DateTimeOffset ScannedUtc,

@@ -10,6 +10,7 @@ TestResults/
 *.nupkg
 *.snupkg
 publish/
+dist/
 
 ## Rider / VS Code
 .idea/

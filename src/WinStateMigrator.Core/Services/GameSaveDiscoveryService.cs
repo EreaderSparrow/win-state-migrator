@@ -162,10 +162,16 @@ public sealed class GameSaveDiscoveryService
     ];
 
     private readonly PathTokenizer _tokenizer;
+    private readonly IReadOnlyDictionary<int, string> _steamAppNames;
+    private readonly LudusaviDiscoveryService _ludusaviService;
 
-    public GameSaveDiscoveryService(PathTokenizer tokenizer)
+    public GameSaveDiscoveryService(
+        PathTokenizer tokenizer,
+        IReadOnlyDictionary<int, string>? steamAppNames = null)
     {
         _tokenizer = tokenizer;
+        _steamAppNames = steamAppNames ?? new Dictionary<int, string>();
+        _ludusaviService = new LudusaviDiscoveryService(tokenizer);
     }
 
     public static IReadOnlyList<string> GetAvailableFixedAndRemovableDrives()
@@ -300,9 +306,10 @@ public sealed class GameSaveDiscoveryService
                     if (childFiles.Count > 0)
                     {
                         claimedRoots.Add(PathTokenizer.NormalizePath(childDir));
+                        var resolvedLabel = ResolveAppIdDisplayName(childName, sourceTag);
                         addItem(new DiscoveredItem(
                             Id: sigId,
-                            DisplayName: $"{childName} [{sourceTag}]",
+                            DisplayName: resolvedLabel,
                             Category: GameSavesCategory,
                             SourceKind: DiscoverySourceKind.GameSaveHeuristic,
                             SignatureId: sigId,
@@ -407,6 +414,8 @@ public sealed class GameSaveDiscoveryService
 
         if (LooksLikeGameOrEmulatorRoot(dir, out var isEmulator, out var detectedSourceTag))
         {
+            // Check for per-game .ludusavi.yaml secondary manifest first
+            _ludusaviService.TryScanSecondaryManifest(dir, options, filterEngine, claimedFiles, addItem, cancellationToken);
             ExtractSavesFromCandidateRoot(dir, isEmulator, detectedSourceTag, driveRoot, options, filterEngine, claimedFiles, claimedRoots, addItem, cancellationToken);
             return;
         }
@@ -779,6 +788,16 @@ public sealed class GameSaveDiscoveryService
         }
 
         return false;
+    }
+
+    private string ResolveAppIdDisplayName(string folderName, string sourceTag)
+    {
+        if (int.TryParse(folderName, out var appId) && _steamAppNames.TryGetValue(appId, out var gameTitle))
+        {
+            return $"{gameTitle} ({appId}) [{sourceTag}]";
+        }
+
+        return $"{folderName} [{sourceTag}]";
     }
 
     private static string EnsureTrailingSlash(string drive)

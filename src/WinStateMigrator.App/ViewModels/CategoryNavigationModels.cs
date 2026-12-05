@@ -5,6 +5,7 @@ namespace WinStateMigrator.App.ViewModels;
 public enum NavSectionKind
 {
     Category,
+    FileExplorer,
     FullTools,
     ActivityLog
 }
