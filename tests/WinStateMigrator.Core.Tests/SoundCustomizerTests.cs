@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using WinStateMigrator.Core.Models;
 using WinStateMigrator.Core.Services;
@@ -13,6 +14,64 @@ public sealed class SoundCustomizerTests
     {
         var guid = SoundCustomizerService.ExtractEndpointGuid("{0.0.0.00000000}.{ca78d8af-9a6a-4a9c-abef-c145cb843fbc}");
         Assert.Equal("{ca78d8af-9a6a-4a9c-abef-c145cb843fbc}", guid);
+    }
+
+    [Fact]
+    public void IsTrueLoopbackEndpoint_RejectsOculusAndAcceptsWinStateVirtualMic()
+    {
+        Assert.False(VirtualMicProvisioningService.IsTrueLoopbackEndpoint(
+            DataFlow.Render, "{00000000-0000-0000-0000-000000000001}", "Headphones (Oculus Virtual Audio Device)"));
+        Assert.False(VirtualMicProvisioningService.IsTrueLoopbackEndpoint(
+            DataFlow.Capture, "{00000000-0000-0000-0000-000000000002}", "Headset Microphone (Oculus Virtual Audio Device)"));
+        Assert.False(VirtualMicProvisioningService.IsTrueLoopbackEndpoint(
+            DataFlow.Render, "{00000000-0000-0000-0000-000000000003}", "Steam Streaming Speakers"));
+
+        Assert.True(VirtualMicProvisioningService.IsTrueLoopbackEndpoint(
+            DataFlow.Render, "{00000000-0000-0000-0000-000000000004}", "CABLE Input (VB-Audio Virtual Cable)"));
+        Assert.True(VirtualMicProvisioningService.IsTrueLoopbackEndpoint(
+            DataFlow.Capture, "{00000000-0000-0000-0000-000000000005}", "WinState Virtual Mic (VB-Audio Virtual Cable)"));
+        Assert.True(VirtualMicProvisioningService.IsTrueLoopbackEndpoint(
+            DataFlow.Render, "{00000000-0000-0000-0000-000000000006}", "Voicemeeter Input (VB-Audio Voicemeeter VAIO)"));
+    }
+
+    [Fact]
+    public void EnsureCenteredStereoAndMixFormatAdapter_CentersLeftOnlyXlrAndAdaptsTo8ChannelMix()
+    {
+        var leftOnlyXlr = new LeftOnlyXlrSampleProvider(sampleRate: 48000);
+        var centered = VoiceDspProcessor.EnsureCenteredStereo(leftOnlyXlr);
+
+        var stereoBuf = new float[200];
+        var readStereo = centered.Read(stereoBuf, 0, stereoBuf.Length);
+        Assert.Equal(200, readStereo);
+
+        // Verify Right channel (odd indices) received identical centered signal from Left XLR Input 1
+        for (var f = 0; f < 100; f++)
+        {
+            Assert.Equal(stereoBuf[f * 2], stereoBuf[f * 2 + 1], precision: 5);
+        }
+
+        // Verify adaptation to an 8-channel 44100 Hz WASAPI MixFormat (such as VB-Cable Pack 45)
+        var eightChMix = WaveFormat.CreateIeeeFloatWaveFormat(44100, 8);
+        var waveProvider = VoiceDspProcessor.AdaptStereoToWasapiMixFormat(centered, eightChMix);
+        var outBytes = new byte[512 * 8 * sizeof(float)];
+        var bytesRead = waveProvider.Read(outBytes, 0, outBytes.Length);
+        Assert.True(bytesRead > 0);
+
+        var outFloats = MemoryMarshal.Cast<byte, float>(outBytes.AsSpan(0, bytesRead)).ToArray();
+        int frames = outFloats.Length / 8;
+        bool hasSignalOnFrontStereo = false;
+        for (var f = 0; f < frames; f++)
+        {
+            if (Math.Abs(outFloats[f * 8]) > 0.05f && Math.Abs(outFloats[f * 8 + 1]) > 0.05f)
+            {
+                hasSignalOnFrontStereo = true;
+            }
+            for (var ch = 2; ch < 8; ch++)
+            {
+                Assert.Equal(0.0f, outFloats[f * 8 + ch]);
+            }
+        }
+        Assert.True(hasSignalOnFrontStereo);
     }
 
     [Fact]
@@ -158,6 +217,24 @@ public sealed class SoundCustomizerTests
                 }
             }
             return count;
+        }
+    }
+
+    private sealed class LeftOnlyXlrSampleProvider(int sampleRate) : ISampleProvider
+    {
+        private int _frameIndex;
+
+        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2);
+
+        public int Read(float[] buffer, int offset, int count)
+        {
+            int frames = count / 2;
+            for (var f = 0; f < frames; f++)
+            {
+                buffer[offset + f * 2] = (float)(0.45 * Math.Sin(2.0 * Math.PI * 300.0 * (_frameIndex++ / (double)sampleRate)));
+                buffer[offset + f * 2 + 1] = 0.0f; // silent Right channel (single XLR interface)
+            }
+            return frames * 2;
         }
     }
 }

@@ -93,6 +93,12 @@ public sealed record MicTuningProfile(
         CaveEchoPercent: 0.0);
 }
 
+public sealed record VirtualLoopbackPair(
+    AudioEndpointInfo RenderFeedEndpoint,
+    AudioEndpointInfo CaptureVirtualMicEndpoint);
+
 public sealed record SavedAudioCustomizerState(
     List<SpeakerEqProfile> SpeakerProfiles,
-    List<MicTuningProfile> MicProfiles);
+    List<MicTuningProfile> MicProfiles,
+    bool AutoSwitchDefaultMicForDiscord = true,
+    string? SavedRealDefaultMicId = null);

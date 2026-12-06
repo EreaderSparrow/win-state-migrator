@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
 using WinStateMigrator.Core.Models;
 
 namespace WinStateMigrator.Core.Services;
@@ -31,6 +33,7 @@ public sealed class VoiceDspProcessor : ISampleProvider
     private double _grainPhase;
     private double _ringPhase;
     private double _vibPhase;
+    private volatile float _peakLevel;
 
     // Live thread-safe parameters updated from UI sliders
     public volatile float GainLinear = 1.0f;
@@ -64,6 +67,8 @@ public sealed class VoiceDspProcessor : ISampleProvider
 
     public WaveFormat WaveFormat => _source.WaveFormat;
 
+    public float PeakLevel => _peakLevel;
+
     public void UpdateFromProfile(MicTuningProfile profile)
     {
         var totalGainDb = Math.Clamp(profile.MicGainDb + profile.PresenceDb * 0.35 + profile.WarmthDb * 0.25, -18.0, 20.0);
@@ -80,7 +85,11 @@ public sealed class VoiceDspProcessor : ISampleProvider
     public int Read(float[] buffer, int offset, int count)
     {
         var samplesRead = _source.Read(buffer, offset, count);
-        if (samplesRead <= 0) return samplesRead;
+        if (samplesRead <= 0)
+        {
+            _peakLevel *= 0.85f;
+            return samplesRead;
+        }
 
         var frames = samplesRead / _channels;
         float gain = GainLinear;
@@ -103,9 +112,9 @@ public sealed class VoiceDspProcessor : ISampleProvider
         int decimateFactor = 1 + (int)(crushAmt * 9.0f);
         float quantSteps = crushAmt > 0.01f ? (float)Math.Pow(2.0, 12.0 - crushAmt * 8.0) : 0.0f;
 
-        // Simple 1-pole 85Hz high-pass & 340Hz underwater low-pass coefficients
         float hpAlpha = (float)(1.0 / (1.0 + (2.0 * Math.PI * 85.0 / _sampleRate)));
         float uwAlpha = (float)((2.0 * Math.PI * 330.0 / _sampleRate) / (1.0 + (2.0 * Math.PI * 330.0 / _sampleRate)));
+        float blockMax = 0.0f;
 
         for (var f = 0; f < frames; f++)
         {
@@ -213,10 +222,12 @@ public sealed class VoiceDspProcessor : ISampleProvider
                     y = mixed;
                 }
 
-                // Soft safety limiter — strictly prevents clipping or harsh buzzing
                 if (!float.IsFinite(y)) y = 0.0f;
                 y = Math.Clamp(y / (1.0f + 0.25f * Math.Abs(y)), -0.92f, 0.92f);
                 buffer[baseIdx + ch] = y;
+
+                var absY = Math.Abs(y);
+                if (absY > blockMax) blockMax = absY;
             }
 
             if (usePitch || vibDepth > 0.005f)
@@ -233,6 +244,7 @@ public sealed class VoiceDspProcessor : ISampleProvider
             }
         }
 
+        _peakLevel = Math.Max(blockMax, _peakLevel * 0.78f);
         return samplesRead;
     }
 
@@ -251,5 +263,158 @@ public sealed class VoiceDspProcessor : ISampleProvider
         float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
         float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
         return ((c3 * frac + c2) * frac + c1) * frac + c0;
+    }
+
+    /// <summary>
+    /// Converts any capture source (1ch Mono, 2ch Stereo with Left-only XLR mic like Arturia MiniFuse / Scarlett,
+    /// or N-channel interface) into centered 2-channel Stereo IEEE Float at the source sample rate.
+    /// </summary>
+    public static ISampleProvider EnsureCenteredStereo(ISampleProvider rawInput) =>
+        new CenteredStereoSampleProvider(rawInput);
+
+    /// <summary>
+    /// Adapts a 2-channel Stereo ISampleProvider directly to a WASAPI output device's exact MixFormat
+    /// (handling 44.1/48/96 kHz resampling via pure C# WdlResampler and 1ch/2ch/6ch/8ch/16ch float buffers
+    /// without invoking fragile MediaFoundation DMO resamplers).
+    /// </summary>
+    public static IWaveProvider AdaptStereoToWasapiMixFormat(ISampleProvider stereoSource, WaveFormat targetMixFormat)
+    {
+        ISampleProvider current = stereoSource;
+        if (current.WaveFormat.SampleRate != targetMixFormat.SampleRate)
+        {
+            current = new WdlResamplingSampleProvider(current, targetMixFormat.SampleRate);
+        }
+
+        if (targetMixFormat.BitsPerSample == 32)
+        {
+            return new ExactFloatMixFormatWaveProvider(current, targetMixFormat);
+        }
+
+        return current.ToWaveProvider();
+    }
+
+    private sealed class CenteredStereoSampleProvider : ISampleProvider
+    {
+        private readonly ISampleProvider _source;
+        private readonly int _srcChannels;
+        private float[] _srcBuffer = new float[4096];
+
+        public CenteredStereoSampleProvider(ISampleProvider source)
+        {
+            _source = source;
+            _srcChannels = Math.Max(1, source.WaveFormat.Channels);
+            WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(source.WaveFormat.SampleRate, 2);
+        }
+
+        public WaveFormat WaveFormat { get; }
+
+        public int Read(float[] buffer, int offset, int count)
+        {
+            int framesRequested = count / 2;
+            if (framesRequested <= 0) return 0;
+
+            int srcSamplesNeeded = framesRequested * _srcChannels;
+            if (_srcBuffer.Length < srcSamplesNeeded)
+            {
+                _srcBuffer = new float[srcSamplesNeeded];
+            }
+
+            int srcRead = _source.Read(_srcBuffer, 0, srcSamplesNeeded);
+            int framesRead = srcRead / _srcChannels;
+
+            for (var f = 0; f < framesRead; f++)
+            {
+                int srcIdx = f * _srcChannels;
+                float left = _srcBuffer[srcIdx];
+                float right = _srcChannels >= 2 ? _srcBuffer[srcIdx + 1] : left;
+
+                if (!float.IsFinite(left)) left = 0f;
+                if (!float.IsFinite(right)) right = 0f;
+
+                // Auto-center single-XLR audio interfaces (e.g., MiniFuse 1 / Scarlett Solo where Mic 1 is Left and Right is silent)
+                if (_srcChannels >= 2)
+                {
+                    if (Math.Abs(right) < 0.00015f && Math.Abs(left) > 0.0008f)
+                    {
+                        right = left;
+                    }
+                    else if (Math.Abs(left) < 0.00015f && Math.Abs(right) > 0.0008f)
+                    {
+                        left = right;
+                    }
+                }
+
+                int dstIdx = offset + f * 2;
+                buffer[dstIdx] = left;
+                buffer[dstIdx + 1] = right;
+            }
+
+            return framesRead * 2;
+        }
+    }
+
+    private sealed class ExactFloatMixFormatWaveProvider : IWaveProvider
+    {
+        private readonly ISampleProvider _stereoSource;
+        private readonly int _outChannels;
+        private float[] _stereoScratch = new float[4096];
+
+        public ExactFloatMixFormatWaveProvider(ISampleProvider stereoSource, WaveFormat targetMixFormat)
+        {
+            _stereoSource = stereoSource;
+            _outChannels = Math.Max(1, targetMixFormat.Channels);
+            WaveFormat = targetMixFormat;
+        }
+
+        public WaveFormat WaveFormat { get; }
+
+        public int Read(byte[] buffer, int offset, int count)
+        {
+            int bytesPerFrame = _outChannels * sizeof(float);
+            int framesRequested = count / bytesPerFrame;
+            if (framesRequested <= 0) return 0;
+
+            int stereoSamplesNeeded = framesRequested * 2;
+            if (_stereoScratch.Length < stereoSamplesNeeded)
+            {
+                _stereoScratch = new float[stereoSamplesNeeded];
+            }
+
+            int stereoRead = _stereoSource.Read(_stereoScratch, 0, stereoSamplesNeeded);
+            int framesRead = stereoRead / 2;
+            if (framesRead <= 0)
+            {
+                // Keep WASAPI Shared Mode clock fed with silence when capture buffer momentarily has 0 samples
+                int zeroBytes = framesRequested * bytesPerFrame;
+                buffer.AsSpan(offset, zeroBytes).Clear();
+                return zeroBytes;
+            }
+
+            int bytesWritten = framesRead * bytesPerFrame;
+            var outFloats = MemoryMarshal.Cast<byte, float>(buffer.AsSpan(offset, bytesWritten));
+
+            for (var f = 0; f < framesRead; f++)
+            {
+                float l = _stereoScratch[f * 2];
+                float r = _stereoScratch[f * 2 + 1];
+                int dstBase = f * _outChannels;
+
+                if (_outChannels == 1)
+                {
+                    outFloats[dstBase] = (l + r) * 0.5f;
+                }
+                else
+                {
+                    outFloats[dstBase] = l;
+                    outFloats[dstBase + 1] = r;
+                    for (var ch = 2; ch < _outChannels; ch++)
+                    {
+                        outFloats[dstBase + ch] = 0.0f;
+                    }
+                }
+            }
+
+            return bytesWritten;
+        }
     }
 }

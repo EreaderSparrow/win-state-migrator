@@ -209,46 +209,65 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <!-- Row 0: Microphone + Virtual Discord Output + Live Monitor -->
-                    <Border Grid.Row="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="0,0,0,10">
-                        <DockPanel>
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button Content="{Binding MicMonitorButtonText}"
-                                        Command="{Binding ToggleMicMonitorCommand}"
-                                        Background="#1F3A33"
-                                        BorderBrush="#10B981"
-                                        Foreground="#A7F3D0"
-                                        FontWeight="SemiBold"
-                                        Padding="13,6"
-                                        Margin="0,0,8,0"
-                                        ToolTip="Safe C# WASAPI preview in your headphones — never touches headset drivers!" />
-                                <Button Content="{Binding DiscordRouteButtonText}"
-                                        Command="{Binding ToggleDiscordRouteCommand}"
-                                        Background="#2563EB"
-                                        Foreground="#FFFFFF"
-                                        BorderBrush="#60A5FA"
-                                        FontWeight="SemiBold"
-                                        Padding="14,6"
-                                        ToolTip="Streams your live voice-changed mic into Voicemeeter / VB-Cable Virtual Input for Discord &amp; Games" />
-                            </StackPanel>
+                    <!-- Row 0: Real Microphone + Self-Creating WinState Virtual Mic + Live Voice Meter -->
+                    <Border Grid.Row="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
+                        <StackPanel>
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="✨ Create Virtual Mic"
+                                            Command="{Binding CreateVirtualMicCommand}"
+                                            Visibility="{Binding IsVirtualMicInstalled, Converter={StaticResource InverseBoolToVis}}"
+                                            Background="#252C3B"
+                                            BorderBrush="#60A5FA"
+                                            Foreground="#93C5FD"
+                                            FontWeight="SemiBold"
+                                            Padding="12,6"
+                                            Margin="0,0,8,0"
+                                            ToolTip="Installs the signed WinState Virtual Mic loopback endpoint (also happens automatically on first click of Stream Voice to Discord!)" />
+                                    <Button Content="{Binding MicMonitorButtonText}"
+                                            Command="{Binding ToggleMicMonitorCommand}"
+                                            Background="#1F3A33"
+                                            BorderBrush="#10B981"
+                                            Foreground="#A7F3D0"
+                                            FontWeight="SemiBold"
+                                            Padding="13,6"
+                                            Margin="0,0,8,0"
+                                            ToolTip="Safe C# WASAPI preview in your headphones — never touches headset drivers!" />
+                                    <Button Content="{Binding DiscordRouteButtonText}"
+                                            Command="{Binding ToggleDiscordRouteCommand}"
+                                            Background="#2563EB"
+                                            Foreground="#FFFFFF"
+                                            BorderBrush="#60A5FA"
+                                            FontWeight="SemiBold"
+                                            Padding="14,6"
+                                            ToolTip="Automatically creates WinState Virtual Mic (if needed) and streams your live voice changer straight into Discord &amp; Games!" />
+                                </StackPanel>
 
-                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Mic:" Foreground="#9CA3AF" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                    <ComboBox ItemsSource="{Binding Microphones}"
-                                              SelectedItem="{Binding SelectedMic}"
-                                              DisplayMemberPath="DisplayLabel"
-                                              MinWidth="260" />
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="Virtual Cable (Discord):" Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                    <ComboBox ItemsSource="{Binding VirtualCables}"
-                                              SelectedItem="{Binding SelectedVirtualCable}"
-                                              DisplayMemberPath="FriendlyName"
-                                              MinWidth="210" />
-                                </StackPanel>
-                            </WrapPanel>
-                        </DockPanel>
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,14,0" VerticalAlignment="Center">
+                                        <TextBlock Text="Your Mic:" Foreground="#9CA3AF" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <ComboBox ItemsSource="{Binding Microphones}"
+                                                  SelectedItem="{Binding SelectedMic}"
+                                                  DisplayMemberPath="DisplayLabel"
+                                                  MinWidth="245" />
+                                    </StackPanel>
+
+                                    <Border Background="#152438" BorderBrush="#2D4A77" BorderThickness="1" CornerRadius="6" Padding="10,4" Margin="0,0,14,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding VirtualMicStatusBadge, Mode=OneWay}" FontSize="11.5" FontWeight="SemiBold" Foreground="#93C5FD" />
+                                    </Border>
+
+                                    <CheckBox Content="Auto-Select in Discord (Default Mic)"
+                                              IsChecked="{Binding AutoSwitchDefaultMicForDiscord}"
+                                              VerticalAlignment="Center"
+                                              ToolTip="Temporarily sets WinState Virtual Mic as Windows Default Mic while streaming so Discord on 'Default' hears your voice effects automatically, and restores your real mic on Stop!" />
+                                </WrapPanel>
+                            </DockPanel>
+
+                            <DockPanel Margin="0,8,0,0" Visibility="{Binding IsVoiceEngineRunning, Converter={StaticResource BoolToVis}}">
+                                <TextBlock DockPanel.Dock="Left" Text="Live Voice Output:" FontSize="11.5" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                <ProgressBar Minimum="0" Maximum="100" Value="{Binding LiveVoiceMeterPercent, Mode=OneWay}" Height="8" Foreground="#10B981" Background="#111827" BorderThickness="0" VerticalAlignment="Center" />
+                            </DockPanel>
+                        </StackPanel>
                     </Border>
 
                     <!-- Row 1: Studio Mic Enhancer (Left) + Instant Funny Voice Changers (Right) -->
@@ -387,7 +406,7 @@
                     </Grid>
 
                     <Border Grid.Row="2" Background="#161D2B" BorderBrush="#28354E" BorderThickness="1" CornerRadius="6" Padding="12,7" Margin="0,8,0,0">
-                        <TextBlock Text="🛡️ 100% Driver-Safe Mode: Runs in user-space C# WASAPI with a soft limiter so it can never corrupt USB headset drivers. Click 'Hear My Mic' to listen, or click 'Stream Voice to Discord' and select Voicemeeter / CABLE Output as your Discord Input Device!"
+                        <TextBlock Text="🎙️ Zero-Setup Discord Voice Changer: Click 'Stream Voice to Discord' and WinState Migrator automatically creates its own signed 'WinState Virtual Mic' (without changing your headphones!) and auto-selects it for Discord. When you press Stop, your real mic is restored automatically!"
                                    FontSize="11.5" Foreground="#93C5FD" TextWrapping="Wrap" />
                     </Border>
                 </Grid>

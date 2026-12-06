@@ -79,12 +79,13 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     private readonly MainViewModel _main;
     private readonly SoundCustomizerService _service = new();
     private readonly DispatcherTimer _applyDebounceTimer;
+    private readonly DispatcherTimer _meterTimer;
     private SavedAudioCustomizerState _savedState;
     private bool _suppressUpdates;
     private bool _hasInitialized;
 
     private string _engineStatusBadge = "Audio DSP Engine Ready";
-    private string _statusMessage = "Select any speaker/headphone for per-device 10-band EQ, or use Mic Tuning & Voice Changer for safe real-time effects.";
+    private string _statusMessage = "Select any speaker/headphone for per-device 10-band EQ, or use Mic Tuning & Voice Changer for instant Discord effects.";
     private bool _isApoInstalled;
 
     // ── Speaker State ─────────────────────────────────────────────────────────────
@@ -97,7 +98,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
     // ── Microphone & Safe C# Voice Changer State ──────────────────────────────────
     private AudioEndpointInfo? _selectedMic;
-    private AudioEndpointInfo? _selectedVirtualCable;
+    private VirtualLoopbackPair? _virtualMicPair;
+    private bool _autoSwitchDefaultMicForDiscord = true;
     private bool _isMicTuningEnabled;
     private string _activeMicStudioPresetName = "Natural Clean";
     private double _micGainDb;
@@ -115,6 +117,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     private double _voiceEchoPercent;
     private bool _isMicMonitoring;
     private bool _isDiscordRoutingActive;
+    private double _liveVoiceMeterPercent;
 
     public static IReadOnlyList<SpeakerPresetOption> SpeakerPresets { get; } =
     [
@@ -155,11 +158,11 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     {
         _main = main;
         _savedState = SoundCustomizerService.LoadState();
+        _autoSwitchDefaultMicForDiscord = _savedState.AutoSwitchDefaultMicForDiscord;
         _isApoInstalled = SoundCustomizerService.IsEqualizerApoInstalled();
 
         Speakers = [];
         Microphones = [];
-        VirtualCables = [];
 
         string[] labels = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
         EqBands = new ObservableCollection<EqBandViewModel>(
@@ -173,8 +176,22 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             SaveAndPushLiveConfig();
         };
 
+        _meterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(65) };
+        _meterTimer.Tick += (_, _) =>
+        {
+            if (IsMicMonitoring || IsDiscordRoutingActive)
+            {
+                LiveVoiceMeterPercent = Math.Clamp(_service.CurrentVoicePeakLevel * 135.0, 0.0, 100.0);
+            }
+            else if (LiveVoiceMeterPercent > 0)
+            {
+                LiveVoiceMeterPercent = 0;
+            }
+        };
+
         RefreshDevicesCommand = new RelayCommand(RefreshAudioDevices);
         RepairAudioCommand = new AsyncRelayCommand(RepairAudioAsync, () => !_main.IsBusy, _main.HandleUnhandledError);
+        CreateVirtualMicCommand = new AsyncRelayCommand(CreateVirtualMicOnlyAsync, () => !_main.IsBusy && !IsVirtualMicInstalled, _main.HandleUnhandledError);
         OpenDeviceSelectorCommand = new RelayCommand(() =>
         {
             var (_, msg) = SoundCustomizerService.LaunchOfficialDeviceSelector();
@@ -193,8 +210,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             if (p is VoiceEffectCardOption fx) ApplyVoiceEffectCard(fx);
         });
-        ToggleMicMonitorCommand = new RelayCommand(ToggleMicMonitor, () => SelectedMic is not null);
-        ToggleDiscordRouteCommand = new RelayCommand(ToggleDiscordRoute, () => SelectedMic is not null);
+        ToggleMicMonitorCommand = new RelayCommand(ToggleMicMonitor, () => SelectedMic is not null && !_main.IsBusy);
+        ToggleDiscordRouteCommand = new AsyncRelayCommand(ToggleDiscordRouteAsync, () => SelectedMic is not null && !_main.IsBusy, _main.HandleUnhandledError);
         OpenEqualizerApoWebsiteCommand = new RelayCommand(() =>
         {
             try { Process.Start(new ProcessStartInfo("https://equalizerapo.com/") { UseShellExecute = true }); } catch { }
@@ -203,18 +220,18 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<AudioEndpointInfo> Speakers { get; }
     public ObservableCollection<AudioEndpointInfo> Microphones { get; }
-    public ObservableCollection<AudioEndpointInfo> VirtualCables { get; }
     public ObservableCollection<EqBandViewModel> EqBands { get; }
 
     public RelayCommand RefreshDevicesCommand { get; }
     public AsyncRelayCommand RepairAudioCommand { get; }
+    public AsyncRelayCommand CreateVirtualMicCommand { get; }
     public RelayCommand OpenDeviceSelectorCommand { get; }
     public RelayCommand ResetSpeakerFlatCommand { get; }
     public RelayCommand ApplySpeakerPresetCommand { get; }
     public RelayCommand ApplyMicStudioPresetCommand { get; }
     public RelayCommand ApplyVoiceEffectCommand { get; }
     public RelayCommand ToggleMicMonitorCommand { get; }
-    public RelayCommand ToggleDiscordRouteCommand { get; }
+    public AsyncRelayCommand ToggleDiscordRouteCommand { get; }
     public RelayCommand OpenEqualizerApoWebsiteCommand { get; }
 
     public bool IsApoInstalled
@@ -307,9 +324,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             {
                 if (IsMicMonitoring || IsDiscordRoutingActive)
                 {
-                    _service.StopLiveVoiceEngine();
-                    IsMicMonitoring = false;
-                    IsDiscordRoutingActive = false;
+                    StopAllVoiceStreaming();
                 }
                 LoadMicProfileIntoUi(value);
                 ToggleMicMonitorCommand.RaiseCanExecuteChanged();
@@ -318,13 +333,36 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         }
     }
 
-    public AudioEndpointInfo? SelectedVirtualCable
+    public bool IsVirtualMicInstalled => _virtualMicPair is not null;
+
+    public string VirtualMicStatusBadge => _virtualMicPair is not null
+        ? $"✓ {_virtualMicPair.CaptureVirtualMicEndpoint.FriendlyName}"
+        : "⚡ Auto-Creates Virtual Mic on 1st Click";
+
+    public bool AutoSwitchDefaultMicForDiscord
     {
-        get => _selectedVirtualCable;
-        set => SetProperty(ref _selectedVirtualCable, value);
+        get => _autoSwitchDefaultMicForDiscord;
+        set
+        {
+            if (SetProperty(ref _autoSwitchDefaultMicForDiscord, value))
+            {
+                _savedState = _savedState with { AutoSwitchDefaultMicForDiscord = value };
+                ScheduleLiveApply();
+                if (IsDiscordRoutingActive)
+                {
+                    RestartOrStopVoiceStream(IsMicMonitoring, routeToDiscordCable: true);
+                }
+            }
+        }
     }
 
-    public bool HasVirtualCable => VirtualCables.Count > 0;
+    public double LiveVoiceMeterPercent
+    {
+        get => _liveVoiceMeterPercent;
+        private set => SetProperty(ref _liveVoiceMeterPercent, value);
+    }
+
+    public bool IsVoiceEngineRunning => IsMicMonitoring || IsDiscordRoutingActive;
 
     public bool IsMicTuningEnabled
     {
@@ -461,6 +499,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _isMicMonitoring, value))
             {
                 OnPropertyChanged(nameof(MicMonitorButtonText));
+                OnPropertyChanged(nameof(IsVoiceEngineRunning));
+                UpdateMeterTimerState();
             }
         }
     }
@@ -473,6 +513,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _isDiscordRoutingActive, value))
             {
                 OnPropertyChanged(nameof(DiscordRouteButtonText));
+                OnPropertyChanged(nameof(IsVoiceEngineRunning));
+                UpdateMeterTimerState();
             }
         }
     }
@@ -490,6 +532,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     public void RefreshCommandStates()
     {
         RepairAudioCommand.RaiseCanExecuteChanged();
+        CreateVirtualMicCommand.RaiseCanExecuteChanged();
         ToggleMicMonitorCommand.RaiseCanExecuteChanged();
         ToggleDiscordRouteCommand.RaiseCanExecuteChanged();
     }
@@ -500,7 +543,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         var prevSpeakerGuid = SelectedSpeaker?.EndpointGuid;
         var prevMicGuid = SelectedMic?.EndpointGuid;
 
-        var (spkList, micList, virtList) = SoundCustomizerService.EnumerateActiveEndpoints();
+        var (spkList, micList, virtPair) = SoundCustomizerService.EnumerateActiveEndpoints();
+        _virtualMicPair = virtPair;
 
         Speakers.Clear();
         foreach (var s in spkList) Speakers.Add(s);
@@ -508,9 +552,9 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         Microphones.Clear();
         foreach (var m in micList) Microphones.Add(m);
 
-        VirtualCables.Clear();
-        foreach (var v in virtList) VirtualCables.Add(v);
-        OnPropertyChanged(nameof(HasVirtualCable));
+        OnPropertyChanged(nameof(IsVirtualMicInstalled));
+        OnPropertyChanged(nameof(VirtualMicStatusBadge));
+        CreateVirtualMicCommand.RaiseCanExecuteChanged();
 
         SelectedSpeaker = Speakers.FirstOrDefault(s => s.EndpointGuid.Equals(prevSpeakerGuid, StringComparison.OrdinalIgnoreCase))
                           ?? Speakers.FirstOrDefault();
@@ -518,22 +562,31 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         SelectedMic = Microphones.FirstOrDefault(m => m.EndpointGuid.Equals(prevMicGuid, StringComparison.OrdinalIgnoreCase))
                       ?? Microphones.FirstOrDefault();
 
-        SelectedVirtualCable = VirtualCables.FirstOrDefault();
-
+        var virtStatus = _virtualMicPair is not null ? "Virtual Mic Ready" : "1-Click Virtual Mic";
         EngineStatusBadge = IsApoInstalled
-            ? $"Audio Engine Active • {Speakers.Count} Output(s), {Microphones.Count} Mic(s)"
-            : "Speaker EQ requires Equalizer APO • C# Live Voice Changer Ready";
+            ? $"Audio Engine Active • {Speakers.Count} Output(s), {Microphones.Count} Mic(s) • {virtStatus}"
+            : $"C# Live Voice Changer Ready ({virtStatus}) • Speaker EQ requires Equalizer APO";
     }
 
     private async Task RepairAudioAsync()
     {
-        _service.StopLiveVoiceEngine();
-        IsMicMonitoring = false;
-        IsDiscordRoutingActive = false;
+        StopAllVoiceStreaming();
 
         await _main.ExecuteManagedOperationAsync("Repairing & Restoring Stock Headset Audio", async _ =>
         {
             var (_, msg) = await Task.Run(() => SoundCustomizerService.RepairBrokenApoEndpoints(forceCleanConfig: true));
+            StatusMessage = msg;
+        });
+
+        RefreshAudioDevices();
+    }
+
+    private async Task CreateVirtualMicOnlyAsync()
+    {
+        await _main.ExecuteManagedOperationAsync("Creating Signed WinState Virtual Microphone", async ct =>
+        {
+            var (_, pair, msg) = await VirtualMicProvisioningService.ProvisionVirtualMicAsync(ct);
+            _virtualMicPair = pair;
             StatusMessage = msg;
         });
 
@@ -629,37 +682,84 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         RestartOrStopVoiceStream(wantMonitor, IsDiscordRoutingActive);
     }
 
-    private void ToggleDiscordRoute()
+    private async Task ToggleDiscordRouteAsync()
     {
         if (SelectedMic is null) return;
-        if (!IsDiscordRoutingActive && SelectedVirtualCable is null)
+
+        if (IsDiscordRoutingActive)
         {
-            StatusMessage = "No Virtual Audio Input (Voicemeeter / VB-Cable) detected among active playback devices — enable Voicemeeter VAIO or VB-Cable in Windows Sound settings, then click Refresh.";
+            RestartOrStopVoiceStream(IsMicMonitoring, routeToDiscordCable: false);
             return;
         }
 
-        var wantDiscord = !IsDiscordRoutingActive;
-        RestartOrStopVoiceStream(IsMicMonitoring, wantDiscord);
+        if (_virtualMicPair is null)
+        {
+            var prevMicGuid = SelectedMic.EndpointGuid;
+            bool provisionedOk = false;
+
+            await _main.ExecuteManagedOperationAsync("Creating Signed WinState Virtual Microphone for Discord", async ct =>
+            {
+                var (ok, pair, msg) = await VirtualMicProvisioningService.ProvisionVirtualMicAsync(ct);
+                provisionedOk = ok && pair is not null;
+                _virtualMicPair = pair;
+                StatusMessage = msg;
+            });
+
+            RefreshAudioDevices();
+            SelectedMic = Microphones.FirstOrDefault(m => m.EndpointGuid.Equals(prevMicGuid, StringComparison.OrdinalIgnoreCase))
+                          ?? Microphones.FirstOrDefault();
+
+            if (!provisionedOk || _virtualMicPair is null)
+            {
+                return;
+            }
+        }
+
+        RestartOrStopVoiceStream(IsMicMonitoring, routeToDiscordCable: true);
     }
 
     private void RestartOrStopVoiceStream(bool monitorInHeadphones, bool routeToDiscordCable)
     {
         if (SelectedMic is null || (!monitorInHeadphones && !routeToDiscordCable))
         {
-            _service.StopLiveVoiceEngine();
-            IsMicMonitoring = false;
-            IsDiscordRoutingActive = false;
-            StatusMessage = "Stopped live voice stream.";
+            StopAllVoiceStreaming();
+            StatusMessage = "Stopped live voice stream (real Default Mic restored).";
             return;
         }
 
         var profile = BuildCurrentMicProfile();
-        var virtId = routeToDiscordCable ? SelectedVirtualCable?.MmDeviceId : null;
-        var (ok, msg) = _service.StartLiveVoiceEngine(SelectedMic.MmDeviceId, profile, monitorInHeadphones, virtId);
+        var virtPair = routeToDiscordCable ? _virtualMicPair : null;
+        var (ok, msg) = _service.StartLiveVoiceEngine(
+            SelectedMic.MmDeviceId,
+            profile,
+            monitorInHeadphones,
+            virtPair,
+            AutoSwitchDefaultMicForDiscord);
 
         IsMicMonitoring = ok && _service.IsMicMonitoring;
         IsDiscordRoutingActive = ok && _service.IsDiscordStreamActive;
         StatusMessage = msg;
+    }
+
+    private void StopAllVoiceStreaming()
+    {
+        _service.StopLiveVoiceEngine();
+        IsMicMonitoring = false;
+        IsDiscordRoutingActive = false;
+        LiveVoiceMeterPercent = 0;
+    }
+
+    private void UpdateMeterTimerState()
+    {
+        if (IsMicMonitoring || IsDiscordRoutingActive)
+        {
+            if (!_meterTimer.IsEnabled) _meterTimer.Start();
+        }
+        else
+        {
+            _meterTimer.Stop();
+            LiveVoiceMeterPercent = 0;
+        }
     }
 
     private void PushVoiceParamsAndSave()
@@ -813,6 +913,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _applyDebounceTimer.Stop();
+        _meterTimer.Stop();
         _service.Dispose();
     }
 }

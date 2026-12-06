@@ -16,10 +16,9 @@ namespace WinStateMigrator.Core.Services;
 /// Safe, zero-risk Sound &amp; Microphone Customizer:
 /// 1. Per-device 10-band Speaker EQ via Equalizer APO's pure GraphicEQ/Filter text config (delegating device
 ///    registration strictly to Equalizer APO's official DeviceSelector.exe so vendor Child APO chains stay intact).
-/// 2. 100% memory-safe managed C# WASAPI real-time Studio Mic Tuner &amp; Voice Changer (Hear My Mic + Virtual Mic output
-///    for Discord/Games via Voicemeeter / VB-Cable — zero kernel APO hooks or native DLLs in audiodg.exe).
-/// 3. Automatic self-healing RepairBrokenApoEndpoints() that restores factory FxProperties if any endpoint ever had
-///    EqualizerAPO written without a valid Child APOs chain.
+/// 2. 100% memory-safe managed C# WASAPI real-time Studio Mic Tuner &amp; Voice Changer with automatic
+///    "WinState Virtual Mic" provisioning, XLR mono-centering, and exact MixFormat adaptation for Discord &amp; Games.
+/// 3. Automatic self-healing RepairBrokenApoEndpoints() + stale Default-Mic restoration on startup.
 /// </summary>
 public sealed class SoundCustomizerService : IDisposable
 {
@@ -39,9 +38,13 @@ public sealed class SoundCustomizerService : IDisposable
     private BufferedWaveProvider? _discordRawBuffer;
     private VoiceDspProcessor? _monitorDsp;
     private VoiceDspProcessor? _discordDsp;
+    private string? _activeRealDefaultMicToRestore;
 
     public bool IsMicMonitoring { get; private set; }
     public bool IsDiscordStreamActive { get; private set; }
+
+    public float CurrentVoicePeakLevel =>
+        Math.Clamp(Math.Max(_monitorDsp?.PeakLevel ?? 0f, _discordDsp?.PeakLevel ?? 0f), 0f, 1f);
 
     public static string GetStateFilePath() =>
         Path.Combine(AppSettingsService.GetAppDataRoot(), "audio_customizer.json");
@@ -85,17 +88,18 @@ public sealed class SoundCustomizerService : IDisposable
 
     /// <summary>
     /// Automatically detects and repairs any audio endpoint whose FxProperties received EqualizerAPO CLSIDs
-    /// without a valid EqualizerAPO\Child APOs chain (which causes USB headsets like Razer / Alienware to buzz),
-    /// restoring the exact factory vendor APO CLSIDs from backup and restarting Audiosrv cleanly.
+    /// without a valid EqualizerAPO\Child APOs chain, and restores the user's real Default Mic if a prior session
+    /// exited while "WinState Virtual Mic" was temporarily set as Default Mic.
     /// </summary>
     public static (int RepairedCount, string Message) RepairBrokenApoEndpoints(bool forceCleanConfig = false)
     {
+        RestoreStaleDefaultMicFromDiskIfNeeded();
+
         int repaired = 0;
         var repairedGuids = new List<string>();
 
         try
         {
-            // Remove legacy native VST2 dll if present so audiodg.exe never loads it
             var oldVst = Path.Combine(EqualizerApoVstDir, "wsm_voicefx.dll");
             if (File.Exists(oldVst))
             {
@@ -112,7 +116,6 @@ public sealed class SoundCustomizerService : IDisposable
             }
             else
             {
-                // Strip any legacy VSTPlugin lines from winstate_audio.txt immediately
                 var incPath = Path.Combine(EqualizerApoConfigDir, WinStateIncludeFileName);
                 if (File.Exists(incPath))
                 {
@@ -127,7 +130,7 @@ public sealed class SoundCustomizerService : IDisposable
                 }
             }
 
-            EnableTakeOwnershipPrivileges();
+            EnableTakeOwnershipPrivilegesInternal();
             var backupDir = Path.Combine(AppSettingsService.GetAppDataRoot(), "apo_backups");
 
             foreach (var flow in new[] { "Render", "Capture" })
@@ -158,16 +161,13 @@ public sealed class SoundCustomizerService : IDisposable
 
                     if (!hasApoInFx) continue;
 
-                    // Check if Equalizer APO's official DeviceSelector created a valid Child APOs entry
                     using var childKey = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\EqualizerAPO\Child APOs\{guid}", writable: false);
                     if (childKey is not null)
                     {
-                        // Properly chained by official Equalizer APO DeviceSelector — leave untouched!
                         continue;
                     }
 
-                    // Broken un-chained endpoint found! Restore factory FxProperties from our backup JSON.
-                    GrantAdministratorsFullControlOnRegistryKey(fxSubPath);
+                    GrantAdministratorsFullControlOnRegistryKeyInternal(fxSubPath);
                     using var fxWrite = Registry.LocalMachine.OpenSubKey(fxSubPath, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl);
                     if (fxWrite is null) continue;
 
@@ -186,7 +186,6 @@ public sealed class SoundCustomizerService : IDisposable
 
                     if (backupDict is not null)
                     {
-                        // 1. Delete any value we added that wasn't in the original factory FxProperties
                         foreach (var currentValName in fxWrite.GetValueNames().ToList())
                         {
                             if (!backupDict.ContainsKey(currentValName))
@@ -195,7 +194,6 @@ public sealed class SoundCustomizerService : IDisposable
                             }
                         }
 
-                        // 2. Restore original string CLSID values (skipping binary/multi-string placeholders)
                         foreach (var (k, v) in backupDict)
                         {
                             if (v is "System.String[]" or "System.Byte[]") continue;
@@ -213,7 +211,6 @@ public sealed class SoundCustomizerService : IDisposable
                     }
                     else
                     {
-                        // No backup file existed — remove only the raw EqualizerAPO CLSID overrides
                         foreach (var vn in fxWrite.GetValueNames().ToList())
                         {
                             if (fxWrite.GetValue(vn)?.ToString() is string sv &&
@@ -251,11 +248,32 @@ public sealed class SoundCustomizerService : IDisposable
         }
     }
 
-    public static (List<AudioEndpointInfo> Speakers, List<AudioEndpointInfo> Microphones, List<AudioEndpointInfo> VirtualCables) EnumerateActiveEndpoints()
+    public static void RestoreStaleDefaultMicFromDiskIfNeeded()
+    {
+        try
+        {
+            var state = LoadState();
+            if (string.IsNullOrWhiteSpace(state.SavedRealDefaultMicId)) return;
+
+            using var enumerator = new MMDeviceEnumerator();
+            var currentDefaultCap = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+            var currentGuid = ExtractEndpointGuid(currentDefaultCap.ID);
+
+            if (VirtualMicProvisioningService.IsTrueLoopbackEndpoint(DataFlow.Capture, currentGuid, currentDefaultCap.FriendlyName))
+            {
+                AudioPolicyConfig.SetDefaultEndpointAllRoles(state.SavedRealDefaultMicId);
+            }
+
+            SaveState(state with { SavedRealDefaultMicId = null });
+        }
+        catch { }
+    }
+
+    public static (List<AudioEndpointInfo> Speakers, List<AudioEndpointInfo> Microphones, VirtualLoopbackPair? VirtualMicPair) EnumerateActiveEndpoints()
     {
         var speakers = new List<AudioEndpointInfo>();
         var mics = new List<AudioEndpointInfo>();
-        var virtualCables = new List<AudioEndpointInfo>();
+        var virtPair = VirtualMicProvisioningService.FindInstalledVirtualMicPair(ensureBrandedAndUnmuted: true);
 
         try
         {
@@ -275,24 +293,20 @@ public sealed class SoundCustomizerService : IDisposable
                 try
                 {
                     var guid = ExtractEndpointGuid(dev.ID);
+                    // Hide internal loopback cable sinks from the physical Speakers EQ list
+                    if (VirtualMicProvisioningService.IsTrueLoopbackEndpoint(DataFlow.Render, guid, dev.FriendlyName))
+                    {
+                        continue;
+                    }
+
                     var hooked = CheckEndpointProperlyHookedByEqualizerApo(DataFlow.Render, guid);
-                    var info = new AudioEndpointInfo(
+                    speakers.Add(new AudioEndpointInfo(
                         dev.ID,
                         guid,
                         dev.FriendlyName,
                         AudioDeviceFlowKind.OutputSpeaker,
                         dev.ID.Equals(defaultRenderId, StringComparison.OrdinalIgnoreCase),
-                        hooked);
-
-                    speakers.Add(info);
-
-                    if (dev.FriendlyName.Contains("Voicemeeter", StringComparison.OrdinalIgnoreCase) ||
-                        dev.FriendlyName.Contains("CABLE Input", StringComparison.OrdinalIgnoreCase) ||
-                        dev.FriendlyName.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase) ||
-                        dev.FriendlyName.Contains("Virtual", StringComparison.OrdinalIgnoreCase))
-                    {
-                        virtualCables.Add(info);
-                    }
+                        hooked));
                 }
                 catch { }
                 finally { dev.Dispose(); }
@@ -303,6 +317,12 @@ public sealed class SoundCustomizerService : IDisposable
                 try
                 {
                     var guid = ExtractEndpointGuid(dev.ID);
+                    // Exclude the Virtual Mic itself from the physical source Mic dropdown so it can never feedback-loop
+                    if (VirtualMicProvisioningService.IsTrueLoopbackEndpoint(DataFlow.Capture, guid, dev.FriendlyName))
+                    {
+                        continue;
+                    }
+
                     var hooked = CheckEndpointProperlyHookedByEqualizerApo(DataFlow.Capture, guid);
                     mics.Add(new AudioEndpointInfo(
                         dev.ID,
@@ -324,7 +344,7 @@ public sealed class SoundCustomizerService : IDisposable
         return (
             speakers.OrderByDescending(s => s.IsDefault).ThenBy(s => s.FriendlyName, StringComparer.OrdinalIgnoreCase).ToList(),
             mics.OrderByDescending(m => m.IsDefault).ThenBy(m => m.FriendlyName, StringComparer.OrdinalIgnoreCase).ToList(),
-            virtualCables);
+            virtPair);
     }
 
     public static string ExtractEndpointGuid(string mmDeviceId)
@@ -334,9 +354,6 @@ public sealed class SoundCustomizerService : IDisposable
         return lastBrace >= 0 ? mmDeviceId[lastBrace..].Trim() : mmDeviceId.Trim();
     }
 
-    /// <summary>
-    /// Returns true ONLY when EqualizerAPO is registered in FxProperties AND has a valid EqualizerAPO\Child APOs chain.
-    /// </summary>
     public static bool CheckEndpointProperlyHookedByEqualizerApo(DataFlow flow, string endpointGuid)
     {
         if (string.IsNullOrWhiteSpace(endpointGuid)) return false;
@@ -365,10 +382,6 @@ public sealed class SoundCustomizerService : IDisposable
         return false;
     }
 
-    /// <summary>
-    /// Opens Equalizer APO's official DeviceSelector.exe so vendor Child APO chains (Razer THX, Alienware Dolby, etc.)
-    /// are preserved safely without ever risking audio format mismatches or buzzing.
-    /// </summary>
     public static (bool Ok, string Message) LaunchOfficialDeviceSelector()
     {
         var selectorExe = Path.Combine(EqualizerApoDir, "DeviceSelector.exe");
@@ -392,9 +405,6 @@ public sealed class SoundCustomizerService : IDisposable
         }
     }
 
-    /// <summary>
-    /// Writes pure, safe Equalizer APO GraphicEQ &amp; Biquad Filter rules (NO native VST DLLs) to winstate_audio.txt.
-    /// </summary>
     public static (bool Ok, string Message) ApplyLiveApoConfig(SavedAudioCustomizerState state)
     {
         if (!IsEqualizerApoInstalled())
@@ -463,7 +473,6 @@ public sealed class SoundCustomizerService : IDisposable
             sb.AppendLine();
         }
 
-        // Reset device selector back to 'none' at end of include file so nothing leaks into subsequent lines
         sb.AppendLine("Device: none");
         return sb.ToString();
     }
@@ -486,7 +495,7 @@ public sealed class SoundCustomizerService : IDisposable
         return Convert.ToBase64String(bytes);
     }
 
-    // ── Safe User-Space WASAPI Voice Changer & Live Monitor ───────────────────────────────
+    // ── Safe User-Space WASAPI Voice Changer & Virtual Mic Streamer ───────────────────────
 
     public void UpdateLiveVoiceParameters(MicTuningProfile profile)
     {
@@ -501,15 +510,16 @@ public sealed class SoundCustomizerService : IDisposable
         string micMmDeviceId,
         MicTuningProfile profile,
         bool hearInHeadphones,
-        string? discordVirtualOutputMmDeviceId)
+        VirtualLoopbackPair? discordVirtualPair,
+        bool autoSwitchDefaultMicForDiscord)
     {
         lock (_voiceEngineLock)
         {
             StopLiveVoiceEngineInternal();
 
-            if (!hearInHeadphones && string.IsNullOrWhiteSpace(discordVirtualOutputMmDeviceId))
+            if (!hearInHeadphones && discordVirtualPair is null)
             {
-                return (true, "Voice monitor stopped.");
+                return (true, "Voice stream stopped.");
             }
 
             try
@@ -517,41 +527,83 @@ public sealed class SoundCustomizerService : IDisposable
                 using var enumerator = new MMDeviceEnumerator();
                 var micDevice = enumerator.GetDevice(micMmDeviceId);
 
-                _micCapture = new WasapiCapture(micDevice, true, 24);
+                try
+                {
+                    micDevice.AudioEndpointVolume.Mute = false;
+                }
+                catch { }
+
+                _micCapture = new WasapiCapture(micDevice, true, 22);
                 var captureFmt = _micCapture.WaveFormat;
 
                 if (hearInHeadphones)
                 {
-                    var outDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                    _monitorRawBuffer = new BufferedWaveProvider(captureFmt)
+                    var outDevice = ResolveRealHeadphoneOutputDevice(enumerator);
+                    if (outDevice is not null)
                     {
-                        DiscardOnBufferOverflow = true,
-                        BufferDuration = TimeSpan.FromMilliseconds(220)
-                    };
-                    _monitorDsp = new VoiceDspProcessor(_monitorRawBuffer.ToSampleProvider());
-                    _monitorDsp.UpdateFromProfile(profile);
+                        _monitorRawBuffer = new BufferedWaveProvider(captureFmt)
+                        {
+                            DiscardOnBufferOverflow = true,
+                            BufferDuration = TimeSpan.FromMilliseconds(240)
+                        };
+                        var centeredMonitor = VoiceDspProcessor.EnsureCenteredStereo(_monitorRawBuffer.ToSampleProvider());
+                        _monitorDsp = new VoiceDspProcessor(centeredMonitor);
+                        _monitorDsp.UpdateFromProfile(profile);
 
-                    _monitorOut = new WasapiOut(outDevice, AudioClientShareMode.Shared, true, 25);
-                    _monitorOut.Init(_monitorDsp);
-                    _monitorOut.Play();
-                    IsMicMonitoring = true;
+                        var monitorMixFmt = outDevice.AudioClient.MixFormat;
+                        var monitorWaveOut = VoiceDspProcessor.AdaptStereoToWasapiMixFormat(_monitorDsp, monitorMixFmt);
+
+                        _monitorOut = new WasapiOut(outDevice, AudioClientShareMode.Shared, true, 24);
+                        _monitorOut.Init(monitorWaveOut);
+                        _monitorOut.Play();
+                        IsMicMonitoring = true;
+                    }
                 }
 
-                if (!string.IsNullOrWhiteSpace(discordVirtualOutputMmDeviceId))
+                if (discordVirtualPair is not null)
                 {
-                    var virtOut = enumerator.GetDevice(discordVirtualOutputMmDeviceId);
+                    var virtOut = enumerator.GetDevice(discordVirtualPair.RenderFeedEndpoint.MmDeviceId);
+                    var virtCap = enumerator.GetDevice(discordVirtualPair.CaptureVirtualMicEndpoint.MmDeviceId);
+
+                    try
+                    {
+                        virtOut.AudioEndpointVolume.Mute = false;
+                        virtOut.AudioEndpointVolume.MasterVolumeLevelScalar = 1.0f;
+                        virtCap.AudioEndpointVolume.Mute = false;
+                        virtCap.AudioEndpointVolume.MasterVolumeLevelScalar = 1.0f;
+                    }
+                    catch { }
+
                     _discordRawBuffer = new BufferedWaveProvider(captureFmt)
                     {
                         DiscardOnBufferOverflow = true,
-                        BufferDuration = TimeSpan.FromMilliseconds(220)
+                        BufferDuration = TimeSpan.FromMilliseconds(240)
                     };
-                    _discordDsp = new VoiceDspProcessor(_discordRawBuffer.ToSampleProvider());
+                    var centeredDiscord = VoiceDspProcessor.EnsureCenteredStereo(_discordRawBuffer.ToSampleProvider());
+                    _discordDsp = new VoiceDspProcessor(centeredDiscord);
                     _discordDsp.UpdateFromProfile(profile);
 
-                    _discordVirtualOut = new WasapiOut(virtOut, AudioClientShareMode.Shared, true, 25);
-                    _discordVirtualOut.Init(_discordDsp);
+                    var virtMixFmt = virtOut.AudioClient.MixFormat;
+                    var virtWaveOut = VoiceDspProcessor.AdaptStereoToWasapiMixFormat(_discordDsp, virtMixFmt);
+
+                    _discordVirtualOut = new WasapiOut(virtOut, AudioClientShareMode.Shared, true, 24);
+                    _discordVirtualOut.Init(virtWaveOut);
                     _discordVirtualOut.Play();
                     IsDiscordStreamActive = true;
+
+                    if (autoSwitchDefaultMicForDiscord)
+                    {
+                        // Save real physical mic so Stop/Close/Startup restores it automatically!
+                        _activeRealDefaultMicToRestore = micMmDeviceId;
+                        try
+                        {
+                            var st = LoadState();
+                            SaveState(st with { SavedRealDefaultMicId = micMmDeviceId });
+                        }
+                        catch { }
+
+                        AudioPolicyConfig.SetDefaultEndpointAllRoles(discordVirtualPair.CaptureVirtualMicEndpoint.MmDeviceId);
+                    }
                 }
 
                 _micCapture.DataAvailable += (_, e) =>
@@ -565,18 +617,56 @@ public sealed class SoundCustomizerService : IDisposable
 
                 _micCapture.StartRecording();
 
-                var msg = IsDiscordStreamActive
-                    ? "Live Voice Changer active → streaming to Virtual Mic for Discord/Games" + (IsMicMonitoring ? " + Headphone Preview!" : "!")
-                    : $"Live Mic Preview active on '{micDevice.FriendlyName}' — speak to hear your voice effects!";
-                LiveTerminalBus.Success(msg);
-                return (true, msg);
+                if (IsDiscordStreamActive && discordVirtualPair is not null)
+                {
+                    var virtMicName = discordVirtualPair.CaptureVirtualMicEndpoint.FriendlyName;
+                    var msg = autoSwitchDefaultMicForDiscord
+                        ? $"LIVE on Discord! Streaming '{micDevice.FriendlyName}' → '{virtMicName}' (auto-selected as Default Mic — or choose '{virtMicName}' in Discord)."
+                        : $"LIVE! Streaming '{micDevice.FriendlyName}' → '{virtMicName}' — select '{virtMicName}' as Input Device in Discord.";
+                    LiveTerminalBus.Success(msg);
+                    return (true, msg);
+                }
+                else
+                {
+                    var msg = $"Live Mic Preview active on '{micDevice.FriendlyName}' — speak to hear your voice effects!";
+                    LiveTerminalBus.Success(msg);
+                    return (true, msg);
+                }
             }
             catch (Exception ex)
             {
                 StopLiveVoiceEngineInternal();
-                return (false, $"Could not start live voice stream: {ex.Message}");
+                var err = $"Could not start live voice stream: {ex.Message}";
+                LiveTerminalBus.Error(err);
+                return (false, err);
             }
         }
+    }
+
+    private static MMDevice? ResolveRealHeadphoneOutputDevice(MMDeviceEnumerator enumerator)
+    {
+        try
+        {
+            var def = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            var defGuid = ExtractEndpointGuid(def.ID);
+            if (!VirtualMicProvisioningService.IsTrueLoopbackEndpoint(DataFlow.Render, defGuid, def.FriendlyName))
+            {
+                return def;
+            }
+        }
+        catch { }
+
+        foreach (var dev in enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+        {
+            var guid = ExtractEndpointGuid(dev.ID);
+            if (!VirtualMicProvisioningService.IsTrueLoopbackEndpoint(DataFlow.Render, guid, dev.FriendlyName))
+            {
+                return dev;
+            }
+            dev.Dispose();
+        }
+
+        return null;
     }
 
     public void StopLiveVoiceEngine()
@@ -605,6 +695,22 @@ public sealed class SoundCustomizerService : IDisposable
         _discordDsp = null;
         IsMicMonitoring = false;
         IsDiscordStreamActive = false;
+
+        if (!string.IsNullOrWhiteSpace(_activeRealDefaultMicToRestore))
+        {
+            var restoreId = _activeRealDefaultMicToRestore;
+            _activeRealDefaultMicToRestore = null;
+            AudioPolicyConfig.SetDefaultEndpointAllRoles(restoreId);
+            try
+            {
+                var st = LoadState();
+                if (st.SavedRealDefaultMicId is not null)
+                {
+                    SaveState(st with { SavedRealDefaultMicId = null });
+                }
+            }
+            catch { }
+        }
     }
 
     private static void EnsureMainConfigIncludesWinState(string mainConfigPath)
@@ -650,7 +756,7 @@ public sealed class SoundCustomizerService : IDisposable
         p?.WaitForExit(8000);
     }
 
-    private static void GrantAdministratorsFullControlOnRegistryKey(string hklmSubKey)
+    internal static void GrantAdministratorsFullControlOnRegistryKeyInternal(string hklmSubKey)
     {
         var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
 
@@ -680,7 +786,7 @@ public sealed class SoundCustomizerService : IDisposable
         }
     }
 
-    private static void EnableTakeOwnershipPrivileges()
+    internal static void EnableTakeOwnershipPrivilegesInternal()
     {
         if (!OpenProcessToken(Process.GetCurrentProcess().Handle, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out var hToken))
         {
