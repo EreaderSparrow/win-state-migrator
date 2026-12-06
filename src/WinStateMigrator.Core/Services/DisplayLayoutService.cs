@@ -61,6 +61,46 @@ public static class DisplayLayoutService
         return Path.Combine(localAppData, "WinStateMigrator", "desktop_folder_undo.json");
     }
 
+    public static string GetSettingsFilePath()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "WinStateMigrator", "display_layout_settings.json");
+    }
+
+    public static DisplayLayoutSettings LoadSettings(string? customPath = null)
+    {
+        var path = string.IsNullOrWhiteSpace(customPath) ? GetSettingsFilePath() : customPath;
+        if (!File.Exists(path))
+        {
+            return new DisplayLayoutSettings([], false, [], false);
+        }
+
+        try
+        {
+            var json = File.ReadAllText(path, Encoding.UTF8);
+            return JsonSerializer.Deserialize<DisplayLayoutSettings>(json, BackupManifest.JsonOptions)
+                   ?? new DisplayLayoutSettings([], false, [], false);
+        }
+        catch
+        {
+            return new DisplayLayoutSettings([], false, [], false);
+        }
+    }
+
+    public static void SaveSettings(DisplayLayoutSettings settings, string? customPath = null)
+    {
+        var path = string.IsNullOrWhiteSpace(customPath) ? GetSettingsFilePath() : customPath;
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(settings, BackupManifest.JsonOptions), Encoding.UTF8);
+        File.Move(tmp, path, overwrite: true);
+    }
+
     private const string StartupRunValueName = "WinStateMigratorDisplayLayout";
     private const string StartupRunSubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -372,21 +412,36 @@ public static class DisplayLayoutService
                 .OrderByDescending(s => s, StringComparer.OrdinalIgnoreCase));
 
     /// <summary>
-    /// 3-tier topology match: (1) Exact layout + positions, (2) Same monitor count + resolution set,
+    /// Priority: (0) Explicit user rule for N monitors in DisplayLayoutSettings,
+    /// (1) Exact layout + positions, (2) Same monitor count + resolution set,
     /// (3) Fallback to most recently saved/applied profile with the same monitor count.
     /// </summary>
     public static DisplayLayoutProfile? FindBestMatchingProfile(
         IReadOnlyList<DisplayLayoutProfile> profiles,
-        IReadOnlyList<DisplayMonitorInfo> currentMonitors)
+        IReadOnlyList<DisplayMonitorInfo> currentMonitors,
+        DisplayLayoutSettings? settings = null)
     {
         if (profiles.Count == 0 || currentMonitors.Count == 0)
         {
             return null;
         }
 
+        var count = currentMonitors.Count;
+
+        // Tier 0: Explicit user assignment for this monitor count (e.g. "When 2 screens are on -> Profile 2")
+        if (settings?.ProfileIdByMonitorCount is not null &&
+            settings.ProfileIdByMonitorCount.TryGetValue(count, out var assignedId) &&
+            !string.IsNullOrWhiteSpace(assignedId))
+        {
+            var explicitMatch = profiles.FirstOrDefault(p => p.Id.Equals(assignedId, StringComparison.OrdinalIgnoreCase));
+            if (explicitMatch is not null)
+            {
+                return explicitMatch;
+            }
+        }
+
         var exactSig = BuildExactTopologySignature(currentMonitors);
         var resSig = BuildResolutionSignature(currentMonitors);
-        var count = currentMonitors.Count;
 
         // Tier 1: Exact topology match
         var exact = profiles
@@ -528,7 +583,8 @@ public static class DisplayLayoutService
 
     public static (int Moved, int Matched) RestoreDesktopIcons(
         DisplayLayoutProfile profile,
-        IReadOnlyList<DisplayMonitorInfo> currentMonitors)
+        IReadOnlyList<DisplayMonitorInfo> currentMonitors,
+        DisplayLayoutSettings? settings = null)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess || currentMonitors.Count == 0)
         {
@@ -574,9 +630,20 @@ public static class DisplayLayoutService
             var classified = new List<(int Index, string Name, DesktopIconClassification Info, int SavedOrder)>(currentIcons.Count);
 
             var savedRank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            for (var s = 0; s < profile.Icons.Count; s++)
+            var useLockedMasterOrder = settings is { LockIconOrderAcrossMonitors: true, LockedMasterIconOrder.Count: > 0 };
+            if (useLockedMasterOrder)
             {
-                savedRank.TryAdd(profile.Icons[s].Name, s);
+                for (var s = 0; s < settings!.LockedMasterIconOrder.Count; s++)
+                {
+                    savedRank.TryAdd(settings.LockedMasterIconOrder[s], s);
+                }
+            }
+            else
+            {
+                for (var s = 0; s < profile.Icons.Count; s++)
+                {
+                    savedRank.TryAdd(profile.Icons[s].Name, s);
+                }
             }
 
             for (var i = 0; i < currentIcons.Count; i++)
@@ -587,27 +654,29 @@ public static class DisplayLayoutService
                 classified.Add((i, iconName, info, rank));
             }
 
-            IEnumerable<(int Index, string Name, DesktopIconClassification Info, int SavedOrder)> ordered = profile.IconSortOrder switch
-            {
-                DesktopIconSortOrder.SavedOrder => classified
-                    .OrderBy(c => c.SavedOrder)
-                    .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
+            IEnumerable<(int Index, string Name, DesktopIconClassification Info, int SavedOrder)> ordered = useLockedMasterOrder
+                ? classified.OrderBy(c => c.SavedOrder).ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+                : profile.IconSortOrder switch
+                {
+                    DesktopIconSortOrder.SavedOrder => classified
+                        .OrderBy(c => c.SavedOrder)
+                        .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
 
-                DesktopIconSortOrder.NameAscending => classified
-                    .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
+                    DesktopIconSortOrder.NameAscending => classified
+                        .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
 
-                DesktopIconSortOrder.DateNewestFirst => classified
-                    .OrderByDescending(c => c.Info.LastWriteUtc)
-                    .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
+                    DesktopIconSortOrder.DateNewestFirst => classified
+                        .OrderByDescending(c => c.Info.LastWriteUtc)
+                        .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
 
-                DesktopIconSortOrder.TypeThenName => classified
-                    .OrderBy(c => c.Info.Extension, StringComparer.OrdinalIgnoreCase)
-                    .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
+                    DesktopIconSortOrder.TypeThenName => classified
+                        .OrderBy(c => c.Info.Extension, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase),
 
-                _ => classified // SmartCategories & SmartCategoriesColumnPerGroup
-                    .OrderBy(c => c.Info.CategoryOrder)
-                    .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
-            };
+                    _ => classified // SmartCategories & SmartCategoriesColumnPerGroup
+                        .OrderBy(c => c.Info.CategoryOrder)
+                        .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+                };
 
             var orderedList = ordered.ToList();
             var orderedIndices = orderedList.Select(x => x.Index).ToList();
@@ -618,7 +687,8 @@ public static class DisplayLayoutService
             var dy = Math.Max(74, (int)((spacing >> 16) & 0xFFFF));
 
             var autoHidden = IsTaskbarAutoHidden();
-            var newColPerCat = profile.IconSortOrder == DesktopIconSortOrder.SmartCategoriesColumnPerGroup;
+            var newColPerCat = !useLockedMasterOrder &&
+                               profile.IconSortOrder == DesktopIconSortOrder.SmartCategoriesColumnPerGroup;
 
             var gridPoints = ComputeArrangedIconGrid(
                 orderedIndices,
@@ -809,9 +879,11 @@ public static class DisplayLayoutService
 
     public static DisplayLayoutApplyResult ApplyProfile(
         DisplayLayoutProfile profile,
-        IReadOnlyList<DisplayMonitorInfo>? monitors = null)
+        IReadOnlyList<DisplayMonitorInfo>? monitors = null,
+        DisplayLayoutSettings? settings = null)
     {
         var currentMonitors = monitors ?? GetConnectedMonitors();
+        var effectiveSettings = settings ?? LoadSettings();
         var iconsMoved = 0;
         var iconsMatched = 0;
         var windowsRestored = 0;
@@ -819,7 +891,7 @@ public static class DisplayLayoutService
 
         if (profile.RestoreIcons)
         {
-            (iconsMoved, iconsMatched) = RestoreDesktopIcons(profile, currentMonitors);
+            (iconsMoved, iconsMatched) = RestoreDesktopIcons(profile, currentMonitors, effectiveSettings);
         }
 
         if (profile.RestoreWindows)

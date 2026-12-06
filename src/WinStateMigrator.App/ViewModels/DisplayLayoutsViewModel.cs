@@ -11,6 +11,7 @@ namespace WinStateMigrator.App.ViewModels;
 public sealed record IconModeOption(string Label, IconPlacementMode Mode);
 public sealed record IconSizeOption(string Label, DesktopIconSizePreset Preset);
 public sealed record IconSortOption(string Label, DesktopIconSortOrder Order);
+public sealed record ProfileRuleChoice(string Label, string? ProfileId);
 
 public sealed class DisplayProfileItemViewModel : ObservableObject
 {
@@ -71,7 +72,13 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
     private bool _includeWindows = true;
     private bool _autoSwitchOnMonitorChange;
     private bool _autoApplyOnWindowsStartup;
-    private string _statusText = "Save layouts for 1, 2, or 3+ monitor setups, sort by Smart Categories, set icon size, or group icons into folders.";
+    private bool _lockIconOrderAcrossMonitors;
+    private List<string> _lockedMasterIconOrder = [];
+    private ProfileRuleChoice? _selectedProfileFor1Screen;
+    private ProfileRuleChoice? _selectedProfileFor2Screens;
+    private ProfileRuleChoice? _selectedProfileFor3Screens;
+    private bool _suppressSettingsSave;
+    private string _statusText = "Save layouts for 1, 2, or 3+ monitor setups, assign which profile runs for 1/2/3 screens, or lock icon order across monitors.";
     private DisplayProfileItemViewModel? _selectedProfile;
 
     public DisplayLayoutsViewModel(MainViewModel shell)
@@ -84,6 +91,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
 
         ConnectedMonitors = [];
         Profiles = [];
+        ProfileRuleChoices = [];
 
         RefreshMonitorsCommand = new RelayCommand(RefreshMonitors);
         SaveCurrentProfileCommand = new AsyncRelayCommand(SaveCurrentProfileAsync, () => !_shell.IsBusy && !string.IsNullOrWhiteSpace(NewProfileName), _shell.HandleUnhandledError);
@@ -93,9 +101,10 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         GroupIntoFoldersCommand = new AsyncRelayCommand(GroupIntoFoldersAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
         UngroupFoldersCommand = new AsyncRelayCommand(UngroupFoldersAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
         SmartLookupIconsCommand = new AsyncRelayCommand(SmartLookupAndArrangeAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
+        CaptureLockedOrderCommand = new AsyncRelayCommand(CaptureLockedIconOrderAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
 
         RefreshMonitors();
-        ReloadSavedProfiles();
+        LoadSettingsAndProfiles();
 
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.SessionSwitch += OnSessionSwitch;
@@ -103,6 +112,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<DisplayMonitorInfo> ConnectedMonitors { get; }
     public ObservableCollection<DisplayProfileItemViewModel> Profiles { get; }
+    public ObservableCollection<ProfileRuleChoice> ProfileRuleChoices { get; }
 
     public RelayCommand RefreshMonitorsCommand { get; }
     public AsyncRelayCommand SaveCurrentProfileCommand { get; }
@@ -112,6 +122,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand GroupIntoFoldersCommand { get; }
     public AsyncRelayCommand UngroupFoldersCommand { get; }
     public AsyncRelayCommand SmartLookupIconsCommand { get; }
+    public AsyncRelayCommand CaptureLockedOrderCommand { get; }
 
     public string NewProfileName
     {
@@ -151,9 +162,68 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _autoSwitchOnMonitorChange, value))
             {
+                PersistSettings();
                 StatusText = value
-                    ? "Auto-Switch ARMED: plugging or unplugging a monitor will automatically apply the matching saved layout."
+                    ? "Auto-Switch ARMED: plugging or unplugging a monitor will automatically apply your assigned profile."
                     : "Auto-Switch paused. You can still apply any profile manually with 1 click.";
+            }
+        }
+    }
+
+    public bool LockIconOrderAcrossMonitors
+    {
+        get => _lockIconOrderAcrossMonitors;
+        set
+        {
+            if (SetProperty(ref _lockIconOrderAcrossMonitors, value))
+            {
+                if (value && _lockedMasterIconOrder.Count == 0 && !_suppressSettingsSave)
+                {
+                    _ = CaptureLockedIconOrderAsync();
+                }
+                else
+                {
+                    PersistSettings();
+                    StatusText = value
+                        ? $"Icon Order LOCKED ({_lockedMasterIconOrder.Count} icons): icons will always keep the exact same order across any monitor."
+                        : "Icon Order unlocked — profiles will use their own sort rule.";
+                }
+            }
+        }
+    }
+
+    public ProfileRuleChoice? SelectedProfileFor1Screen
+    {
+        get => _selectedProfileFor1Screen;
+        set
+        {
+            if (SetProperty(ref _selectedProfileFor1Screen, value))
+            {
+                PersistSettings();
+            }
+        }
+    }
+
+    public ProfileRuleChoice? SelectedProfileFor2Screens
+    {
+        get => _selectedProfileFor2Screens;
+        set
+        {
+            if (SetProperty(ref _selectedProfileFor2Screens, value))
+            {
+                PersistSettings();
+            }
+        }
+    }
+
+    public ProfileRuleChoice? SelectedProfileFor3Screens
+    {
+        get => _selectedProfileFor3Screens;
+        set
+        {
+            if (SetProperty(ref _selectedProfileFor3Screens, value))
+            {
+                PersistSettings();
             }
         }
     }
@@ -208,6 +278,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         GroupIntoFoldersCommand.RaiseCanExecuteChanged();
         UngroupFoldersCommand.RaiseCanExecuteChanged();
         SmartLookupIconsCommand.RaiseCanExecuteChanged();
+        CaptureLockedOrderCommand.RaiseCanExecuteChanged();
     }
 
     public void RefreshMonitors()
@@ -228,14 +299,92 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void ReloadSavedProfiles()
+    private void LoadSettingsAndProfiles()
     {
+        _suppressSettingsSave = true;
+        try
+        {
+            var settings = DisplayLayoutService.LoadSettings();
+            _autoSwitchOnMonitorChange = settings.AutoSwitchOnMonitorChange;
+            _lockIconOrderAcrossMonitors = settings.LockIconOrderAcrossMonitors;
+            _lockedMasterIconOrder = settings.LockedMasterIconOrder.ToList();
+            OnPropertyChanged(nameof(AutoSwitchOnMonitorChange));
+            OnPropertyChanged(nameof(LockIconOrderAcrossMonitors));
+
+            ReloadSavedProfiles(settings);
+        }
+        finally
+        {
+            _suppressSettingsSave = false;
+        }
+    }
+
+    private void ReloadSavedProfiles(DisplayLayoutSettings? existingSettings = null)
+    {
+        var settings = existingSettings ?? DisplayLayoutService.LoadSettings();
         var loaded = DisplayLayoutService.LoadProfiles();
         Profiles.Clear();
+        ProfileRuleChoices.Clear();
+        ProfileRuleChoices.Add(new ProfileRuleChoice("(Auto-Detect)", null));
+
         foreach (var p in loaded.OrderByDescending(x => x.MonitorCount).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
         {
             Profiles.Add(new DisplayProfileItemViewModel(p));
+            ProfileRuleChoices.Add(new ProfileRuleChoice($"{p.Name} ({p.MonitorCount} scr)", p.Id));
         }
+
+        _suppressSettingsSave = true;
+        try
+        {
+            SelectedProfileFor1Screen = FindRuleChoice(settings.ProfileIdByMonitorCount, 1);
+            SelectedProfileFor2Screens = FindRuleChoice(settings.ProfileIdByMonitorCount, 2);
+            SelectedProfileFor3Screens = FindRuleChoice(settings.ProfileIdByMonitorCount, 3);
+        }
+        finally
+        {
+            _suppressSettingsSave = false;
+        }
+    }
+
+    private ProfileRuleChoice FindRuleChoice(Dictionary<int, string> map, int monitorCount)
+    {
+        if (map.TryGetValue(monitorCount, out var id) && !string.IsNullOrWhiteSpace(id))
+        {
+            var match = ProfileRuleChoices.FirstOrDefault(c => string.Equals(c.ProfileId, id, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) return match;
+        }
+        return ProfileRuleChoices[0];
+    }
+
+    private void PersistSettings()
+    {
+        if (_suppressSettingsSave) return;
+
+        var map = new Dictionary<int, string>();
+        if (!string.IsNullOrWhiteSpace(SelectedProfileFor1Screen?.ProfileId)) map[1] = SelectedProfileFor1Screen.ProfileId!;
+        if (!string.IsNullOrWhiteSpace(SelectedProfileFor2Screens?.ProfileId)) map[2] = SelectedProfileFor2Screens.ProfileId!;
+        if (!string.IsNullOrWhiteSpace(SelectedProfileFor3Screens?.ProfileId)) map[3] = SelectedProfileFor3Screens.ProfileId!;
+
+        DisplayLayoutService.SaveSettings(new DisplayLayoutSettings(
+            ProfileIdByMonitorCount: map,
+            LockIconOrderAcrossMonitors: LockIconOrderAcrossMonitors,
+            LockedMasterIconOrder: _lockedMasterIconOrder,
+            AutoSwitchOnMonitorChange: AutoSwitchOnMonitorChange));
+    }
+
+    private async Task CaptureLockedIconOrderAsync()
+    {
+        var icons = await Task.Run(DisplayLayoutService.CaptureDesktopIcons);
+        // Capture current visual reading order (left-to-right columns, top-to-bottom within each column)
+        _lockedMasterIconOrder = icons
+            .OrderBy(i => i.ScreenX / 60)
+            .ThenBy(i => i.ScreenY)
+            .Select(i => i.Name)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        PersistSettings();
+        StatusText = $"Locked current icon order ({_lockedMasterIconOrder.Count} icons) — icons will keep this exact order whenever moved across monitors.";
     }
 
     private async Task SaveCurrentProfileAsync()
@@ -448,7 +597,8 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
                 }
 
                 var savedProfiles = DisplayLayoutService.LoadProfiles();
-                var match = DisplayLayoutService.FindBestMatchingProfile(savedProfiles, poll2);
+                var settings = DisplayLayoutService.LoadSettings();
+                var match = DisplayLayoutService.FindBestMatchingProfile(savedProfiles, poll2, settings);
                 if (match is null)
                 {
                     return;
@@ -457,7 +607,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
                 _isAutoApplying = true;
                 try
                 {
-                    var result = DisplayLayoutService.ApplyProfile(match, poll2);
+                    var result = DisplayLayoutService.ApplyProfile(match, poll2, settings);
                     _lastAppliedTopologySig = sig2;
                     _lastAutoApplyUtc = DateTimeOffset.UtcNow;
 

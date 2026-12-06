@@ -138,6 +138,35 @@ public sealed class DisplayLayoutTests : IDisposable
         Assert.True(twoCats[2].ScreenX > twoCats[0].ScreenX);
     }
 
+    [Fact]
+    public void FindBestMatchingProfile_ExplicitMonitorCountRuleTakesPriorityOverTopology()
+    {
+        var mon1 = new DisplayMonitorInfo(1, @"\\.\DISPLAY1", true, 0, 0, 2560, 1440, 0, 0, 2560, 1400);
+        var mon2 = new DisplayMonitorInfo(2, @"\\.\DISPLAY2", false, 2560, 0, 1920, 1080, 2560, 0, 1920, 1040);
+        var twoMonitors = new[] { mon1, mon2 };
+
+        var autoMatch = new DisplayLayoutProfile(
+            "auto-2", "Auto 2", 2,
+            DisplayLayoutService.BuildExactTopologySignature(twoMonitors),
+            DisplayLayoutService.BuildResolutionSignature(twoMonitors),
+            IconPlacementMode.ExactSavedPositions, 1, true, true, [], [], DateTimeOffset.UtcNow);
+
+        var preferredCustom = new DisplayLayoutProfile(
+            "custom-2", "My Preferred Dual Profile", 2,
+            "different-sig", "different-res",
+            IconPlacementMode.ArrangeOnTargetMonitor, 2, true, true, [], [], DateTimeOffset.UtcNow.AddDays(-1));
+
+        var settings = new DisplayLayoutSettings(
+            ProfileIdByMonitorCount: new Dictionary<int, string> { [2] = "custom-2" },
+            LockIconOrderAcrossMonitors: true,
+            LockedMasterIconOrder: ["Recycle Bin", "Steam", "Discord"],
+            AutoSwitchOnMonitorChange: true);
+
+        var chosen = DisplayLayoutService.FindBestMatchingProfile([autoMatch, preferredCustom], twoMonitors, settings);
+        Assert.NotNull(chosen);
+        Assert.Equal("custom-2", chosen.Id);
+    }
+
     public void Dispose()
     {
         try

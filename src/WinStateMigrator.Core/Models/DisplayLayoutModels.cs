@@ -90,3 +90,9 @@ public sealed record DesktopFolderGroupSummary(
     int FilesMoved,
     int FoldersCreated,
     string Message);
+
+public sealed record DisplayLayoutSettings(
+    Dictionary<int, string> ProfileIdByMonitorCount,
+    bool LockIconOrderAcrossMonitors,
+    IReadOnlyList<string> LockedMasterIconOrder,
+    bool AutoSwitchOnMonitorChange);

@@ -25,10 +25,11 @@ public partial class App : Application
                 await Task.Delay(3000); // Wait for Explorer desktop & monitors to finish initializing
                 var monitors = Core.Services.DisplayLayoutService.GetConnectedMonitors();
                 var profiles = Core.Services.DisplayLayoutService.LoadProfiles();
-                var match = Core.Services.DisplayLayoutService.FindBestMatchingProfile(profiles, monitors);
+                var settings = Core.Services.DisplayLayoutService.LoadSettings();
+                var match = Core.Services.DisplayLayoutService.FindBestMatchingProfile(profiles, monitors, settings);
                 if (match is not null)
                 {
-                    Core.Services.DisplayLayoutService.ApplyProfile(match, monitors);
+                    Core.Services.DisplayLayoutService.ApplyProfile(match, monitors, settings);
                 }
             }
             catch
