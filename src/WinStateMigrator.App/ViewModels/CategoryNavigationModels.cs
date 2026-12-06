@@ -14,7 +14,8 @@ public enum NavSectionKind
     SystemSpeed,
     Win11Debloat,
     FullTools,
-    ActivityLog
+    ActivityLog,
+    Settings
 }
 
 public enum WorkspaceLayoutMode

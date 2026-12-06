@@ -65,6 +65,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         DriverUpdates = new DriverUpdatesViewModel(this);
         SystemSpeed = new SystemSpeedViewModel(this);
         Win11Debloat = new Win11DebloatViewModel(this);
+        Settings = new SettingsViewModel(this);
         _selectedLayoutMode = LayoutModeOptions[0];
 
         CategorySections =
@@ -87,10 +88,25 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             new("SystemSpeed", "System Speed", "CCleaner-style junk cleaner, Startup Apps manager, and hidden Windows 11 speed/gaming tweaks", NavSectionKind.SystemSpeed),
             new("Win11Debloat", "Win11 Debloat", "1-click safe Windows 11 debloat: Copilot, OneDrive, telemetry, ads, background apps & bloatware", NavSectionKind.Win11Debloat),
             new("FullSnapshotTools", "Full Snapshot & Apps", "Multi-category backup/restore, Dry-Run Diff Preview, Winget app reinstall & Watch Mode", NavSectionKind.FullTools),
-            new("ActivityLog", "Activity Log", "Complete timestamped audit log of scans, backups, restores & file moves", NavSectionKind.ActivityLog)
+            new("ActivityLog", "Activity Log", "Complete timestamped audit log of scans, backups, restores & file moves", NavSectionKind.ActivityLog),
+            new("Settings", "Settings", "Startup with Windows, automatic GitHub updates, backup defaults, RGB/AIO LCD & driver preferences", NavSectionKind.Settings)
         ];
 
-        _selectedSection = CategorySections[0];
+        var startupCfg = AppSettingsService.Load();
+        _isTerminalExpanded = startupCfg.ShowTerminalOnStartup;
+        Backup.UseZstdCompression = startupCfg.UseZstdByDefault;
+        Backup.VerifyIntegrity = startupCfg.VerifyHashesByDefault;
+        if (!string.IsNullOrWhiteSpace(startupCfg.DefaultBackupFolder))
+        {
+            Backup.DestinationPath = startupCfg.DefaultBackupFolder;
+        }
+        DriverUpdates.CreateRestorePointBeforeInstall = startupCfg.CreateRestorePointBeforeDrivers;
+
+        var defaultNav = CategorySections.Concat(ToolSections)
+            .FirstOrDefault(s => s.Key.Equals(startupCfg.DefaultStartupSectionKey, StringComparison.OrdinalIgnoreCase))
+            ?? CategorySections[0];
+
+        _selectedSection = defaultNav;
         _selectedSection.IsSelected = true;
 
         SelectSectionCommand = new RelayCommand(param =>
@@ -220,6 +236,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public DriverUpdatesViewModel DriverUpdates { get; }
     public SystemSpeedViewModel SystemSpeed { get; }
     public Win11DebloatViewModel Win11Debloat { get; }
+    public SettingsViewModel Settings { get; }
     public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
     public ObservableCollection<TerminalLineItemViewModel> TerminalLines { get; }
     public ObservableCollection<NavSectionItem> CategorySections { get; }
@@ -286,6 +303,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsWin11DebloatView));
                 OnPropertyChanged(nameof(IsFullToolsView));
                 OnPropertyChanged(nameof(IsActivityLogView));
+                OnPropertyChanged(nameof(IsSettingsView));
                 OnPropertyChanged(nameof(ShowDrivePicker));
                 OnPropertyChanged(nameof(IsGameSavesCategory));
         OnPropertyChanged(nameof(ActiveBackupCategory));
@@ -304,6 +322,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 else if (_selectedSection.Kind == NavSectionKind.DriverUpdates)
                 {
                     DriverUpdates.OnSectionActivated();
+                }
+                else if (_selectedSection.Kind == NavSectionKind.Settings)
+                {
+                    Settings.RefreshRgbProfileChoices();
                 }
             }
         }
@@ -335,6 +357,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsWin11DebloatView => SelectedSection.Kind == NavSectionKind.Win11Debloat;
     public bool IsFullToolsView => SelectedSection.Kind == NavSectionKind.FullTools;
     public bool IsActivityLogView => SelectedSection.Kind == NavSectionKind.ActivityLog;
+    public bool IsSettingsView => SelectedSection.Kind == NavSectionKind.Settings;
     public bool ShowDrivePicker => IsCategoryView && IsCategoryBackupMode && SelectedSection.SupportsDrivePicker;
     public bool IsGameSavesCategory => IsCategoryView && SelectedSection.Key.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase);
 
@@ -414,6 +437,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 DriverUpdates.RefreshCommandStates();
                 SystemSpeed.RefreshCommandStates();
                 Win11Debloat.RefreshCommandStates();
+                Settings.RefreshCommandStates();
                 RefreshActiveCategoryCommands();
             }
         }
@@ -633,11 +657,47 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 tagHex,
                 textHex));
 
-            while (TerminalLines.Count > 600)
+            var maxLines = Math.Clamp(AppSettingsService.Load().MaxTerminalLines, 100, 10000);
+            while (TerminalLines.Count > maxLines)
             {
                 TerminalLines.RemoveAt(0);
             }
         });
+    }
+
+    public async Task RunPostLaunchTasksAsync(bool isWindowsAutoStart)
+    {
+        try
+        {
+            await Task.Delay(1200);
+
+            if (isWindowsAutoStart)
+            {
+                try
+                {
+                    var dlSettings = DisplayLayoutService.LoadSettings();
+                    if (DisplayLayoutService.IsStartupAutoApplyEnabled())
+                    {
+                        var monitors = DisplayLayoutService.GetConnectedMonitors();
+                        var profiles = DisplayLayoutService.LoadProfiles();
+                        var match = DisplayLayoutService.FindBestMatchingProfile(profiles, monitors, dlSettings);
+                        if (match is not null)
+                        {
+                            DisplayLayoutService.ApplyProfile(match, monitors, dlSettings);
+                            LiveTerminalBus.Success($"Applied startup Display Layout profile '{match.Name}'.");
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            await RgbLighting.RunStartupHardwareActionsAsync();
+            await Settings.CheckAndRunAutoUpdateAsync(isAutomaticLaunchCheck: true);
+        }
+        catch (Exception ex)
+        {
+            LiveTerminalBus.Warn($"Post-launch startup check note: {ex.Message}");
+        }
     }
 
     public void HandleUnhandledError(Exception ex)

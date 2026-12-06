@@ -192,6 +192,7 @@ public sealed class DriverUpdatesViewModel : ObservableObject
     public void OnSectionActivated()
     {
         if (_hasAutoScanned || _main.IsBusy) return;
+        if (!AppSettingsService.Load().AutoScanDriversAndRgbOnTabOpen) return;
         _hasAutoScanned = true;
         _ = ScanAndCheckUpdatesAsync();
     }

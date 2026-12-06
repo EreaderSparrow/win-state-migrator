@@ -89,9 +89,22 @@ public partial class App : Application
             return;
         }
 
+        var isAutoStart = e.Args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
+        var appSettings = Core.Services.AppSettingsService.Load();
+
         var mainWindow = new MainWindow();
+        if (isAutoStart && appSettings.StartMinimizedOnBoot)
+        {
+            mainWindow.WindowState = WindowState.Minimized;
+        }
+
         MainWindow = mainWindow;
         mainWindow.Show();
+
+        if (mainWindow.DataContext is ViewModels.MainViewModel mainVm)
+        {
+            _ = mainVm.RunPostLaunchTasksAsync(isAutoStart);
+        }
     }
 
     private static async Task SaveWindowPngAsync(Window window, string outputPath)

@@ -7,11 +7,17 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>WinStateMigrator.App</RootNamespace>
     <AssemblyName>WinStateMigrator</AssemblyName>
+    <Version>1.5.0</Version>
+    <AssemblyVersion>1.5.0.0</AssemblyVersion>
+    <FileVersion>1.5.0.0</FileVersion>
+    <ApplicationIcon>..\..\assets\WinStateMigrator.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <NoWarn>$(NoWarn);WPF0001</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\WinStateMigrator.Core\WinStateMigrator.Core.csproj" />
+    <Resource Include="..\..\assets\WinStateMigrator.ico" Link="Assets\WinStateMigrator.ico" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(PublishSingleFile)' != 'true'">

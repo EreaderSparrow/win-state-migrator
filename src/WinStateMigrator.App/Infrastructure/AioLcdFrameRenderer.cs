@@ -18,7 +18,8 @@ public sealed record AioLcdRenderOptions(
     bool ShowRamOverlay,
     bool ShowClockOverlay,
     string AccentHex,
-    string CustomTitle);
+    string CustomTitle,
+    bool UseFahrenheit = false);
 
 /// <summary>
 /// Renders crisp AIO watercooler LCD frames (static images, animated GIF frames, and live CPU/GPU temp overlays)
@@ -128,14 +129,14 @@ public static class AioLcdFrameRenderer
 
             if (options.ShowCpuOverlay)
             {
-                var tempStr = telemetry.CpuTempC.HasValue ? $"{telemetry.CpuTempC.Value:0}°C" : "--°C";
+                var tempStr = FormatTemp(telemetry.CpuTempC, options.UseFahrenheit);
                 var loadStr = telemetry.CpuLoadPercent.HasValue ? $"LOAD {telemetry.CpuLoadPercent.Value:0}%" : telemetry.CpuName;
                 cards.Add(("CPU", tempStr, loadStr, accent));
             }
 
             if (options.ShowGpuOverlay)
             {
-                var tempStr = telemetry.GpuTempC.HasValue ? $"{telemetry.GpuTempC.Value:0}°C" : "--°C";
+                var tempStr = FormatTemp(telemetry.GpuTempC, options.UseFahrenheit);
                 var loadStr = telemetry.GpuLoadPercent.HasValue ? $"LOAD {telemetry.GpuLoadPercent.Value:0}%" : telemetry.GpuName;
                 cards.Add(("GPU", tempStr, loadStr, new SolidColorBrush(Color.FromRgb(52, 211, 153))));
             }
@@ -242,6 +243,13 @@ public static class AioLcdFrameRenderer
         }
 
         return output;
+    }
+
+    public static string FormatTemp(float? tempC, bool useFahrenheit)
+    {
+        if (!tempC.HasValue) return useFahrenheit ? "--°F" : "--°C";
+        var val = useFahrenheit ? (tempC.Value * 9f / 5f) + 32f : tempC.Value;
+        return useFahrenheit ? $"{val:0}°F" : $"{val:0}°C";
     }
 
     private static SolidColorBrush ParseBrush(string hex, Color fallback)

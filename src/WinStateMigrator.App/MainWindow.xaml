@@ -4,6 +4,7 @@
         xmlns:vm="clr-namespace:WinStateMigrator.App.ViewModels"
         xmlns:views="clr-namespace:WinStateMigrator.App.Views"
         Title="WinState Migrator — Reinstall-Safe Windows User State &amp; Game Save Utility"
+        Icon="pack://application:,,,/Assets/WinStateMigrator.ico"
         Height="840"
         Width="1360"
         MinHeight="660"
@@ -1454,6 +1455,26 @@
                             </DataGrid.Columns>
                         </DataGrid>
                     </Border>
+                </Grid>
+
+                <!-- =============================================================== -->
+                <!-- VIEW 5: APPLICATION SETTINGS & GITHUB AUTO-UPDATER              -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsSettingsView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="Settings &amp; Preferences" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                        <TextBlock Text="Customize Windows Startup, automatic GitHub updates, backup defaults, RGB/AIO LCD behavior, and diagnostics."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
+
+                    <views:SettingsControl Grid.Row="1" DataContext="{Binding Settings}" />
                 </Grid>
             </Grid>
         </Grid>

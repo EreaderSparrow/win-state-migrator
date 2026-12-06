@@ -423,8 +423,49 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
     public void OnSectionActivated()
     {
         if (_hasAutoInitialized || _main.IsBusy) return;
+        if (!AppSettingsService.Load().AutoScanDriversAndRgbOnTabOpen) return;
         _hasAutoInitialized = true;
         _ = ConnectAndScanAsync();
+    }
+
+    public async Task RunStartupHardwareActionsAsync()
+    {
+        var settings = AppSettingsService.Load();
+
+        // Preload default AIO LCD GIF/image if configured
+        if (!string.IsNullOrWhiteSpace(settings.DefaultAioLcdMediaPath) && File.Exists(settings.DefaultAioLcdMediaPath) && _mediaFrames.Count == 0)
+        {
+            try
+            {
+                var frames = AioLcdFrameRenderer.LoadMediaFrames(settings.DefaultAioLcdMediaPath);
+                if (frames.Count > 0)
+                {
+                    _selectedMediaPath = settings.DefaultAioLcdMediaPath;
+                    _mediaFrames = frames;
+                    SelectedMediaLabel = $"{Path.GetFileName(settings.DefaultAioLcdMediaPath)} ({frames.Count} frame(s))";
+                }
+            }
+            catch { }
+        }
+
+        if (settings.ApplyStartupRgbProfile && !string.IsNullOrWhiteSpace(settings.StartupRgbProfileName))
+        {
+            var match = Profiles.FirstOrDefault(p => p.Name.Equals(settings.StartupRgbProfileName, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
+            {
+                await ConnectAndScanAsync();
+                if (IsConnected)
+                {
+                    SelectedProfile = match;
+                    await ApplySelectedProfileAsync();
+                }
+            }
+        }
+
+        if (settings.AutoStartAioLcdOnLaunch)
+        {
+            await ConnectLcdAsync();
+        }
     }
 
     public void RefreshCommandStates()
@@ -791,14 +832,14 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
 
                     var frames = _mediaFrames;
                     BitmapSource? bg = null;
-                    // Keepalive interval <= 500 ms so USBLCDNew never reverts to factory logo (~2s watchdog)
-                    int delayMs = 450;
+                    int cfgInterval = Math.Clamp(AppSettingsService.Load().AioLcdRefreshIntervalMs, 150, 900);
+                    int delayMs = cfgInterval;
 
                     if (frames.Count > 0)
                     {
                         var entry = frames[frameIndex % frames.Count];
                         bg = entry.Frame;
-                        delayMs = frames.Count > 1 ? Math.Clamp(entry.DelayMs, 50, 500) : 450;
+                        delayMs = frames.Count > 1 ? Math.Clamp(entry.DelayMs, 50, cfgInterval) : cfgInterval;
                         frameIndex++;
                     }
 
@@ -908,6 +949,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         var h = dev?.Height ?? SelectedLcdResolution.Height;
         var baseRot = dev?.BaseRotationDegrees ?? 0;
         var totalRot = (baseRot + LcdRotationDegrees) % 360;
+        var useFahrenheit = AppSettingsService.Load().UseFahrenheitTemps;
 
         return new AioLcdRenderOptions(
             Width: w,
@@ -920,13 +962,15 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
             ShowRamOverlay: ShowRamOverlay,
             ShowClockOverlay: ShowClockOverlay,
             AccentHex: HexColor,
-            CustomTitle: CustomLcdTitle);
+            CustomTitle: CustomLcdTitle,
+            UseFahrenheit: useFahrenheit);
     }
 
     private static string FormatTelemetrySummary(HardwareTelemetrySnapshot t)
     {
-        var cpu = t.CpuTempC.HasValue ? $"{t.CpuTempC.Value:0}°C" : "--°C";
-        var gpu = t.GpuTempC.HasValue ? $"{t.GpuTempC.Value:0}°C" : "--°C";
+        var useF = AppSettingsService.Load().UseFahrenheitTemps;
+        var cpu = AioLcdFrameRenderer.FormatTemp(t.CpuTempC, useF);
+        var gpu = AioLcdFrameRenderer.FormatTemp(t.GpuTempC, useF);
         var ram = t.RamUsedPercent.HasValue ? $"{t.RamUsedPercent.Value:0}%" : "--%";
         return $"Live Sensors:  CPU {cpu}  •  GPU {gpu}  •  RAM {ram}";
     }
