@@ -5,8 +5,9 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
+            <RowDefinition Height="0.95*" MinHeight="235" />
+            <RowDefinition Height="10" />
+            <RowDefinition Height="1.25*" MinHeight="200" />
         </Grid.RowDefinitions>
 
         <!-- Row 0: System Hardware Summary & Top Action Bar -->
@@ -57,16 +58,16 @@
             </Grid>
         </Border>
 
-        <!-- Row 1: Available Official WHQL Driver Updates (Left) + Vendor GPU/Chipset Suites (Right) -->
-        <Grid Grid.Row="1" Margin="0,0,0,10" MaxHeight="205">
+        <!-- Row 1: Spacious, Resizable Official WHQL Driver Updates (Left) + Vendor GPU/Chipset Suites (Right) -->
+        <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="1.35*" />
+                <ColumnDefinition Width="1.45*" />
                 <ColumnDefinition Width="12" />
                 <ColumnDefinition Width="1*" />
             </Grid.ColumnDefinitions>
 
             <!-- Left: Official Windows Update WHQL Hardware Driver Updates -->
-            <Border Grid.Column="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="12">
+            <Border Grid.Column="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,12">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -74,52 +75,79 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <TextBlock Grid.Row="0" Text="Available Official WHQL Driver Updates (Microsoft Hardware Catalog)"
-                               FontWeight="SemiBold" FontSize="12.5" Foreground="#F3F4F6" Margin="0,0,0,6" />
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="Select All"
+                                    Command="{Binding SelectAllUpdatesCommand}"
+                                    Background="#232938"
+                                    BorderBrush="#364055"
+                                    FontSize="11"
+                                    Padding="8,3"
+                                    Margin="0,0,6,0" />
+                            <Button Content="Clear"
+                                    Command="{Binding ClearAllUpdatesCommand}"
+                                    Background="#232938"
+                                    BorderBrush="#364055"
+                                    FontSize="11"
+                                    Padding="8,3" />
+                        </StackPanel>
+                        <TextBlock Text="Available Official WHQL Driver Updates (Microsoft Hardware Catalog)"
+                                   FontWeight="SemiBold" FontSize="13" Foreground="#F3F4F6" VerticalAlignment="Center" />
+                    </DockPanel>
 
                     <ListBox Grid.Row="1"
                              ItemsSource="{Binding PendingUpdates}"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             ScrollViewer.CanContentScroll="False"
                              Background="#141822"
                              BorderBrush="#2D3444"
                              BorderThickness="1"
-                             MinHeight="82">
+                             Padding="4">
                         <ListBox.ItemTemplate>
                             <DataTemplate DataType="{x:Type vm:SelectablePendingDriverUpdate}">
-                                <DockPanel Margin="4,3">
-                                    <CheckBox DockPanel.Dock="Left" IsChecked="{Binding IsSelected}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Info.DriverVerDateText}" FontSize="11" Foreground="#34D399" VerticalAlignment="Center" Margin="8,0,0,0" />
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding Info.Title}" FontWeight="SemiBold" FontSize="12" Foreground="#F9FAFB" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock FontSize="11" Foreground="#9CA3AF">
-                                            <Run Text="{Binding Info.CategoryLabel, Mode=OneWay}" />
-                                            <Run Text=" • " />
-                                            <Run Text="{Binding Info.Manufacturer, Mode=OneWay}" />
-                                        </TextBlock>
-                                    </StackPanel>
-                                </DockPanel>
+                                <Border Background="#1B2130" BorderBrush="#2B3347" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,5">
+                                    <DockPanel>
+                                        <CheckBox DockPanel.Dock="Left"
+                                                  IsChecked="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,0,10,0" />
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Info.Title}" FontWeight="SemiBold" FontSize="12.5" Foreground="#F9FAFB" TextWrapping="Wrap" />
+                                            <TextBlock FontSize="11.5" Margin="0,3,0,0">
+                                                <Run Text="{Binding Info.CategoryLabel, Mode=OneWay}" Foreground="#9CA3AF" />
+                                                <Run Text=" • " Foreground="#6B7280" />
+                                                <Run Text="{Binding Info.Manufacturer, Mode=OneWay}" Foreground="#9CA3AF" />
+                                                <Run Text="   |   Before: " Foreground="#6B7280" />
+                                                <Run Text="{Binding Info.BeforeSummary, Mode=OneWay}" Foreground="#CBD5E1" />
+                                                <Run Text="  →  After: " Foreground="#60A5FA" FontWeight="SemiBold" />
+                                                <Run Text="{Binding Info.AfterSummary, Mode=OneWay}" Foreground="#34D399" FontWeight="SemiBold" />
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <DockPanel Grid.Row="2" Margin="0,8,0,0">
+                    <DockPanel Grid.Row="2" Margin="0,10,0,0">
                         <Button DockPanel.Dock="Right"
-                                Content="Download &amp; Install Selected"
+                                Content="{Binding InstallButtonLabel}"
                                 Command="{Binding InstallSelectedUpdatesCommand}"
                                 Background="#2563EB"
                                 Foreground="#FFFFFF"
                                 BorderBrush="#60A5FA"
                                 FontWeight="SemiBold"
-                                Padding="14,6" />
+                                Padding="16,7" />
                         <CheckBox Content="Create System Restore Point first"
                                   IsChecked="{Binding CreateRestorePointBeforeInstall}"
-                                  FontSize="11.5"
+                                  FontSize="12"
                                   VerticalAlignment="Center" />
                     </DockPanel>
                 </Grid>
             </Border>
 
             <!-- Right: Official GPU / CPU / Chipset Vendor Suites -->
-            <Border Grid.Column="2" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="12">
+            <Border Grid.Column="2" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,12">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -127,13 +155,13 @@
                     </Grid.RowDefinitions>
 
                     <TextBlock Grid.Row="0" Text="Official GPU &amp; Chipset Vendor Updaters (Game-Ready / Latest)"
-                               FontWeight="SemiBold" FontSize="12.5" Foreground="#F3F4F6" Margin="0,0,0,6" />
+                               FontWeight="SemiBold" FontSize="13" Foreground="#F3F4F6" Margin="0,0,0,8" />
 
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                         <ItemsControl ItemsSource="{Binding VendorTools}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Background="#141822" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,6">
+                                    <Border Background="#141822" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="6" Padding="11,9" Margin="0,0,0,7">
                                         <DockPanel>
                                             <Button DockPanel.Dock="Right"
                                                     Content="{Binding ActionLabel}"
@@ -142,12 +170,12 @@
                                                     Background="#252C3B"
                                                     BorderBrush="#4B5563"
                                                     FontSize="11.5"
-                                                    Padding="10,5"
-                                                    Margin="8,0,0,0"
+                                                    Padding="11,6"
+                                                    Margin="10,0,0,0"
                                                     VerticalAlignment="Center" />
                                             <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12" Foreground="#F9FAFB" />
-                                                <TextBlock Text="{Binding TargetHardware}" FontSize="11" Foreground="#60A5FA" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12.5" Foreground="#F9FAFB" />
+                                                <TextBlock Text="{Binding TargetHardware}" FontSize="11.5" Foreground="#60A5FA" TextTrimming="CharacterEllipsis" Margin="0,2,0,2" />
                                                 <TextBlock Text="{Binding Description}" FontSize="11" Foreground="#9CA3AF" TextWrapping="Wrap" />
                                             </StackPanel>
                                         </DockPanel>
@@ -160,8 +188,26 @@
             </Border>
         </Grid>
 
-        <!-- Row 2: Complete Physical Hardware & Installed Driver Inventory -->
-        <Border Grid.Row="2" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="12">
+        <!-- Row 2: Drag Handle / GridSplitter so user can resize Top WHQL Box vs Bottom Hardware Table -->
+        <GridSplitter Grid.Row="2"
+                      Height="10"
+                      HorizontalAlignment="Stretch"
+                      VerticalAlignment="Center"
+                      ResizeDirection="Rows"
+                      ResizeBehavior="PreviousAndNext"
+                      Background="Transparent"
+                      ToolTip="Drag up or down to resize the WHQL Updates panel">
+            <GridSplitter.Template>
+                <ControlTemplate TargetType="GridSplitter">
+                    <Border Background="Transparent">
+                        <Border Width="54" Height="4" CornerRadius="2" Background="#374151" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </GridSplitter.Template>
+        </GridSplitter>
+
+        <!-- Row 3: Complete Hardware & Driver Inventory with Tickboxes + Before/After Version & Date -->
+        <Border Grid.Row="3" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="12">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -179,7 +225,7 @@
                             VerticalAlignment="Center" />
                     <TextBox DockPanel.Dock="Right"
                              Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
-                             MinWidth="180"
+                             MinWidth="190"
                              VerticalAlignment="Center"
                              Margin="8,0,0,0"
                              ToolTip="Filter by device name, vendor, or version" />
@@ -208,7 +254,7 @@
                 <DataGrid Grid.Row="1"
                           ItemsSource="{Binding FilteredDrivers}"
                           AutoGenerateColumns="False"
-                          IsReadOnly="True"
+                          CanUserAddRows="False"
                           HeadersVisibility="Column"
                           GridLinesVisibility="Horizontal"
                           RowHeaderWidth="0"
@@ -219,12 +265,56 @@
                           BorderBrush="#2D3444"
                           BorderThickness="1">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Hardware Component" Binding="{Binding DeviceName}" Width="2*" />
-                        <DataGridTextColumn Header="Category" Binding="{Binding CategoryLabel}" Width="140" />
-                        <DataGridTextColumn Header="Driver Provider" Binding="{Binding DriverProvider}" Width="145" />
-                        <DataGridTextColumn Header="Driver Version" Binding="{Binding DriverVersion}" Width="125" />
-                        <DataGridTextColumn Header="Date" Binding="{Binding DriverDateText}" Width="95" />
-                        <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="165" />
+                        <!-- Tickbox Column -->
+                        <DataGridTemplateColumn Header="✓" Width="42">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate DataType="{x:Type vm:HardwareDriverRowViewModel}">
+                                    <CheckBox IsChecked="{Binding IsSelectedForUpdate, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                              IsEnabled="{Binding CanSelectForUpdate}"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center">
+                                        <CheckBox.Style>
+                                            <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding CanSelectForUpdate}" Value="False">
+                                                        <Setter Property="Opacity" Value="0.22" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </CheckBox.Style>
+                                    </CheckBox>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+
+                        <DataGridTextColumn Header="Hardware Component" Binding="{Binding Info.DeviceName}" IsReadOnly="True" Width="1.9*" />
+                        <DataGridTextColumn Header="Category" Binding="{Binding Info.CategoryLabel}" IsReadOnly="True" Width="135" />
+                        <DataGridTextColumn Header="Before (Current Version &amp; Date)" Binding="{Binding Info.BeforeVersionDateText}" IsReadOnly="True" Width="205" />
+
+                        <!-- After (Available Version & Date) Column -->
+                        <DataGridTemplateColumn Header="After (Available Version &amp; Date)" Width="210" IsReadOnly="True">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate DataType="{x:Type vm:HardwareDriverRowViewModel}">
+                                    <TextBlock Text="{Binding Info.AfterVersionDateText}"
+                                               VerticalAlignment="Center"
+                                               Margin="6,0">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="#6B7280" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Info.HasAvailableUpdate}" Value="True">
+                                                        <Setter Property="Foreground" Value="#34D399" />
+                                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+
+                        <DataGridTextColumn Header="Status" Binding="{Binding Info.StatusText}" IsReadOnly="True" Width="155" />
                     </DataGrid.Columns>
                 </DataGrid>
             </Grid>

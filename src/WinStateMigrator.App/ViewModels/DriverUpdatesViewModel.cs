@@ -27,12 +27,52 @@ public sealed class SelectablePendingDriverUpdate : ObservableObject
     }
 }
 
+public sealed class HardwareDriverRowViewModel : ObservableObject
+{
+    private readonly Action<string, bool>? _onSelectionChanged;
+    private bool _isSelectedForUpdate;
+
+    public HardwareDriverRowViewModel(
+        InstalledHardwareDriverInfo info,
+        bool initialSelected,
+        Action<string, bool>? onSelectionChanged)
+    {
+        Info = info;
+        _isSelectedForUpdate = info.HasAvailableUpdate && initialSelected;
+        _onSelectionChanged = onSelectionChanged;
+    }
+
+    public InstalledHardwareDriverInfo Info { get; }
+
+    public bool CanSelectForUpdate => Info.HasAvailableUpdate;
+
+    public bool IsSelectedForUpdate
+    {
+        get => _isSelectedForUpdate;
+        set
+        {
+            if (!CanSelectForUpdate) return;
+            if (SetProperty(ref _isSelectedForUpdate, value) && !string.IsNullOrWhiteSpace(Info.MatchedUpdateId))
+            {
+                _onSelectionChanged?.Invoke(Info.MatchedUpdateId, value);
+            }
+        }
+    }
+
+    public void SetSelectedFromSync(bool selected)
+    {
+        if (!CanSelectForUpdate) return;
+        SetProperty(ref _isSelectedForUpdate, selected, nameof(IsSelectedForUpdate));
+    }
+}
+
 public sealed class DriverUpdatesViewModel : ObservableObject
 {
     private readonly MainViewModel _main;
     private readonly DriverUpdateService _service = new();
-    private readonly List<InstalledHardwareDriverInfo> _allDrivers = [];
+    private readonly List<HardwareDriverRowViewModel> _allDriverRows = [];
     private bool _hasAutoScanned;
+    private bool _syncingSelection;
 
     private string _hardwareHeadline = "Click 'Scan & Check Updates' to inspect GPU, CPU, Motherboard, Sound & Network drivers";
     private string _statusMessage = "100% genuine WHQL Windows Update Hardware Catalog + official AMD / NVIDIA / Intel vendor updaters — zero sketchy third-party driver packs.";
@@ -61,10 +101,12 @@ public sealed class DriverUpdatesViewModel : ObservableObject
         VendorTools = [];
 
         ScanAndCheckUpdatesCommand = new AsyncRelayCommand(ScanAndCheckUpdatesAsync, () => !_main.IsBusy, _main.HandleUnhandledError);
-        InstallSelectedUpdatesCommand = new AsyncRelayCommand(InstallSelectedUpdatesAsync, () => !_main.IsBusy && PendingUpdates.Any(u => u.IsSelected), _main.HandleUnhandledError);
+        InstallSelectedUpdatesCommand = new AsyncRelayCommand(InstallSelectedUpdatesAsync, () => !_main.IsBusy && SelectedUpdateCount > 0, _main.HandleUnhandledError);
         BackupAllDriversCommand = new AsyncRelayCommand(BackupAllDriversAsync, () => !_main.IsBusy, _main.HandleUnhandledError);
         InstallInfFolderCommand = new AsyncRelayCommand(InstallInfFolderAsync, () => !_main.IsBusy, _main.HandleUnhandledError);
         RescanHardwareBusCommand = new AsyncRelayCommand(RescanHardwareBusAsync, () => !_main.IsBusy, _main.HandleUnhandledError);
+        SelectAllUpdatesCommand = new RelayCommand(() => SetAllUpdatesSelected(true), () => !_main.IsBusy && PendingUpdates.Count > 0);
+        ClearAllUpdatesCommand = new RelayCommand(() => SetAllUpdatesSelected(false), () => !_main.IsBusy && PendingUpdates.Count > 0);
         SelectCategoryFilterCommand = new RelayCommand(p =>
         {
             if (p is DriverCategoryFilterOption opt)
@@ -72,7 +114,6 @@ public sealed class DriverUpdatesViewModel : ObservableObject
                 SelectedCategoryFilter = opt;
             }
         });
-        LaunchOrInstallVendorToolCommand = new AsyncRelayCommand(async () => { }, () => false);
         RunVendorToolParamCommand = new RelayCommand(p =>
         {
             if (p is VendorDriverToolInfo tool && !_main.IsBusy)
@@ -82,7 +123,7 @@ public sealed class DriverUpdatesViewModel : ObservableObject
         });
     }
 
-    public ObservableCollection<InstalledHardwareDriverInfo> FilteredDrivers { get; }
+    public ObservableCollection<HardwareDriverRowViewModel> FilteredDrivers { get; }
     public ObservableCollection<SelectablePendingDriverUpdate> PendingUpdates { get; }
     public ObservableCollection<VendorDriverToolInfo> VendorTools { get; }
 
@@ -91,11 +132,18 @@ public sealed class DriverUpdatesViewModel : ObservableObject
     public AsyncRelayCommand BackupAllDriversCommand { get; }
     public AsyncRelayCommand InstallInfFolderCommand { get; }
     public AsyncRelayCommand RescanHardwareBusCommand { get; }
+    public RelayCommand SelectAllUpdatesCommand { get; }
+    public RelayCommand ClearAllUpdatesCommand { get; }
     public RelayCommand SelectCategoryFilterCommand { get; }
-    public AsyncRelayCommand LaunchOrInstallVendorToolCommand { get; }
     public RelayCommand RunVendorToolParamCommand { get; }
 
     public bool IsElevated => _main.IsElevated;
+
+    public int SelectedUpdateCount => PendingUpdates.Count(u => u.IsSelected);
+
+    public string InstallButtonLabel => SelectedUpdateCount > 0
+        ? $"Download & Install Selected ({SelectedUpdateCount})"
+        : "Download & Install Selected";
 
     public string HardwareHeadline
     {
@@ -155,6 +203,59 @@ public sealed class DriverUpdatesViewModel : ObservableObject
         BackupAllDriversCommand.RaiseCanExecuteChanged();
         InstallInfFolderCommand.RaiseCanExecuteChanged();
         RescanHardwareBusCommand.RaiseCanExecuteChanged();
+        SelectAllUpdatesCommand.RaiseCanExecuteChanged();
+        ClearAllUpdatesCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(SelectedUpdateCount));
+        OnPropertyChanged(nameof(InstallButtonLabel));
+    }
+
+    private void SyncSelectionByUpdateId(string updateId, bool isSelected)
+    {
+        if (_syncingSelection) return;
+        _syncingSelection = true;
+        try
+        {
+            foreach (var p in PendingUpdates.Where(u => u.Info.UpdateId.Equals(updateId, StringComparison.OrdinalIgnoreCase)))
+            {
+                p.IsSelected = isSelected;
+            }
+
+            foreach (var r in _allDriverRows.Where(r => string.Equals(r.Info.MatchedUpdateId, updateId, StringComparison.OrdinalIgnoreCase)))
+            {
+                r.SetSelectedFromSync(isSelected);
+            }
+        }
+        finally
+        {
+            _syncingSelection = false;
+        }
+
+        InstallSelectedUpdatesCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(SelectedUpdateCount));
+        OnPropertyChanged(nameof(InstallButtonLabel));
+    }
+
+    private void SetAllUpdatesSelected(bool selected)
+    {
+        _syncingSelection = true;
+        try
+        {
+            foreach (var p in PendingUpdates)
+            {
+                p.IsSelected = selected;
+            }
+
+            foreach (var r in _allDriverRows.Where(r => r.CanSelectForUpdate))
+            {
+                r.SetSelectedFromSync(selected);
+            }
+        }
+        finally
+        {
+            _syncingSelection = false;
+        }
+
+        RefreshCommandStates();
     }
 
     private async Task ScanAndCheckUpdatesAsync()
@@ -173,47 +274,58 @@ public sealed class DriverUpdatesViewModel : ObservableObject
             }
 
             StatusMessage = "Querying Microsoft Windows Update WHQL Hardware Driver Catalog (including Optional Driver Updates)...";
-            List<PendingDriverUpdateInfo> pending = [];
+            List<PendingDriverUpdateInfo> rawPending = [];
             try
             {
-                pending = await _service.SearchWhqlDriverUpdatesAsync(ct);
+                rawPending = await _service.SearchWhqlDriverUpdatesAsync(ct);
             }
             catch (Exception ex)
             {
                 _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Warning, "Drivers", $"Windows Update catalog search warning: {ex.Message}"));
             }
 
+            var (enrichedPending, installed) = await Task.Run(
+                () => DriverUpdateService.EnrichAndScanHardwareDrivers(rawPending),
+                ct);
+
             PendingUpdates.Clear();
-            foreach (var p in pending)
+            foreach (var p in enrichedPending)
             {
                 var item = new SelectablePendingDriverUpdate(p);
-                item.PropertyChanged += (_, _) => InstallSelectedUpdatesCommand.RaiseCanExecuteChanged();
+                item.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(SelectablePendingDriverUpdate.IsSelected))
+                    {
+                        SyncSelectionByUpdateId(item.Info.UpdateId, item.IsSelected);
+                    }
+                };
                 PendingUpdates.Add(item);
             }
             OnPropertyChanged(nameof(HasPendingUpdates));
 
-            var installed = await Task.Run(() => DriverUpdateService.ScanInstalledHardwareDrivers(pending), ct);
-            _allDrivers.Clear();
-            _allDrivers.AddRange(installed);
+            _allDriverRows.Clear();
+            foreach (var d in installed)
+            {
+                _allDriverRows.Add(new HardwareDriverRowViewModel(d, initialSelected: true, SyncSelectionByUpdateId));
+            }
             RebuildFilteredDrivers();
 
             var problemCount = installed.Count(d => d.HealthStatus == DriverHealthStatus.ProblemOrMissing);
-            StatusMessage = pending.Count > 0 || problemCount > 0
-                ? $"Found {pending.Count} available WHQL driver update(s) and {problemCount} device(s) needing attention across {installed.Count} physical hardware components."
-                : $"Scanned {installed.Count} physical hardware components — all WHQL catalog drivers are up to date! Use Vendor Suites on the right for latest Game-Ready GPU/Chipset releases.";
+            StatusMessage = enrichedPending.Count > 0 || problemCount > 0
+                ? $"Found {enrichedPending.Count} available WHQL driver update(s) and {problemCount} device(s) needing attention across {installed.Count} hardware components."
+                : $"Scanned {installed.Count} hardware components — all WHQL catalog drivers are up to date! Use Vendor Suites on the right for latest Game-Ready GPU/Chipset releases.";
 
-            // Update sidebar badge with count of pending driver updates
             var navItem = _main.ToolSections.FirstOrDefault(s => s.Kind == NavSectionKind.DriverUpdates);
             if (navItem is not null)
             {
-                navItem.BadgeText = pending.Count > 0 ? pending.Count.ToString() : string.Empty;
+                navItem.BadgeText = enrichedPending.Count > 0 ? enrichedPending.Count.ToString() : string.Empty;
             }
 
             _main.AppendLog(new AuditLogEntry(
                 DateTimeOffset.UtcNow,
                 AuditSeverity.Success,
                 "Drivers",
-                $"Scanned {installed.Count} hardware devices; {pending.Count} WHQL driver update(s) available."));
+                $"Scanned {installed.Count} hardware devices; {enrichedPending.Count} WHQL driver update(s) available."));
         });
 
         RefreshCommandStates();
@@ -250,7 +362,6 @@ public sealed class DriverUpdatesViewModel : ObservableObject
             }
         });
 
-        // Refresh list after installing
         await ScanAndCheckUpdatesAsync();
     }
 
@@ -263,7 +374,6 @@ public sealed class DriverUpdatesViewModel : ObservableObject
             StatusMessage = msg;
             _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, ok ? AuditSeverity.Success : AuditSeverity.Warning, "Drivers", msg));
 
-            // Refresh detected vendor paths if newly installed
             var summary = await Task.Run(DriverUpdateService.QuerySystemSummary, ct);
             var refreshed = await Task.Run(() => DriverUpdateService.DetectVendorDriverTools(summary), ct);
             VendorTools.Clear();
@@ -330,20 +440,21 @@ public sealed class DriverUpdatesViewModel : ObservableObject
         var cat = SelectedCategoryFilter.Category;
         var q = SearchQuery.Trim();
 
-        var query = _allDrivers.AsEnumerable();
+        var query = _allDriverRows.AsEnumerable();
         if (cat != DriverHardwareCategory.All)
         {
-            query = query.Where(d => d.Category == cat);
+            query = query.Where(r => r.Info.Category == cat);
         }
 
         if (!string.IsNullOrWhiteSpace(q))
         {
-            query = query.Where(d =>
-                d.DeviceName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                d.DriverProvider.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                d.Manufacturer.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                d.DriverVersion.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                d.CategoryLabel.Contains(q, StringComparison.OrdinalIgnoreCase));
+            query = query.Where(r =>
+                r.Info.DeviceName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                r.Info.DriverProvider.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                r.Info.Manufacturer.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                r.Info.DriverVersion.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                r.Info.AfterVersionDateText.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                r.Info.CategoryLabel.Contains(q, StringComparison.OrdinalIgnoreCase));
         }
 
         FilteredDrivers.Clear();

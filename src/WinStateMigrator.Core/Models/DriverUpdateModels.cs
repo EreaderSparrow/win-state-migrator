@@ -28,6 +28,7 @@ public sealed record HardwareSystemSummary(
 
 public sealed record InstalledHardwareDriverInfo(
     string DeviceId,
+    string HardwareId,
     string DeviceName,
     DriverHardwareCategory Category,
     string CategoryLabel,
@@ -40,9 +41,45 @@ public sealed record InstalledHardwareDriverInfo(
     bool IsMicrosoftInbox,
     uint ConfigErrorCode,
     DriverHealthStatus HealthStatus,
-    string StatusText)
+    string StatusText,
+    string? MatchedUpdateId = null,
+    string? AvailableVersion = null,
+    DateTime? AvailableDate = null)
 {
+    public bool HasAvailableUpdate => !string.IsNullOrWhiteSpace(MatchedUpdateId);
+
     public string DriverDateText => DriverDate.HasValue ? DriverDate.Value.ToString("yyyy-MM-dd") : "Unknown";
+
+    public string BeforeVersionDateText
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(DriverVersion) || DriverVersion.Equals("None", StringComparison.OrdinalIgnoreCase) || DriverVersion.Equals("Not Installed", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Not Installed";
+            }
+
+            return DriverDate.HasValue
+                ? $"{DriverVersion}  ({DriverDate.Value:yyyy-MM-dd})"
+                : DriverVersion;
+        }
+    }
+
+    public string AfterVersionDateText
+    {
+        get
+        {
+            if (!HasAvailableUpdate)
+            {
+                return "Up to date";
+            }
+
+            var ver = string.IsNullOrWhiteSpace(AvailableVersion) ? "New WHQL" : AvailableVersion;
+            return AvailableDate.HasValue
+                ? $"{ver}  ({AvailableDate.Value:yyyy-MM-dd})"
+                : ver;
+        }
+    }
 }
 
 public sealed record PendingDriverUpdateInfo(
@@ -51,13 +88,43 @@ public sealed record PendingDriverUpdateInfo(
     string Manufacturer,
     string DriverModel,
     string DriverClass,
+    string DriverHardwareId,
     DriverHardwareCategory Category,
     string CategoryLabel,
+    string AvailableVersion,
     DateTime? DriverVerDate,
     bool IsMandatory,
-    bool RebootRequired)
+    bool RebootRequired,
+    string? CurrentVersion = null,
+    DateTime? CurrentDate = null)
 {
     public string DriverVerDateText => DriverVerDate.HasValue ? DriverVerDate.Value.ToString("yyyy-MM-dd") : "Latest WHQL";
+
+    public string BeforeSummary
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(CurrentVersion))
+            {
+                return "Not Installed";
+            }
+
+            return CurrentDate.HasValue
+                ? $"{CurrentVersion} ({CurrentDate.Value:yyyy-MM-dd})"
+                : CurrentVersion;
+        }
+    }
+
+    public string AfterSummary
+    {
+        get
+        {
+            var ver = string.IsNullOrWhiteSpace(AvailableVersion) ? "Latest WHQL" : AvailableVersion;
+            return DriverVerDate.HasValue
+                ? $"{ver} ({DriverVerDate.Value:yyyy-MM-dd})"
+                : ver;
+        }
+    }
 }
 
 public sealed record VendorDriverToolInfo(

@@ -41,4 +41,46 @@ public sealed class DriverUpdateTests
         Assert.Equal(new DateTime(2026, 10, 23), dt.Value);
         Assert.Null(DriverUpdateService.ParseWmiDate(""));
     }
+
+    [Theory]
+    [InlineData("MediaTek Inc. - Ports - 3.0.1511.0", "3.0.1511.0")]
+    [InlineData("Alienware SoftwareComponent Driver Update (2.11.5.0)", "2.11.5.0")]
+    [InlineData("Microsoft Corporation AudioProcessingObject Driver Update (1.0.4.55794)", "1.0.4.55794")]
+    [InlineData("Generic Hardware Driver Update", "Latest WHQL")]
+    public void ExtractVersionFromTitle_ExtractsExactVersionStrings(string title, string expected)
+    {
+        Assert.Equal(expected, DriverUpdateService.ExtractVersionFromTitle(title));
+    }
+
+    [Fact]
+    public void InstalledHardwareDriverInfo_FormatsBeforeAndAfterColumnsAccurately()
+    {
+        var withUpdate = new InstalledHardwareDriverInfo(
+            DeviceId: @"SWC\VID001&PID0001",
+            HardwareId: @"SWC\VID001&PID0001",
+            DeviceName: "Alienware Component",
+            Category: DriverHardwareCategory.PeripheralsAndOther,
+            CategoryLabel: "Peripherals & Other",
+            DeviceClass: "SOFTWARECOMPONENT",
+            Manufacturer: "Alienware",
+            DriverProvider: "Alienware",
+            DriverVersion: "2.9.2.0",
+            DriverDate: new DateTime(2025, 8, 14),
+            IsSigned: true,
+            IsMicrosoftInbox: false,
+            ConfigErrorCode: 0,
+            HealthStatus: DriverHealthStatus.UpdateAvailable,
+            StatusText: "Update Available",
+            MatchedUpdateId: "u1",
+            AvailableVersion: "2.11.5.0",
+            AvailableDate: new DateTime(2026, 10, 23));
+
+        Assert.True(withUpdate.HasAvailableUpdate);
+        Assert.Equal("2.9.2.0  (2025-08-14)", withUpdate.BeforeVersionDateText);
+        Assert.Equal("2.11.5.0  (2026-10-23)", withUpdate.AfterVersionDateText);
+
+        var upToDate = withUpdate with { MatchedUpdateId = null, AvailableVersion = null, AvailableDate = null };
+        Assert.False(upToDate.HasAvailableUpdate);
+        Assert.Equal("Up to date", upToDate.AfterVersionDateText);
+    }
 }

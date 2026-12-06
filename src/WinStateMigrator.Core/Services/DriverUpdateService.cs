@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Management;
+using System.Text.RegularExpressions;
 using WinStateMigrator.Core.Models;
 
 namespace WinStateMigrator.Core.Services;
@@ -102,8 +103,21 @@ public sealed class DriverUpdateService
         return new HardwareSystemSummary(cpu, mbVendor, mbModel, bios, gpu, gpuVer);
     }
 
-    public static List<InstalledHardwareDriverInfo> ScanInstalledHardwareDrivers(IReadOnlyList<PendingDriverUpdateInfo>? pendingUpdates = null)
+    public static string ExtractVersionFromTitle(string? title)
     {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return "Latest WHQL";
+        }
+
+        var matches = Regex.Matches(title, @"\b\d+\.\d+\.\d+(?:\.\d+)?\b");
+        return matches.Count > 0 ? matches[^1].Value : "Latest WHQL";
+    }
+
+    public static (List<PendingDriverUpdateInfo> EnrichedPending, List<InstalledHardwareDriverInfo> InstalledDrivers) EnrichAndScanHardwareDrivers(
+        IReadOnlyList<PendingDriverUpdateInfo>? rawPending = null)
+    {
+        var pendingList = (rawPending ?? []).ToList();
         var errorByDeviceId = new Dictionary<string, (uint ErrorCode, string Name)>(StringComparer.OrdinalIgnoreCase);
 
         try
@@ -121,23 +135,26 @@ public sealed class DriverUpdateService
         }
         catch { }
 
-        var list = new List<InstalledHardwareDriverInfo>();
-        var seenNamesAndIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // First pass: collect ALL signed drivers (including SWC / SoftwareComponent) so we can resolve exact Before version/date for every WHQL update
+        var rawDrivers = new List<(string DeviceId, string HardwareId, string CompatId, string DeviceName, string DeviceClass, string Manufacturer, string Provider, string Version, DateTime? Date, bool IsSigned)>();
+        var byHwId = new Dictionary<string, (string Version, DateTime? Date, string DeviceName)>(StringComparer.OrdinalIgnoreCase);
 
         try
         {
             using var driverSearcher = new ManagementObjectSearcher(
-                "SELECT DeviceID, DeviceName, DeviceClass, Manufacturer, DriverProviderName, DriverVersion, DriverDate, IsSigned FROM Win32_PnPSignedDriver");
+                "SELECT DeviceID, HardWareID, CompatID, DeviceName, DeviceClass, Manufacturer, DriverProviderName, DriverVersion, DriverDate, IsSigned FROM Win32_PnPSignedDriver");
 
             foreach (ManagementObject drv in driverSearcher.Get())
             {
                 var deviceId = drv["DeviceID"]?.ToString()?.Trim() ?? string.Empty;
+                var hwId = drv["HardWareID"]?.ToString()?.Trim() ?? string.Empty;
+                var compatId = drv["CompatID"]?.ToString()?.Trim() ?? string.Empty;
                 var deviceName = drv["DeviceName"]?.ToString()?.Trim() ?? string.Empty;
                 var deviceClass = drv["DeviceClass"]?.ToString()?.Trim() ?? string.Empty;
                 var manufacturer = drv["Manufacturer"]?.ToString()?.Trim() ?? string.Empty;
                 var provider = drv["DriverProviderName"]?.ToString()?.Trim() ?? string.Empty;
                 var version = drv["DriverVersion"]?.ToString()?.Trim() ?? string.Empty;
-                var rawDate = drv["DriverDate"]?.ToString();
+                var parsedDate = ParseWmiDate(drv["DriverDate"]?.ToString());
                 var isSigned = drv["IsSigned"] is not bool b || b;
 
                 if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(deviceName))
@@ -145,80 +162,186 @@ public sealed class DriverUpdateService
                     continue;
                 }
 
-                if (ShouldExcludeVirtualOrNoiseDevice(deviceId, deviceName, deviceClass, provider))
+                rawDrivers.Add((deviceId, hwId, compatId, deviceName, deviceClass, manufacturer, provider, version, parsedDate, isSigned));
+
+                if (!string.IsNullOrWhiteSpace(hwId) && !string.IsNullOrWhiteSpace(version))
                 {
-                    continue;
+                    byHwId[hwId] = (version, parsedDate, deviceName);
                 }
-
-                uint errCode = 0;
-                if (errorByDeviceId.TryGetValue(deviceId, out var pnpInfo))
+                if (!string.IsNullOrWhiteSpace(compatId) && !string.IsNullOrWhiteSpace(version) && !byHwId.ContainsKey(compatId))
                 {
-                    errCode = pnpInfo.ErrorCode;
-                    if (!string.IsNullOrWhiteSpace(pnpInfo.Name) && pnpInfo.Name.Length > deviceName.Length)
-                    {
-                        deviceName = pnpInfo.Name;
-                    }
+                    byHwId[compatId] = (version, parsedDate, deviceName);
                 }
-
-                // Deduplicate multi-instance identical CPU cores (e.g. 28 logical cores of i7-14700KF)
-                var dedupKey = deviceClass.Equals("PROCESSOR", StringComparison.OrdinalIgnoreCase)
-                    ? $"CPU::{deviceName}"
-                    : deviceId;
-                if (!seenNamesAndIds.Add(dedupKey))
-                {
-                    continue;
-                }
-
-                var category = ClassifyHardware(deviceId, deviceName, deviceClass, manufacturer);
-                var parsedDate = ParseWmiDate(rawDate);
-                var isInbox = provider.Equals("Microsoft", StringComparison.OrdinalIgnoreCase) &&
-                              parsedDate is { Year: 2006, Month: 6 };
-
-                var hasMatchingUpdate = pendingUpdates is not null && pendingUpdates.Any(u =>
-                    (!string.IsNullOrWhiteSpace(u.DriverModel) &&
-                     (deviceName.Contains(u.DriverModel, StringComparison.OrdinalIgnoreCase) ||
-                      u.DriverModel.Contains(deviceName, StringComparison.OrdinalIgnoreCase))) ||
-                    u.Title.Contains(deviceName, StringComparison.OrdinalIgnoreCase));
-
-                DriverHealthStatus health;
-                string statusText;
-
-                if (errCode != 0 || deviceName.Contains("Microsoft Basic Display", StringComparison.OrdinalIgnoreCase))
-                {
-                    health = DriverHealthStatus.ProblemOrMissing;
-                    statusText = errCode != 0 ? $"Driver Error (Code {errCode})" : "Missing GPU Driver (Basic Adapter)";
-                }
-                else if (hasMatchingUpdate)
-                {
-                    health = DriverHealthStatus.UpdateAvailable;
-                    statusText = "WHQL Update Available";
-                }
-                else
-                {
-                    health = DriverHealthStatus.Healthy;
-                    statusText = isInbox ? "Windows Inbox Driver (OK)" : "Installed & Healthy";
-                }
-
-                list.Add(new InstalledHardwareDriverInfo(
-                    DeviceId: deviceId,
-                    DeviceName: deviceName,
-                    Category: category,
-                    CategoryLabel: GetCategoryLabel(category),
-                    DeviceClass: deviceClass,
-                    Manufacturer: string.IsNullOrWhiteSpace(manufacturer) ? provider : manufacturer,
-                    DriverProvider: string.IsNullOrWhiteSpace(provider) ? "Microsoft" : provider,
-                    DriverVersion: string.IsNullOrWhiteSpace(version) ? "Inbox" : version,
-                    DriverDate: parsedDate,
-                    IsSigned: isSigned,
-                    IsMicrosoftInbox: isInbox,
-                    ConfigErrorCode: errCode,
-                    HealthStatus: health,
-                    StatusText: statusText));
             }
         }
         catch { }
 
-        // Also surface any physical PnP devices that have NO signed driver at all (Code 28 "Unknown Device" / PCI Simple Comms Controller)
+        // Enrich pending updates with exact Before (CurrentVersion / CurrentDate)
+        var enrichedPending = new List<PendingDriverUpdateInfo>(pendingList.Count);
+        foreach (var p in pendingList)
+        {
+            string? curVer = p.CurrentVersion;
+            DateTime? curDate = p.CurrentDate;
+
+            if (!string.IsNullOrWhiteSpace(p.DriverHardwareId))
+            {
+                if (byHwId.TryGetValue(p.DriverHardwareId, out var exact))
+                {
+                    curVer = exact.Version;
+                    curDate = exact.Date;
+                }
+                else
+                {
+                    var prefixMatch = rawDrivers.FirstOrDefault(r =>
+                        (!string.IsNullOrWhiteSpace(r.HardwareId) &&
+                         (r.HardwareId.StartsWith(p.DriverHardwareId, StringComparison.OrdinalIgnoreCase) ||
+                          p.DriverHardwareId.StartsWith(r.HardwareId, StringComparison.OrdinalIgnoreCase))) ||
+                        r.DeviceId.StartsWith(p.DriverHardwareId, StringComparison.OrdinalIgnoreCase));
+                    if (!string.IsNullOrWhiteSpace(prefixMatch.Version))
+                    {
+                        curVer = prefixMatch.Version;
+                        curDate = prefixMatch.Date;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(curVer) && !string.IsNullOrWhiteSpace(p.DriverModel))
+            {
+                var modelMatch = rawDrivers.FirstOrDefault(r =>
+                    r.DeviceName.Equals(p.DriverModel, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrWhiteSpace(modelMatch.Version))
+                {
+                    curVer = modelMatch.Version;
+                    curDate = modelMatch.Date;
+                }
+            }
+
+            enrichedPending.Add(p with { CurrentVersion = curVer, CurrentDate = curDate });
+        }
+
+        var list = new List<InstalledHardwareDriverInfo>();
+        var seenNamesAndIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchedUpdateIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var drv in rawDrivers)
+        {
+            var deviceName = drv.DeviceName;
+            uint errCode = 0;
+            if (errorByDeviceId.TryGetValue(drv.DeviceId, out var pnpInfo))
+            {
+                errCode = pnpInfo.ErrorCode;
+                if (!string.IsNullOrWhiteSpace(pnpInfo.Name) && pnpInfo.Name.Length > deviceName.Length)
+                {
+                    deviceName = pnpInfo.Name;
+                }
+            }
+
+            // Match against enrichedPending by HardwareID, CompatID, or exact DriverModel
+            var matchedUpdate = enrichedPending.FirstOrDefault(u =>
+                (!string.IsNullOrWhiteSpace(u.DriverHardwareId) &&
+                 ((!string.IsNullOrWhiteSpace(drv.HardwareId) &&
+                   (drv.HardwareId.Equals(u.DriverHardwareId, StringComparison.OrdinalIgnoreCase) ||
+                    drv.HardwareId.StartsWith(u.DriverHardwareId, StringComparison.OrdinalIgnoreCase) ||
+                    u.DriverHardwareId.StartsWith(drv.HardwareId, StringComparison.OrdinalIgnoreCase))) ||
+                  (!string.IsNullOrWhiteSpace(drv.CompatId) &&
+                   drv.CompatId.Equals(u.DriverHardwareId, StringComparison.OrdinalIgnoreCase)) ||
+                  drv.DeviceId.StartsWith(u.DriverHardwareId, StringComparison.OrdinalIgnoreCase))) ||
+                (!string.IsNullOrWhiteSpace(u.DriverModel) &&
+                 deviceName.Equals(u.DriverModel, StringComparison.OrdinalIgnoreCase)));
+
+            // Keep device if it has an active WHQL update, otherwise apply physical-hardware filter
+            if (matchedUpdate is null && ShouldExcludeVirtualOrNoiseDevice(drv.DeviceId, deviceName, drv.DeviceClass, drv.Provider))
+            {
+                continue;
+            }
+
+            var dedupKey = drv.DeviceClass.Equals("PROCESSOR", StringComparison.OrdinalIgnoreCase)
+                ? $"CPU::{deviceName}"
+                : (matchedUpdate is not null ? $"UPD::{matchedUpdate.UpdateId}" : drv.DeviceId);
+            if (!seenNamesAndIds.Add(dedupKey))
+            {
+                continue;
+            }
+
+            if (matchedUpdate is not null)
+            {
+                matchedUpdateIds.Add(matchedUpdate.UpdateId);
+            }
+
+            var category = matchedUpdate?.Category ?? ClassifyHardware(drv.DeviceId, deviceName, drv.DeviceClass, drv.Manufacturer);
+            var isInbox = drv.Provider.Equals("Microsoft", StringComparison.OrdinalIgnoreCase) &&
+                          drv.Date is { Year: 2006, Month: 6 };
+
+            DriverHealthStatus health;
+            string statusText;
+
+            if (matchedUpdate is not null)
+            {
+                health = DriverHealthStatus.UpdateAvailable;
+                statusText = "Update Available";
+            }
+            else if (errCode != 0 || deviceName.Contains("Microsoft Basic Display", StringComparison.OrdinalIgnoreCase))
+            {
+                health = DriverHealthStatus.ProblemOrMissing;
+                statusText = errCode != 0 ? $"Driver Error (Code {errCode})" : "Missing GPU Driver (Basic Adapter)";
+            }
+            else
+            {
+                health = DriverHealthStatus.Healthy;
+                statusText = isInbox ? "Windows Inbox Driver (OK)" : "Installed & Healthy";
+            }
+
+            list.Add(new InstalledHardwareDriverInfo(
+                DeviceId: drv.DeviceId,
+                HardwareId: drv.HardwareId,
+                DeviceName: deviceName,
+                Category: category,
+                CategoryLabel: GetCategoryLabel(category),
+                DeviceClass: drv.DeviceClass,
+                Manufacturer: string.IsNullOrWhiteSpace(drv.Manufacturer) ? drv.Provider : drv.Manufacturer,
+                DriverProvider: string.IsNullOrWhiteSpace(drv.Provider) ? "Microsoft" : drv.Provider,
+                DriverVersion: string.IsNullOrWhiteSpace(drv.Version) ? "Inbox" : drv.Version,
+                DriverDate: drv.Date,
+                IsSigned: drv.IsSigned,
+                IsMicrosoftInbox: isInbox,
+                ConfigErrorCode: errCode,
+                HealthStatus: health,
+                StatusText: statusText,
+                MatchedUpdateId: matchedUpdate?.UpdateId,
+                AvailableVersion: matchedUpdate?.AvailableVersion,
+                AvailableDate: matchedUpdate?.DriverVerDate));
+        }
+
+        // Surface any remaining WHQL driver updates whose target device is currently unplugged or not yet installed
+        foreach (var unmatched in enrichedPending.Where(u => !matchedUpdateIds.Contains(u.UpdateId)))
+        {
+            var displayName = !string.IsNullOrWhiteSpace(unmatched.DriverModel) &&
+                              !unmatched.DriverModel.Equals(unmatched.Title, StringComparison.OrdinalIgnoreCase)
+                ? $"{unmatched.DriverModel} ({unmatched.Manufacturer})"
+                : unmatched.Title;
+
+            list.Add(new InstalledHardwareDriverInfo(
+                DeviceId: unmatched.DriverHardwareId,
+                HardwareId: unmatched.DriverHardwareId,
+                DeviceName: displayName,
+                Category: unmatched.Category,
+                CategoryLabel: unmatched.CategoryLabel,
+                DeviceClass: unmatched.DriverClass,
+                Manufacturer: unmatched.Manufacturer,
+                DriverProvider: unmatched.Manufacturer,
+                DriverVersion: unmatched.CurrentVersion ?? "Not Installed",
+                DriverDate: unmatched.CurrentDate,
+                IsSigned: true,
+                IsMicrosoftInbox: false,
+                ConfigErrorCode: 0,
+                HealthStatus: DriverHealthStatus.UpdateAvailable,
+                StatusText: "Update Available",
+                MatchedUpdateId: unmatched.UpdateId,
+                AvailableVersion: unmatched.AvailableVersion,
+                AvailableDate: unmatched.DriverVerDate));
+        }
+
+        // Also surface any physical PnP devices that have NO signed driver at all (Code 28 "Unknown Device")
         foreach (var (devId, (errCode, entName)) in errorByDeviceId)
         {
             if (errCode == 0 || seenNamesAndIds.Contains(devId)) continue;
@@ -232,13 +355,14 @@ public sealed class DriverUpdateService
             var category = ClassifyHardware(devId, entName, "UNKNOWN", "Unknown");
             list.Add(new InstalledHardwareDriverInfo(
                 DeviceId: devId,
+                HardwareId: devId,
                 DeviceName: entName,
                 Category: category,
                 CategoryLabel: GetCategoryLabel(category),
                 DeviceClass: "MISSING",
                 Manufacturer: "Missing Driver",
                 DriverProvider: "None",
-                DriverVersion: "None",
+                DriverVersion: "Not Installed",
                 DriverDate: null,
                 IsSigned: false,
                 IsMicrosoftInbox: false,
@@ -247,13 +371,18 @@ public sealed class DriverUpdateService
                 StatusText: errCode == 28 ? "Missing Driver (Code 28)" : $"Hardware Error (Code {errCode})"));
         }
 
-        return list
-            .OrderByDescending(d => d.HealthStatus == DriverHealthStatus.ProblemOrMissing)
-            .ThenByDescending(d => d.HealthStatus == DriverHealthStatus.UpdateAvailable)
+        var sorted = list
+            .OrderByDescending(d => d.HealthStatus == DriverHealthStatus.UpdateAvailable)
+            .ThenByDescending(d => d.HealthStatus == DriverHealthStatus.ProblemOrMissing)
             .ThenBy(d => d.Category)
             .ThenBy(d => d.DeviceName, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        return (enrichedPending, sorted);
     }
+
+    public static List<InstalledHardwareDriverInfo> ScanInstalledHardwareDrivers(IReadOnlyList<PendingDriverUpdateInfo>? pendingUpdates = null) =>
+        EnrichAndScanHardwareDrivers(pendingUpdates).InstalledDrivers;
 
     public static bool ShouldExcludeVirtualOrNoiseDevice(string deviceId, string deviceName, string deviceClass, string provider)
     {
@@ -405,6 +534,8 @@ public sealed class DriverUpdateService
                     string mfg = TryReadString(() => (string)u.DriverManufacturer, "Hardware Vendor");
                     string model = TryReadString(() => (string)u.DriverModel, title);
                     string drvClass = TryReadString(() => (string)u.DriverClass, "Hardware");
+                    string hwId = TryReadString(() => (string)u.DriverHardwareID, string.Empty);
+                    string availVer = ExtractVersionFromTitle(title);
                     DateTime? verDate = null;
                     try
                     {
@@ -419,7 +550,7 @@ public sealed class DriverUpdateService
                     bool reboot = false;
                     try { reboot = (int)u.InstallationBehavior.RebootBehavior > 0; } catch { }
 
-                    var cat = ClassifyHardware("", $"{title} {model}", drvClass, mfg);
+                    var cat = ClassifyHardware(hwId, $"{title} {model}", drvClass, mfg);
                     _cachedWuObjects[id] = u;
 
                     found.Add(new PendingDriverUpdateInfo(
@@ -428,8 +559,10 @@ public sealed class DriverUpdateService
                         Manufacturer: mfg,
                         DriverModel: model,
                         DriverClass: drvClass,
+                        DriverHardwareId: hwId,
                         Category: cat,
                         CategoryLabel: GetCategoryLabel(cat),
+                        AvailableVersion: availVer,
                         DriverVerDate: verDate,
                         IsMandatory: mandatory,
                         RebootRequired: reboot));
