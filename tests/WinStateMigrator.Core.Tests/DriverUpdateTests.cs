@@ -106,4 +106,15 @@ public sealed class DriverUpdateTests
             LiveTerminalBus.LineWritten -= Handler;
         }
     }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80240016), false, "Another driver installer")]
+    [InlineData(unchecked((int)0x80240004), false, "PC restart")]
+    [InlineData(unchecked((int)0x8024200B), true, "PC restart")]
+    [InlineData(unchecked((int)0x800F020B), false, "unplugged")]
+    public void DescribeWuHResult_MapsErrorCodesToClearReasons(int hr, bool rebootPending, string expectedSubstring)
+    {
+        var desc = DriverUpdateService.DescribeWuHResult(hr, rebootPending);
+        Assert.Contains(expectedSubstring, desc, StringComparison.OrdinalIgnoreCase);
+    }
 }

@@ -18,7 +18,24 @@ namespace WinStateMigrator.Core.Services;
 public sealed class DriverUpdateService
 {
     private readonly object _wuLock = new();
+    private dynamic? _wuSession;
     private readonly Dictionary<string, dynamic> _cachedWuObjects = new(StringComparer.OrdinalIgnoreCase);
+
+    private dynamic? GetOrCreateWuSession()
+    {
+        lock (_wuLock)
+        {
+            if (_wuSession is not null)
+            {
+                return _wuSession;
+            }
+
+            var sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session");
+            if (sessionType is null) return null;
+            _wuSession = Activator.CreateInstance(sessionType);
+            return _wuSession;
+        }
+    }
 
     public static string GetCategoryLabel(DriverHardwareCategory category) => category switch
     {
@@ -504,13 +521,7 @@ public sealed class DriverUpdateService
         return await Task.Run(() =>
         {
             var found = new List<PendingDriverUpdateInfo>();
-            var sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session");
-            if (sessionType is null)
-            {
-                return found;
-            }
-
-            dynamic? session = Activator.CreateInstance(sessionType);
+            dynamic? session = GetOrCreateWuSession();
             if (session is null)
             {
                 return found;
@@ -595,42 +606,58 @@ public sealed class DriverUpdateService
             LiveTerminalBus.Success("Pre-update System Restore Point step completed.");
         }
 
-        return await Task.Run(() =>
+        return await Task.Run(async () =>
         {
             var details = new List<string>();
             var selectedIdSet = new HashSet<string>(updateIds, StringComparer.OrdinalIgnoreCase);
 
-            var sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session");
             var collType = Type.GetTypeFromProgID("Microsoft.Update.UpdateColl");
-            if (sessionType is null || collType is null)
+            dynamic? session = GetOrCreateWuSession();
+            if (session is null || collType is null)
             {
                 LiveTerminalBus.Error("Windows Update Agent COM service is unavailable on this machine.");
                 return new DriverInstallBatchResult(0, updateIds.Count, false, ["Windows Update Agent COM service is unavailable."]);
             }
 
-            dynamic? session = Activator.CreateInstance(sessionType);
-            if (session is null)
+            // Reuse IUpdate objects already bound to THIS persistent _wuSession (instant 0s start!).
+            // Fall back to a fresh search only if cache was empty.
+            var matchedUpdates = new List<dynamic>();
+            lock (_wuLock)
             {
-                LiveTerminalBus.Error("Failed to create Microsoft.Update.Session instance.");
-                return new DriverInstallBatchResult(0, updateIds.Count, false, ["Failed to initialize Windows Update session."]);
+                foreach (var id in updateIds)
+                {
+                    if (_cachedWuObjects.TryGetValue(id, out var cachedObj))
+                    {
+                        matchedUpdates.Add(cachedObj);
+                    }
+                }
             }
 
-            // Query fresh IUpdate COM objects inside THIS exact UpdateSession & thread apartment
-            // so wuapi.dll never throws 0x80070057 ("Value does not fall within the expected range.")
-            LiveTerminalBus.Command("wuapi Session.CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver'\")");
-            dynamic searcher = session.CreateUpdateSearcher();
-            searcher.IncludePotentiallySupersededUpdates = false;
-            dynamic searchResult = searcher.Search("IsInstalled=0 and Type='Driver'");
-
-            var matchedUpdates = new List<dynamic>();
-            int totalFound = (int)searchResult.Updates.Count;
-            for (var i = 0; i < totalFound; i++)
+            if (matchedUpdates.Count == 0)
             {
-                dynamic u = searchResult.Updates.Item(i);
-                string id = TryReadString(() => (string)u.Identity.UpdateID, string.Empty);
-                if (!string.IsNullOrWhiteSpace(id) && selectedIdSet.Contains(id))
+                progress?.Report("Refreshing Windows Update driver session...");
+                LiveTerminalBus.Command("wuapi Session.CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver'\")");
+                dynamic searcher = session.CreateUpdateSearcher();
+                searcher.IncludePotentiallySupersededUpdates = false;
+                dynamic searchResult = searcher.Search("IsInstalled=0 and Type='Driver'");
+
+                int totalFound = (int)searchResult.Updates.Count;
+                lock (_wuLock)
                 {
-                    matchedUpdates.Add(u);
+                    _cachedWuObjects.Clear();
+                    for (var i = 0; i < totalFound; i++)
+                    {
+                        dynamic u = searchResult.Updates.Item(i);
+                        string id = TryReadString(() => (string)u.Identity.UpdateID, string.Empty);
+                        if (!string.IsNullOrWhiteSpace(id))
+                        {
+                            _cachedWuObjects[id] = u;
+                            if (selectedIdSet.Contains(id))
+                            {
+                                matchedUpdates.Add(u);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -671,23 +698,39 @@ public sealed class DriverUpdateService
                     }
                     else
                     {
-                        progress?.Report($"{prefix} Downloading {title}...");
-                        LiveTerminalBus.Command($"{prefix} wuapi Download -> {title}");
-
-                        dynamic? dlColl = Activator.CreateInstance(collType);
-                        if (dlColl is null)
+                        for (var dlAttempt = 1; dlAttempt <= 2; dlAttempt++)
                         {
-                            throw new InvalidOperationException("Could not create UpdateColl for download.");
+                            progress?.Report($"{prefix} Downloading {title}" + (dlAttempt > 1 ? " (retry)..." : "..."));
+                            LiveTerminalBus.Command($"{prefix} wuapi Download (Priority=High, Attempt {dlAttempt}) -> {title}");
+
+                            dynamic? dlColl = Activator.CreateInstance(collType);
+                            if (dlColl is null)
+                            {
+                                throw new InvalidOperationException("Could not create UpdateColl for download.");
+                            }
+
+                            dlColl.Add(u);
+                            dynamic downloader = session.CreateUpdateDownloader();
+                            try { downloader.Priority = 3; } catch { } // 3 = dpHigh (prevents BITS background throttling)
+                            downloader.Updates = dlColl;
+                            dynamic dlResult = downloader.Download();
+
+                            int dlCode = 0;
+                            int dlHr = 0;
+                            try { dlCode = (int)dlResult.ResultCode; } catch { }
+                            try { dlHr = (int)dlResult.GetUpdateResult(0).HResult; } catch { try { dlHr = (int)dlResult.HResult; } catch { } }
+
+                            bool dlNow = false;
+                            try { dlNow = (bool)u.IsDownloaded; } catch { }
+
+                            LiveTerminalBus.Output($"{prefix} Download ResultCode={dlCode} (0x{dlHr:X8}) for '{title}'");
+                            if (dlNow) break;
+
+                            if (dlAttempt == 1)
+                            {
+                                await Task.Delay(2000, cancellationToken);
+                            }
                         }
-
-                        dlColl.Add(u);
-                        dynamic downloader = session.CreateUpdateDownloader();
-                        downloader.Updates = dlColl;
-                        dynamic dlResult = downloader.Download();
-
-                        int dlCode = 0;
-                        try { dlCode = (int)dlResult.ResultCode; } catch { }
-                        LiveTerminalBus.Output($"{prefix} Download ResultCode={dlCode} for '{title}'");
                     }
 
                     bool readyToInstall = false;
@@ -696,10 +739,42 @@ public sealed class DriverUpdateService
                     if (!readyToInstall)
                     {
                         failed++;
-                        var msg = $"{prefix} Download incomplete for: {title}";
+                        var msg = $"{prefix} Download incomplete for: {title} (BITS queue busy — click Download & Install again in a moment)";
                         details.Add(msg);
                         LiveTerminalBus.Warn(msg);
                         continue;
+                    }
+
+                    dynamic installer = session.CreateUpdateInstaller();
+
+                    // Check if Windows requires a reboot before further kernel/SWC installations can run
+                    bool rebootRequiredFirst = false;
+                    try { rebootRequiredFirst = (bool)installer.RebootRequiredBeforeInstallation; } catch { }
+                    if (rebootRequiredFirst)
+                    {
+                        anyRebootRequired = true;
+                        LiveTerminalBus.Warn($"{prefix} Windows flagged RebootRequiredBeforeInstallation=true from an earlier update.");
+                    }
+
+                    // Wait up to 45s if Windows Update / AMD Software / drvinst is currently holding the installer lock
+                    for (var waitSec = 0; waitSec < 45; waitSec += 3)
+                    {
+                        bool wuBusy = false;
+                        try { wuBusy = (bool)installer.IsBusy; } catch { }
+                        string? busyProc = FindActiveExternalDriverInstaller();
+
+                        if (!wuBusy && busyProc is null)
+                        {
+                            break;
+                        }
+
+                        var holder = busyProc ?? "Windows Update Installer";
+                        progress?.Report($"{prefix} Waiting for '{holder}' to finish current driver operation ({45 - waitSec}s)...");
+                        if (waitSec == 0 || waitSec % 9 == 0)
+                        {
+                            LiveTerminalBus.Warn($"{prefix} Installer lock held by '{holder}' — waiting before installing '{title}'...");
+                        }
+                        await Task.Delay(3000, cancellationToken);
                     }
 
                     progress?.Report($"{prefix} Installing {title}...");
@@ -712,29 +787,38 @@ public sealed class DriverUpdateService
                     }
 
                     instColl.Add(u);
-                    dynamic installer = session.CreateUpdateInstaller();
                     installer.Updates = instColl;
                     dynamic instResult = installer.Install();
 
                     int code = 0;
+                    int hr = 0;
                     try { code = (int)instResult.ResultCode; } catch { }
+                    try { hr = (int)instResult.GetUpdateResult(0).HResult; } catch { try { hr = (int)instResult.HResult; } catch { } }
 
                     bool reboot = false;
                     try { reboot = (bool)instResult.RebootRequired; } catch { }
                     if (reboot) anyRebootRequired = true;
 
-                    // OperationResultCode: 2 = Succeeded, 3 = SucceededWithErrors
-                    if (code is 2 or 3)
+                    // OperationResultCode: 2 = Succeeded, 3 = SucceededWithErrors, or WU_S_ALREADY_INSTALLED / WU_E_NOT_APPLICABLE (already updated by vendor suite)
+                    if (code is 2 or 3 || hr == unchecked((int)0x00240006) || hr == unchecked((int)0x80240017))
                     {
                         succeeded++;
-                        var okMsg = $"Installed: {title}" + (reboot ? " (Reboot pending)" : "");
+                        var note = hr == unchecked((int)0x80240017)
+                            ? " (Already superseded by newer installed vendor driver)"
+                            : (reboot ? " (Reboot pending)" : "");
+                        var okMsg = $"Installed: {title}{note}";
                         details.Add(okMsg);
-                        LiveTerminalBus.Success($"{prefix} {okMsg} [ResultCode={code}]");
+                        LiveTerminalBus.Success($"{prefix} {okMsg} [ResultCode={code}, HResult=0x{hr:X8}]");
                     }
                     else
                     {
                         failed++;
-                        var failMsg = $"Failed (ResultCode={code}): {title}";
+                        var reason = DescribeWuHResult(hr, rebootRequiredFirst);
+                        if (hr == unchecked((int)0x80240004) || hr == unchecked((int)0x80070BC9) || rebootRequiredFirst)
+                        {
+                            anyRebootRequired = true;
+                        }
+                        var failMsg = $"Failed: {title} — {reason} [0x{hr:X8}]";
                         details.Add(failMsg);
                         LiveTerminalBus.Error($"{prefix} {failMsg}");
                     }
@@ -742,7 +826,7 @@ public sealed class DriverUpdateService
                 catch (Exception ex)
                 {
                     failed++;
-                    var errMsg = $"Error on '{title}': {ex.Message}";
+                    var errMsg = $"Error on '{title}': {ex.Message} (0x{ex.HResult:X8})";
                     details.Add(errMsg);
                     LiveTerminalBus.Error($"{prefix} {errMsg}");
                 }
@@ -750,6 +834,51 @@ public sealed class DriverUpdateService
 
             return new DriverInstallBatchResult(succeeded, failed, anyRebootRequired, details);
         }, cancellationToken);
+    }
+
+    public static string DescribeWuHResult(int hr, bool rebootRequiredBeforeInstall = false)
+    {
+        var u = unchecked((uint)hr);
+        return u switch
+        {
+            0x80240016 or 0x80070652 => "Another driver installer (such as AMD Software, Intel DSA, or Windows Update) is currently running — wait for it to finish, then click Install again",
+            0x80240004 or 0x80242014 or 0x80070BC9 => "Windows requires a PC restart to finish previous driver updates before installing this driver",
+            0x800F020B => "Target hardware device is currently unplugged or disabled",
+            0x800F024B or 0x800F0246 => "Driver store busy or blocked by active vendor installer — retry once vendor installer closes",
+            0x8024200B => rebootRequiredBeforeInstall
+                ? "Windows requires a PC restart from earlier driver updates before installing remaining drivers"
+                : "Windows installer busy (close any running AMD/NVIDIA/Intel setup window or restart PC and retry)",
+            0x80246007 => "Driver package download still queued in BITS",
+            0x80070005 => "Access denied — ensure app is running as Administrator",
+            _ => rebootRequiredBeforeInstall
+                ? "Windows requires a PC restart from earlier updates before continuing"
+                : $"Windows Update installer error 0x{u:X8}"
+        };
+    }
+
+    private static string? FindActiveExternalDriverInstaller()
+    {
+        string[] installerNames =
+        [
+            "AMDInstallManager",
+            "RadeonInstaller",
+            "AMDCleanupUtility",
+            "drvinst"
+        ];
+
+        foreach (var name in installerNames)
+        {
+            try
+            {
+                var procs = Process.GetProcessesByName(name);
+                var any = procs.Length > 0;
+                foreach (var p in procs) p.Dispose();
+                if (any) return name;
+            }
+            catch { }
+        }
+
+        return null;
     }
 
     /// <summary>

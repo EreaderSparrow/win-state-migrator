@@ -604,7 +604,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         });
     }
 
-    public void AppendLog(AuditLogEntry entry)
+    public void AppendLog(AuditLogEntry entry, bool echoToTerminal = true)
     {
         RunOnUiThread(() =>
         {
@@ -626,14 +626,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             RefreshSidebarBadges();
         });
 
-        var kind = entry.Severity switch
+        if (echoToTerminal)
         {
-            AuditSeverity.Success => TerminalLineKind.Success,
-            AuditSeverity.Warning => TerminalLineKind.Warning,
-            AuditSeverity.Error => TerminalLineKind.Error,
-            _ => TerminalLineKind.Info
-        };
-        LiveTerminalBus.Write(kind, entry.Stage.ToUpperInvariant(), entry.Message);
+            var kind = entry.Severity switch
+            {
+                AuditSeverity.Success => TerminalLineKind.Success,
+                AuditSeverity.Warning => TerminalLineKind.Warning,
+                AuditSeverity.Error => TerminalLineKind.Error,
+                _ => TerminalLineKind.Info
+            };
+            LiveTerminalBus.Write(kind, entry.Stage.ToUpperInvariant(), entry.Message);
+        }
     }
 
     private void OnLiveTerminalLineWritten(TerminalLogLine line)

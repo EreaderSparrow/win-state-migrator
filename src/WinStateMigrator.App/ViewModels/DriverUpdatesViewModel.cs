@@ -346,12 +346,16 @@ public sealed class DriverUpdatesViewModel : ObservableObject
         var createRp = CreateRestorePointBeforeInstall;
         await _main.ExecuteManagedOperationAsync("Installing WHQL Hardware Drivers", async ct =>
         {
-            var progress = new Progress<string>(msg => StatusMessage = msg);
+            var progress = new Progress<string>(msg =>
+            {
+                StatusMessage = msg;
+                _main.SetStatusPhase("Installing Drivers", msg);
+            });
             var result = await _service.InstallWhqlDriverUpdatesAsync(ids, createRp, progress, ct);
 
             StatusMessage = $"Installed {result.SucceededCount} driver update(s)" +
-                            (result.FailedCount > 0 ? $" ({result.FailedCount} failed)" : "") +
-                            (result.RebootRequired ? " — Reboot recommended to complete driver activation." : ".");
+                            (result.FailedCount > 0 ? $" ({result.FailedCount} skipped/failed)" : "") +
+                            (result.RebootRequired ? " — PC restart required to finish activating drivers." : ".");
 
             foreach (var line in result.Details)
             {
@@ -359,7 +363,7 @@ public sealed class DriverUpdatesViewModel : ObservableObject
                     DateTimeOffset.UtcNow,
                     result.FailedCount == 0 ? AuditSeverity.Success : AuditSeverity.Info,
                     "Drivers",
-                    line));
+                    line), echoToTerminal: false);
             }
         });
 
