@@ -682,7 +682,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         try
         {
-            await Task.Delay(1200);
+            // Self-heal any un-chained APO endpoint immediately on startup so headset audio is always clean
+            if (IsElevated)
+            {
+                await Task.Run(() => SoundCustomizerService.RepairBrokenApoEndpoints(forceCleanConfig: false));
+            }
+
+            await Task.Delay(1000);
 
             if (isWindowsAutoStart)
             {

@@ -8,10 +8,19 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Top Engine Status Banner -->
+        <!-- Top Engine Status & One-Click Audio Repair Banner -->
         <Border Grid.Row="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="🔧 Repair / Restore Stock Audio"
+                            Command="{Binding RepairAudioCommand}"
+                            Background="#3B1D24"
+                            BorderBrush="#EF4444"
+                            Foreground="#FCA5A5"
+                            FontWeight="SemiBold"
+                            Padding="13,6"
+                            Margin="0,0,8,0"
+                            ToolTip="Restores factory audio driver settings on all headsets/speakers and restarts Windows Audio cleanly" />
                     <Button Content="Get Equalizer APO"
                             Command="{Binding OpenEqualizerApoWebsiteCommand}"
                             Visibility="{Binding IsApoInstalled, Converter={StaticResource InverseBoolToVis}}"
@@ -21,7 +30,7 @@
                             FontWeight="SemiBold"
                             Padding="13,6"
                             Margin="0,0,8,0" />
-                    <Button Content="Refresh Audio Devices"
+                    <Button Content="Refresh Devices"
                             Command="{Binding RefreshDevicesCommand}"
                             Background="#252C3B"
                             BorderBrush="#4B5563"
@@ -35,7 +44,6 @@
             </DockPanel>
         </Border>
 
-        <!-- Two Dedicated Audio Tabs: Speakers EQ | Mic Studio & Voice Changer -->
         <TabControl Grid.Row="1" Background="Transparent" BorderThickness="0">
 
             <!-- ========================================================================= -->
@@ -49,22 +57,22 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <!-- Row 0: Output Device Selector + Enable Toggle + DSP Hook -->
                     <Border Grid.Row="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="0,0,0,10">
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                 <Border Background="#162336" BorderBrush="#2D4A77" BorderThickness="1" CornerRadius="6" Padding="9,4" Margin="0,0,8,0" VerticalAlignment="Center">
                                     <TextBlock Text="{Binding SelectedSpeakerHookBadge, Mode=OneWay}" FontSize="11.5" Foreground="#93C5FD" FontWeight="SemiBold" />
                                 </Border>
-                                <Button Content="Activate DSP"
-                                        Command="{Binding HookSelectedSpeakerCommand}"
+                                <Button Content="Configure APO Devices"
+                                        Command="{Binding OpenDeviceSelectorCommand}"
                                         Visibility="{Binding NeedsSpeakerHook, Converter={StaticResource BoolToVis}}"
                                         Background="#2563EB"
                                         Foreground="#FFFFFF"
                                         BorderBrush="#60A5FA"
                                         FontWeight="SemiBold"
                                         Padding="12,6"
-                                        Margin="0,0,10,0" />
+                                        Margin="0,0,10,0"
+                                        ToolTip="Opens Equalizer APO's official Device Selector so Razer/Alienware vendor APOs stay safely chained" />
                                 <Button Content="Reset Flat"
                                         Command="{Binding ResetSpeakerFlatCommand}"
                                         Background="#252C3B"
@@ -88,7 +96,6 @@
                         </DockPanel>
                     </Border>
 
-                    <!-- Row 1: Quick EQ Presets + Preamp / Bass / Clarity Dials -->
                     <Border Grid.Row="1" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="0,0,0,10">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,10">
@@ -144,7 +151,6 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Row 2: 10-Band Vertical Studio Graphic Equalizer -->
                     <Border Grid.Row="2" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="18,14">
                         <ItemsControl ItemsSource="{Binding EqBands}">
                             <ItemsControl.ItemsPanel>
@@ -193,9 +199,9 @@
             </TabItem>
 
             <!-- ========================================================================= -->
-            <!-- TAB 2: MICROPHONE STUDIO TUNER & LIVE VOICE CHANGER (DISCORD / GAMES)     -->
+            <!-- TAB 2: SAFE C# USER-SPACE MIC TUNING & VOICE CHANGER (ZERO DRIVER RISK)   -->
             <!-- ========================================================================= -->
-            <TabItem Header="Mic Tuning &amp; Funny Voice Changer (Discord / Games)">
+            <TabItem Header="Mic Tuning &amp; Funny Voice Changer (Safe User-Space DSP)">
                 <Grid Margin="0,10,0,0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -203,22 +209,10 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <!-- Row 0: Microphone Selector + Hear My Mic Live Monitor -->
+                    <!-- Row 0: Microphone + Virtual Discord Output + Live Monitor -->
                     <Border Grid.Row="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="0,0,0,10">
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Border Background="#162336" BorderBrush="#2D4A77" BorderThickness="1" CornerRadius="6" Padding="9,4" Margin="0,0,8,0" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding SelectedMicHookBadge, Mode=OneWay}" FontSize="11.5" Foreground="#34D399" FontWeight="SemiBold" />
-                                </Border>
-                                <Button Content="Activate Mic DSP"
-                                        Command="{Binding HookSelectedMicCommand}"
-                                        Visibility="{Binding NeedsMicHook, Converter={StaticResource BoolToVis}}"
-                                        Background="#2563EB"
-                                        Foreground="#FFFFFF"
-                                        BorderBrush="#60A5FA"
-                                        FontWeight="SemiBold"
-                                        Padding="12,6"
-                                        Margin="0,0,8,0" />
                                 <Button Content="{Binding MicMonitorButtonText}"
                                         Command="{Binding ToggleMicMonitorCommand}"
                                         Background="#1F3A33"
@@ -226,22 +220,34 @@
                                         Foreground="#A7F3D0"
                                         FontWeight="SemiBold"
                                         Padding="13,6"
-                                        Margin="0,0,12,0"
-                                        ToolTip="Plays your tuned/voice-changed microphone back into your headphones in real time so you can hear how you sound on Discord!" />
-                                <CheckBox Content="Enable Mic DSP"
-                                          IsChecked="{Binding IsMicTuningEnabled}"
-                                          FontWeight="SemiBold"
-                                          VerticalAlignment="Center" />
+                                        Margin="0,0,8,0"
+                                        ToolTip="Safe C# WASAPI preview in your headphones — never touches headset drivers!" />
+                                <Button Content="{Binding DiscordRouteButtonText}"
+                                        Command="{Binding ToggleDiscordRouteCommand}"
+                                        Background="#2563EB"
+                                        Foreground="#FFFFFF"
+                                        BorderBrush="#60A5FA"
+                                        FontWeight="SemiBold"
+                                        Padding="14,6"
+                                        ToolTip="Streams your live voice-changed mic into Voicemeeter / VB-Cable Virtual Input for Discord &amp; Games" />
                             </StackPanel>
 
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="Microphone:" Foreground="#9CA3AF" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,10,0" />
-                                <ComboBox ItemsSource="{Binding Microphones}"
-                                          SelectedItem="{Binding SelectedMic}"
-                                          DisplayMemberPath="DisplayLabel"
-                                          MinWidth="310"
-                                          VerticalAlignment="Center" />
-                            </StackPanel>
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,16,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Mic:" Foreground="#9CA3AF" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <ComboBox ItemsSource="{Binding Microphones}"
+                                              SelectedItem="{Binding SelectedMic}"
+                                              DisplayMemberPath="DisplayLabel"
+                                              MinWidth="260" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="Virtual Cable (Discord):" Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <ComboBox ItemsSource="{Binding VirtualCables}"
+                                              SelectedItem="{Binding SelectedVirtualCable}"
+                                              DisplayMemberPath="FriendlyName"
+                                              MinWidth="210" />
+                                </StackPanel>
+                            </WrapPanel>
                         </DockPanel>
                     </Border>
 
@@ -253,7 +259,6 @@
                             <ColumnDefinition Width="1.35*" />
                         </Grid.ColumnDefinitions>
 
-                        <!-- Left: Studio Microphone Enhancer -->
                         <Border Grid.Column="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,12">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>
@@ -279,7 +284,7 @@
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
 
-                                    <CheckBox Content="Cut Desk Rumble &amp; Plosives (80 Hz High-Pass)"
+                                    <CheckBox Content="Cut Desk Rumble &amp; Plosives (85 Hz High-Pass)"
                                               IsChecked="{Binding MicHighPass}"
                                               Margin="0,0,0,12" />
 
@@ -290,33 +295,26 @@
                                     </DockPanel>
 
                                     <DockPanel Margin="0,0,0,9">
-                                        <TextBlock DockPanel.Dock="Left" Text="Warmth (140 Hz)" Width="135" Foreground="#D1D5DB" FontSize="12" VerticalAlignment="Center" />
+                                        <TextBlock DockPanel.Dock="Left" Text="Warmth" Width="135" Foreground="#D1D5DB" FontSize="12" VerticalAlignment="Center" />
                                         <TextBlock DockPanel.Dock="Right" Text="{Binding MicWarmthDb, StringFormat={}{0:0.0} dB}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="58" TextAlignment="Right" />
                                         <Slider Minimum="-8" Maximum="10" Value="{Binding MicWarmthDb}" />
                                     </DockPanel>
 
                                     <DockPanel Margin="0,0,0,9">
-                                        <TextBlock DockPanel.Dock="Left" Text="De-Mud (280 Hz)" Width="135" Foreground="#D1D5DB" FontSize="12" VerticalAlignment="Center" />
+                                        <TextBlock DockPanel.Dock="Left" Text="De-Mud" Width="135" Foreground="#D1D5DB" FontSize="12" VerticalAlignment="Center" />
                                         <TextBlock DockPanel.Dock="Right" Text="{Binding MicDeMudDb, StringFormat={}{0:0.0} dB}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="58" TextAlignment="Right" />
                                         <Slider Minimum="-10" Maximum="4" Value="{Binding MicDeMudDb}" />
                                     </DockPanel>
 
-                                    <DockPanel Margin="0,0,0,9">
+                                    <DockPanel>
                                         <TextBlock DockPanel.Dock="Left" Text="Vocal Presence" Width="135" Foreground="#D1D5DB" FontSize="12" VerticalAlignment="Center" />
                                         <TextBlock DockPanel.Dock="Right" Text="{Binding MicPresenceDb, StringFormat={}{0:0.0} dB}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="58" TextAlignment="Right" />
                                         <Slider Minimum="-6" Maximum="10" Value="{Binding MicPresenceDb}" />
-                                    </DockPanel>
-
-                                    <DockPanel>
-                                        <TextBlock DockPanel.Dock="Left" Text="Crisp Air (8.5 kHz)" Width="135" Foreground="#D1D5DB" FontSize="12" VerticalAlignment="Center" />
-                                        <TextBlock DockPanel.Dock="Right" Text="{Binding MicAirDb, StringFormat={}{0:0.0} dB}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="58" TextAlignment="Right" />
-                                        <Slider Minimum="-6" Maximum="10" Value="{Binding MicAirDb}" />
                                     </DockPanel>
                                 </StackPanel>
                             </ScrollViewer>
                         </Border>
 
-                        <!-- Right: Instant System-Wide Voice Changer -->
                         <Border Grid.Column="2" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,12">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>
@@ -324,7 +322,7 @@
                                         <Border DockPanel.Dock="Right" Background="#2563EB" CornerRadius="5" Padding="9,2" VerticalAlignment="Center">
                                             <TextBlock Text="{Binding ActiveVoiceEffectLabel, Mode=OneWay}" FontSize="11.5" FontWeight="SemiBold" Foreground="#FFFFFF" />
                                         </Border>
-                                        <TextBlock Text="Instant Voice Changer (Live on Your Real Mic)" FontWeight="SemiBold" FontSize="14" Foreground="#F9FAFB" VerticalAlignment="Center" />
+                                        <TextBlock Text="Instant Voice Changer (100% Safe C# DSP)" FontWeight="SemiBold" FontSize="14" Foreground="#F9FAFB" VerticalAlignment="Center" />
                                     </DockPanel>
 
                                     <ItemsControl ItemsSource="{x:Static vm:SoundCustomizerViewModel.VoiceEffectPresets}" Margin="0,0,0,12">
@@ -388,9 +386,8 @@
                         </Border>
                     </Grid>
 
-                    <!-- Row 2: Pro Discord Tip -->
                     <Border Grid.Row="2" Background="#161D2B" BorderBrush="#28354E" BorderThickness="1" CornerRadius="6" Padding="12,7" Margin="0,8,0,0">
-                        <TextBlock Text="💡 Discord Tip: Works directly on your normal Microphone in Discord (no virtual cables!). When using extreme Robot, Echo, or Chipmunk voices, turn OFF 'Krisp Noise Suppression' in Discord → Voice &amp; Video so Discord doesn't filter out the voice effect."
+                        <TextBlock Text="🛡️ 100% Driver-Safe Mode: Runs in user-space C# WASAPI with a soft limiter so it can never corrupt USB headset drivers. Click 'Hear My Mic' to listen, or click 'Stream Voice to Discord' and select Voicemeeter / CABLE Output as your Discord Input Device!"
                                    FontSize="11.5" Foreground="#93C5FD" TextWrapping="Wrap" />
                     </Border>
                 </Grid>

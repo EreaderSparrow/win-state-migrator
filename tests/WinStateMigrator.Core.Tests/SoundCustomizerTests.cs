@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using NAudio.Wave;
 using WinStateMigrator.Core.Models;
 using WinStateMigrator.Core.Services;
 using Xunit;
@@ -36,7 +37,7 @@ public sealed class SoundCustomizerTests
     }
 
     [Fact]
-    public void BuildEqualizerApoConfigText_GeneratesScopedSpeakerEqAndMicVoiceFx()
+    public void BuildEqualizerApoConfigText_GeneratesPureSpeakerEqWithoutUnsafeVst()
     {
         var spk = new SpeakerEqProfile(
             EndpointGuid: "{11111111-2222-3333-4444-555555555555}",
@@ -67,14 +68,42 @@ public sealed class SoundCustomizerTests
             CaveEchoPercent: 0);
 
         var state = new SavedAudioCustomizerState([spk], [mic]);
-        var cfg = SoundCustomizerService.BuildEqualizerApoConfigText(state, @"C:\Program Files\EqualizerAPO\VSTPlugins\wsm_voicefx.dll");
+        var cfg = SoundCustomizerService.BuildEqualizerApoConfigText(state);
 
         Assert.Contains("Device: {11111111-2222-3333-4444-555555555555}", cfg);
         Assert.Contains("Preamp: -3.5 dB", cfg);
         Assert.Contains("GraphicEQ: 31 6.0;", cfg);
-        Assert.Contains("Device: {aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}", cfg);
-        Assert.Contains("Filter: ON HPQ Fc 80 Hz Q 0.71", cfg);
-        Assert.Contains("VSTPlugin: Library \"C:\\Program Files\\EqualizerAPO\\VSTPlugins\\wsm_voicefx.dll\" ChunkData \"", cfg);
+        Assert.Contains("Device: none", cfg);
+        Assert.DoesNotContain("VSTPlugin:", cfg);
+    }
+
+    [Fact]
+    public void VoiceDspProcessor_ProcessesPitchAndEffectsSafelyWithoutNaNOrClipping()
+    {
+        var source = new SyntheticSineSampleProvider(sampleRate: 48000, channels: 2);
+        var dsp = new VoiceDspProcessor(source);
+
+        var profile = MicTuningProfile.CreateDefault("{mic-test}", "Test Mic") with
+        {
+            VoiceEffect = VoiceEffectPresetKind.SciFiRobot,
+            PitchSemitones = 7.0,
+            RobotRingModPercent = 75.0,
+            AlienVibratoPercent = 40.0,
+            RadioCrushPercent = 35.0,
+            CaveEchoPercent = 60.0
+        };
+        dsp.UpdateFromProfile(profile);
+
+        var buffer = new float[4800 * 2];
+        var read = dsp.Read(buffer, 0, buffer.Length);
+
+        Assert.Equal(buffer.Length, read);
+        Assert.All(buffer, sample =>
+        {
+            Assert.True(float.IsFinite(sample), "Output sample must never be NaN or Infinity.");
+            Assert.InRange(sample, -0.95f, 0.95f);
+        });
+        Assert.Contains(buffer, s => Math.Abs(s) > 0.01f);
     }
 
     [Fact]
@@ -102,6 +131,33 @@ public sealed class SoundCustomizerTests
         finally
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private sealed class SyntheticSineSampleProvider(int sampleRate, int channels) : ISampleProvider
+    {
+        private int _sampleIndex;
+
+        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
+
+        public int Read(float[] buffer, int offset, int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                if (i == 10)
+                {
+                    buffer[offset + i] = float.NaN; // verify NaN immunity
+                }
+                else if (i == 20)
+                {
+                    buffer[offset + i] = 15.0f; // verify extreme spike soft-limiting
+                }
+                else
+                {
+                    buffer[offset + i] = (float)(0.5 * Math.Sin(2.0 * Math.PI * 220.0 * (_sampleIndex++ / (double)sampleRate)));
+                }
+            }
+            return count;
         }
     }
 }

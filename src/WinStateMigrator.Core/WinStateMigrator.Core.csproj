@@ -20,6 +20,5 @@
 
   <ItemGroup>
     <EmbeddedResource Include="..\..\config\signatures.toml" LogicalName="WinStateMigrator.Core.DefaultSignatures.toml" />
-    <EmbeddedResource Include="..\..\assets\wsm_voicefx.dll" LogicalName="WinStateMigrator.Core.wsm_voicefx.dll" />
   </ItemGroup>
 </Project>

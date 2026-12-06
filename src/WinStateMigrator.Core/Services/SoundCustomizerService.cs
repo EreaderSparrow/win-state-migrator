@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -14,12 +13,13 @@ using WinStateMigrator.Core.Models;
 namespace WinStateMigrator.Core.Services;
 
 /// <summary>
-/// Integrated per-device Speaker Equalizer + Microphone Studio Tuner &amp; Instant System-Wide Voice Changer:
-/// - Enumerates all active Windows Render (Speakers/Headphones) &amp; Capture (Microphones) endpoints via WASAPI.
-/// - Automatically hooks Equalizer APO's FxProperties onto any chosen Speaker or Microphone (taking registry ownership cleanly as Admin).
-/// - Deploys the embedded 11 KB native x64 VST2 DSP plugin (wsm_voicefx.dll) into EqualizerAPO\VSTPlugins.
-/// - Generates live-reloading winstate_audio.txt so EQ and Discord/Game Voice Changers apply in &lt;15 ms with 0 MB background RAM.
-/// - Provides real-time "Hear My Mic" WASAPI loopback monitoring so users can test their tuned/changed voice immediately.
+/// Safe, zero-risk Sound &amp; Microphone Customizer:
+/// 1. Per-device 10-band Speaker EQ via Equalizer APO's pure GraphicEQ/Filter text config (delegating device
+///    registration strictly to Equalizer APO's official DeviceSelector.exe so vendor Child APO chains stay intact).
+/// 2. 100% memory-safe managed C# WASAPI real-time Studio Mic Tuner &amp; Voice Changer (Hear My Mic + Virtual Mic output
+///    for Discord/Games via Voicemeeter / VB-Cable — zero kernel APO hooks or native DLLs in audiodg.exe).
+/// 3. Automatic self-healing RepairBrokenApoEndpoints() that restores factory FxProperties if any endpoint ever had
+///    EqualizerAPO written without a valid Child APOs chain.
 /// </summary>
 public sealed class SoundCustomizerService : IDisposable
 {
@@ -27,19 +27,21 @@ public sealed class SoundCustomizerService : IDisposable
     public const string EqualizerApoConfigDir = @"C:\Program Files\EqualizerAPO\config";
     public const string EqualizerApoVstDir = @"C:\Program Files\EqualizerAPO\VSTPlugins";
     public const string WinStateIncludeFileName = "winstate_audio.txt";
-    public const string VoiceFxDllName = "wsm_voicefx.dll";
 
-    // Official Equalizer APO AudioProcessingObject CLSIDs
     private const string ApoPreMixClsid = "{EACD2258-FCAC-4FF4-B36D-419E924A6D79}";
     private const string ApoPostMixClsid = "{EC1CC9CE-FAED-4822-828A-82A81A6F018F}";
-    private const string DefaultSignalProcessingMode = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
 
-    private readonly object _monitorLock = new();
+    private readonly object _voiceEngineLock = new();
     private WasapiCapture? _micCapture;
-    private WasapiOut? _speakerOut;
-    private BufferedWaveProvider? _monitorBuffer;
+    private WasapiOut? _monitorOut;
+    private WasapiOut? _discordVirtualOut;
+    private BufferedWaveProvider? _monitorRawBuffer;
+    private BufferedWaveProvider? _discordRawBuffer;
+    private VoiceDspProcessor? _monitorDsp;
+    private VoiceDspProcessor? _discordDsp;
 
     public bool IsMicMonitoring { get; private set; }
+    public bool IsDiscordStreamActive { get; private set; }
 
     public static string GetStateFilePath() =>
         Path.Combine(AppSettingsService.GetAppDataRoot(), "audio_customizer.json");
@@ -81,10 +83,179 @@ public sealed class SoundCustomizerService : IDisposable
         File.Move(tmp, path, overwrite: true);
     }
 
-    public static (List<AudioEndpointInfo> Speakers, List<AudioEndpointInfo> Microphones) EnumerateActiveEndpoints()
+    /// <summary>
+    /// Automatically detects and repairs any audio endpoint whose FxProperties received EqualizerAPO CLSIDs
+    /// without a valid EqualizerAPO\Child APOs chain (which causes USB headsets like Razer / Alienware to buzz),
+    /// restoring the exact factory vendor APO CLSIDs from backup and restarting Audiosrv cleanly.
+    /// </summary>
+    public static (int RepairedCount, string Message) RepairBrokenApoEndpoints(bool forceCleanConfig = false)
+    {
+        int repaired = 0;
+        var repairedGuids = new List<string>();
+
+        try
+        {
+            // Remove legacy native VST2 dll if present so audiodg.exe never loads it
+            var oldVst = Path.Combine(EqualizerApoVstDir, "wsm_voicefx.dll");
+            if (File.Exists(oldVst))
+            {
+                try { File.Delete(oldVst); } catch { }
+            }
+
+            if (forceCleanConfig)
+            {
+                var incPath = Path.Combine(EqualizerApoConfigDir, WinStateIncludeFileName);
+                if (File.Exists(incPath))
+                {
+                    try { File.WriteAllText(incPath, "# Cleared by Audio Repair" + Environment.NewLine, new UTF8Encoding(false)); } catch { }
+                }
+            }
+            else
+            {
+                // Strip any legacy VSTPlugin lines from winstate_audio.txt immediately
+                var incPath = Path.Combine(EqualizerApoConfigDir, WinStateIncludeFileName);
+                if (File.Exists(incPath))
+                {
+                    try
+                    {
+                        var lines = File.ReadAllLines(incPath, Encoding.UTF8)
+                            .Where(l => !l.TrimStart().StartsWith("VSTPlugin:", StringComparison.OrdinalIgnoreCase))
+                            .ToArray();
+                        File.WriteAllLines(incPath, lines, new UTF8Encoding(false));
+                    }
+                    catch { }
+                }
+            }
+
+            EnableTakeOwnershipPrivileges();
+            var backupDir = Path.Combine(AppSettingsService.GetAppDataRoot(), "apo_backups");
+
+            foreach (var flow in new[] { "Render", "Capture" })
+            {
+                var flowRoot = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flow}";
+                using var rootKey = Registry.LocalMachine.OpenSubKey(flowRoot, writable: false);
+                if (rootKey is null) continue;
+
+                foreach (var guid in rootKey.GetSubKeyNames())
+                {
+                    var fxSubPath = $@"{flowRoot}\{guid}\FxProperties";
+                    bool hasApoInFx = false;
+
+                    using (var fxRead = Registry.LocalMachine.OpenSubKey(fxSubPath, writable: false))
+                    {
+                        if (fxRead is null) continue;
+                        foreach (var vn in fxRead.GetValueNames())
+                        {
+                            if (fxRead.GetValue(vn)?.ToString() is string sv &&
+                                (sv.Equals(ApoPreMixClsid, StringComparison.OrdinalIgnoreCase) ||
+                                 sv.Equals(ApoPostMixClsid, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                hasApoInFx = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!hasApoInFx) continue;
+
+                    // Check if Equalizer APO's official DeviceSelector created a valid Child APOs entry
+                    using var childKey = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\EqualizerAPO\Child APOs\{guid}", writable: false);
+                    if (childKey is not null)
+                    {
+                        // Properly chained by official Equalizer APO DeviceSelector — leave untouched!
+                        continue;
+                    }
+
+                    // Broken un-chained endpoint found! Restore factory FxProperties from our backup JSON.
+                    GrantAdministratorsFullControlOnRegistryKey(fxSubPath);
+                    using var fxWrite = Registry.LocalMachine.OpenSubKey(fxSubPath, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl);
+                    if (fxWrite is null) continue;
+
+                    Dictionary<string, string>? backupDict = null;
+                    var backupFile = Path.Combine(backupDir, $"{guid.Trim('{', '}')}.json");
+                    if (File.Exists(backupFile))
+                    {
+                        try
+                        {
+                            backupDict = JsonSerializer.Deserialize<Dictionary<string, string>>(
+                                File.ReadAllText(backupFile, Encoding.UTF8),
+                                BackupManifest.JsonOptions);
+                        }
+                        catch { }
+                    }
+
+                    if (backupDict is not null)
+                    {
+                        // 1. Delete any value we added that wasn't in the original factory FxProperties
+                        foreach (var currentValName in fxWrite.GetValueNames().ToList())
+                        {
+                            if (!backupDict.ContainsKey(currentValName))
+                            {
+                                try { fxWrite.DeleteValue(currentValName, throwOnMissingValue: false); } catch { }
+                            }
+                        }
+
+                        // 2. Restore original string CLSID values (skipping binary/multi-string placeholders)
+                        foreach (var (k, v) in backupDict)
+                        {
+                            if (v is "System.String[]" or "System.Byte[]") continue;
+
+                            if (k.Equals("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5", StringComparison.OrdinalIgnoreCase) &&
+                                int.TryParse(v, out var dw))
+                            {
+                                fxWrite.SetValue(k, dw, RegistryValueKind.DWord);
+                            }
+                            else
+                            {
+                                fxWrite.SetValue(k, v, RegistryValueKind.String);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // No backup file existed — remove only the raw EqualizerAPO CLSID overrides
+                        foreach (var vn in fxWrite.GetValueNames().ToList())
+                        {
+                            if (fxWrite.GetValue(vn)?.ToString() is string sv &&
+                                (sv.Equals(ApoPreMixClsid, StringComparison.OrdinalIgnoreCase) ||
+                                 sv.Equals(ApoPostMixClsid, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                try { fxWrite.DeleteValue(vn, throwOnMissingValue: false); } catch { }
+                            }
+                        }
+                    }
+
+                    repaired++;
+                    repairedGuids.Add(guid);
+                }
+            }
+
+            if (repaired > 0 || forceCleanConfig)
+            {
+                LiveTerminalBus.Command("Restart-Service Audiosrv -Force (restoring clean factory headset/speaker audio)");
+                RestartWindowsAudioService();
+                var okMsg = repaired > 0
+                    ? $"Restored clean factory driver audio on {repaired} endpoint(s) ({string.Join(", ", repairedGuids)}) and restarted Windows Audio."
+                    : "Reset audio DSP config and restarted Windows Audio service cleanly.";
+                LiveTerminalBus.Success(okMsg);
+                return (repaired, okMsg);
+            }
+
+            return (0, "All audio endpoints have healthy driver configurations.");
+        }
+        catch (Exception ex)
+        {
+            var err = $"Audio repair note: {ex.Message}";
+            LiveTerminalBus.Warn(err);
+            return (repaired, err);
+        }
+    }
+
+    public static (List<AudioEndpointInfo> Speakers, List<AudioEndpointInfo> Microphones, List<AudioEndpointInfo> VirtualCables) EnumerateActiveEndpoints()
     {
         var speakers = new List<AudioEndpointInfo>();
         var mics = new List<AudioEndpointInfo>();
+        var virtualCables = new List<AudioEndpointInfo>();
 
         try
         {
@@ -104,14 +275,24 @@ public sealed class SoundCustomizerService : IDisposable
                 try
                 {
                     var guid = ExtractEndpointGuid(dev.ID);
-                    var hooked = CheckEndpointHasApo(DataFlow.Render, guid);
-                    speakers.Add(new AudioEndpointInfo(
+                    var hooked = CheckEndpointProperlyHookedByEqualizerApo(DataFlow.Render, guid);
+                    var info = new AudioEndpointInfo(
                         dev.ID,
                         guid,
                         dev.FriendlyName,
                         AudioDeviceFlowKind.OutputSpeaker,
                         dev.ID.Equals(defaultRenderId, StringComparison.OrdinalIgnoreCase),
-                        hooked));
+                        hooked);
+
+                    speakers.Add(info);
+
+                    if (dev.FriendlyName.Contains("Voicemeeter", StringComparison.OrdinalIgnoreCase) ||
+                        dev.FriendlyName.Contains("CABLE Input", StringComparison.OrdinalIgnoreCase) ||
+                        dev.FriendlyName.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase) ||
+                        dev.FriendlyName.Contains("Virtual", StringComparison.OrdinalIgnoreCase))
+                    {
+                        virtualCables.Add(info);
+                    }
                 }
                 catch { }
                 finally { dev.Dispose(); }
@@ -122,7 +303,7 @@ public sealed class SoundCustomizerService : IDisposable
                 try
                 {
                     var guid = ExtractEndpointGuid(dev.ID);
-                    var hooked = CheckEndpointHasApo(DataFlow.Capture, guid);
+                    var hooked = CheckEndpointProperlyHookedByEqualizerApo(DataFlow.Capture, guid);
                     mics.Add(new AudioEndpointInfo(
                         dev.ID,
                         guid,
@@ -142,7 +323,8 @@ public sealed class SoundCustomizerService : IDisposable
 
         return (
             speakers.OrderByDescending(s => s.IsDefault).ThenBy(s => s.FriendlyName, StringComparer.OrdinalIgnoreCase).ToList(),
-            mics.OrderByDescending(m => m.IsDefault).ThenBy(m => m.FriendlyName, StringComparer.OrdinalIgnoreCase).ToList());
+            mics.OrderByDescending(m => m.IsDefault).ThenBy(m => m.FriendlyName, StringComparer.OrdinalIgnoreCase).ToList(),
+            virtualCables);
     }
 
     public static string ExtractEndpointGuid(string mmDeviceId)
@@ -152,13 +334,19 @@ public sealed class SoundCustomizerService : IDisposable
         return lastBrace >= 0 ? mmDeviceId[lastBrace..].Trim() : mmDeviceId.Trim();
     }
 
-    public static bool CheckEndpointHasApo(DataFlow flow, string endpointGuid)
+    /// <summary>
+    /// Returns true ONLY when EqualizerAPO is registered in FxProperties AND has a valid EqualizerAPO\Child APOs chain.
+    /// </summary>
+    public static bool CheckEndpointProperlyHookedByEqualizerApo(DataFlow flow, string endpointGuid)
     {
         if (string.IsNullOrWhiteSpace(endpointGuid)) return false;
-        var subPath = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{(flow == DataFlow.Render ? "Render" : "Capture")}\{endpointGuid}\FxProperties";
 
         try
         {
+            using var childKey = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\EqualizerAPO\Child APOs\{endpointGuid}", writable: false);
+            if (childKey is null) return false;
+
+            var subPath = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{(flow == DataFlow.Render ? "Render" : "Capture")}\{endpointGuid}\FxProperties";
             using var key = Registry.LocalMachine.OpenSubKey(subPath, writable: false);
             if (key is null) return false;
 
@@ -178,119 +366,34 @@ public sealed class SoundCustomizerService : IDisposable
     }
 
     /// <summary>
-    /// Ensures our embedded 11 KB 64-bit VST2 plugin (wsm_voicefx.dll) is deployed into EqualizerAPO\VSTPlugins
-    /// where NT AUTHORITY\LOCAL SERVICE (audiodg.exe) has full read/execute permissions.
+    /// Opens Equalizer APO's official DeviceSelector.exe so vendor Child APO chains (Razer THX, Alienware Dolby, etc.)
+    /// are preserved safely without ever risking audio format mismatches or buzzing.
     /// </summary>
-    public static bool EnsureVoiceFxPluginDeployed(out string dllPath, out string error)
+    public static (bool Ok, string Message) LaunchOfficialDeviceSelector()
     {
-        dllPath = Path.Combine(EqualizerApoVstDir, VoiceFxDllName);
-        error = string.Empty;
+        var selectorExe = Path.Combine(EqualizerApoDir, "DeviceSelector.exe");
+        var configuratorExe = Path.Combine(EqualizerApoDir, "Configurator.exe");
+        var target = File.Exists(selectorExe) ? selectorExe : (File.Exists(configuratorExe) ? configuratorExe : null);
+
+        if (target is null)
+        {
+            return (false, "Equalizer APO DeviceSelector.exe not found in C:\\Program Files\\EqualizerAPO.");
+        }
 
         try
         {
-            Directory.CreateDirectory(EqualizerApoVstDir);
-            using var resStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("WinStateMigrator.Core.wsm_voicefx.dll");
-            if (resStream is null)
-            {
-                error = "Embedded wsm_voicefx.dll resource was not found.";
-                return false;
-            }
-
-            // Only overwrite if missing or size differs (avoids file lock if audiodg.exe already loaded it!)
-            if (File.Exists(dllPath) && new FileInfo(dllPath).Length == resStream.Length)
-            {
-                return true;
-            }
-
-            using var fs = new FileStream(dllPath, FileMode.Create, FileAccess.Write, FileShare.Read);
-            resStream.CopyTo(fs);
-            LiveTerminalBus.Success($"Deployed native x64 VoiceFX DSP plugin to '{dllPath}'.");
-            return true;
-        }
-        catch (IOException) when (File.Exists(dllPath))
-        {
-            // Already loaded by audiodg.exe — completely fine and ready to use!
-            return true;
+            LiveTerminalBus.Command($"\"{target}\"");
+            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            return (true, "Opened Equalizer APO Device Selector — tick your speaker/headset there so vendor Child APOs stay safely chained.");
         }
         catch (Exception ex)
         {
-            error = $"Failed to deploy VoiceFX DSP plugin: {ex.Message}";
-            LiveTerminalBus.Error(error);
-            return false;
+            return (false, $"Failed to open DeviceSelector.exe: {ex.Message}");
         }
     }
 
     /// <summary>
-    /// Automatically registers Equalizer APO's FxProperties on a Render or Capture audio endpoint
-    /// (taking ownership of TrustedInstaller's FxProperties key cleanly when running as Admin)
-    /// and restarts Windows Audiosrv once so live DSP activates immediately without opening external tools.
-    /// </summary>
-    public static async Task<(bool Ok, string Message)> EnableApoOnEndpointAsync(
-        AudioEndpointInfo endpoint,
-        CancellationToken cancellationToken = default)
-    {
-        if (!IsEqualizerApoInstalled())
-        {
-            return (false, "Equalizer APO engine is not installed at C:\\Program Files\\EqualizerAPO. Click 'Install Audio Engine' first.");
-        }
-
-        var flowFolder = endpoint.Flow == AudioDeviceFlowKind.OutputSpeaker ? "Render" : "Capture";
-        var fxSubKey = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flowFolder}\{endpoint.EndpointGuid}\FxProperties";
-
-        return await Task.Run(() =>
-        {
-            try
-            {
-                EnableTakeOwnershipPrivileges();
-                GrantAdministratorsFullControlOnRegistryKey(fxSubKey);
-
-                using var key = Registry.LocalMachine.OpenSubKey(fxSubKey, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl)
-                                ?? Registry.LocalMachine.CreateSubKey(fxSubKey, writable: true);
-                if (key is null)
-                {
-                    return (false, $"Could not open FxProperties for '{endpoint.FriendlyName}'.");
-                }
-
-                // Backup original FxProperties once before modifying
-                BackupOriginalFxProperties(endpoint.EndpointGuid, key);
-
-                // Register Equalizer APO Pre-mix (SFX / LFX) & Post-mix (MFX / EFX / GFX)
-                key.SetValue("{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1", ApoPreMixClsid, RegistryValueKind.String);
-                key.SetValue("{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5", ApoPreMixClsid, RegistryValueKind.String);
-                key.SetValue("{d3993a3f-99c2-4402-b5ec-a92a0367664b},5", new[] { DefaultSignalProcessingMode }, RegistryValueKind.MultiString);
-
-                if (endpoint.Flow == AudioDeviceFlowKind.OutputSpeaker)
-                {
-                    key.SetValue("{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},2", ApoPostMixClsid, RegistryValueKind.String);
-                    key.SetValue("{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6", ApoPostMixClsid, RegistryValueKind.String);
-                    key.SetValue("{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7", ApoPostMixClsid, RegistryValueKind.String);
-                    key.SetValue("{d3993a3f-99c2-4402-b5ec-a92a0367664b},6", new[] { DefaultSignalProcessingMode }, RegistryValueKind.MultiString);
-                    key.SetValue("{d3993a3f-99c2-4402-b5ec-a92a0367664b},7", new[] { DefaultSignalProcessingMode }, RegistryValueKind.MultiString);
-                }
-
-                // Ensure Windows "Disable all enhancements" flag is OFF (0) so APO runs
-                key.SetValue("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5", 0, RegistryValueKind.DWord);
-
-                // Restart Audiosrv once so audiodg.exe attaches EqualizerAPO.dll to the newly hooked endpoint
-                LiveTerminalBus.Command($"Restart-Service Audiosrv (activating real-time DSP on '{endpoint.FriendlyName}')");
-                RestartWindowsAudioService();
-
-                var okMsg = $"Activated real-time DSP hook on '{endpoint.FriendlyName}'. All EQ & Voice FX changes now apply instantly!";
-                LiveTerminalBus.Success(okMsg);
-                return (true, okMsg);
-            }
-            catch (Exception ex)
-            {
-                var err = $"Could not auto-hook '{endpoint.FriendlyName}': {ex.Message}";
-                LiveTerminalBus.Error(err);
-                return (false, err);
-            }
-        }, cancellationToken);
-    }
-
-    /// <summary>
-    /// Writes winstate_audio.txt and ensures Include: winstate_audio.txt is active in EqualizerAPO\config\config.txt.
-    /// EqualizerAPO reloads winstate_audio.txt automatically in &lt;15 ms via ReadDirectoryChangesW!
+    /// Writes pure, safe Equalizer APO GraphicEQ &amp; Biquad Filter rules (NO native VST DLLs) to winstate_audio.txt.
     /// </summary>
     public static (bool Ok, string Message) ApplyLiveApoConfig(SavedAudioCustomizerState state)
     {
@@ -302,33 +405,31 @@ public sealed class SoundCustomizerService : IDisposable
         try
         {
             Directory.CreateDirectory(EqualizerApoConfigDir);
-            EnsureVoiceFxPluginDeployed(out var vstDllPath, out _);
 
             var mainConfigPath = Path.Combine(EqualizerApoConfigDir, "config.txt");
             var includeFilePath = Path.Combine(EqualizerApoConfigDir, WinStateIncludeFileName);
 
             EnsureMainConfigIncludesWinState(mainConfigPath);
 
-            var configContent = BuildEqualizerApoConfigText(state, vstDllPath);
+            var configContent = BuildEqualizerApoConfigText(state);
             File.WriteAllText(includeFilePath, configContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
-            return (true, "Live DSP updated (<15 ms).");
+            return (true, "Live Speaker EQ updated.");
         }
         catch (Exception ex)
         {
-            var err = $"Failed to write live DSP config: {ex.Message}";
+            var err = $"Failed to write live EQ config: {ex.Message}";
             LiveTerminalBus.Error(err);
             return (false, err);
         }
     }
 
-    public static string BuildEqualizerApoConfigText(SavedAudioCustomizerState state, string vstDllPath)
+    public static string BuildEqualizerApoConfigText(SavedAudioCustomizerState state, string? _ = null)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# Auto-generated by WinState Migrator Sound & Mic Customizer — edits apply live in <15 ms");
+        sb.AppendLine("# Auto-generated by WinState Migrator Sound Customizer — pure GraphicEQ & Biquad Filters");
         sb.AppendLine();
 
-        // 1. Per-Device Speaker / Headphone Equalizer Profiles
         foreach (var spk in state.SpeakerProfiles.Where(p => p.IsEnabled && !string.IsNullOrWhiteSpace(p.EndpointGuid)))
         {
             sb.AppendLine($"# Speaker: {spk.DeviceName} ({spk.PresetName})");
@@ -336,17 +437,17 @@ public sealed class SoundCustomizerService : IDisposable
 
             if (Math.Abs(spk.PreampDb) > 0.04)
             {
-                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Preamp: {spk.PreampDb:0.0} dB"));
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Preamp: {Math.Clamp(spk.PreampDb, -15, 12):0.0} dB"));
             }
 
             if (Math.Abs(spk.BassBoostDb) > 0.04)
             {
-                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON LSC Fc 85 Hz Gain {spk.BassBoostDb:0.0} dB Q 0.71"));
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON LSC Fc 85 Hz Gain {Math.Clamp(spk.BassBoostDb, -12, 12):0.0} dB Q 0.71"));
             }
 
             if (Math.Abs(spk.ClarityDb) > 0.04)
             {
-                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON HSC Fc 6500 Hz Gain {spk.ClarityDb:0.0} dB Q 0.71"));
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON HSC Fc 6500 Hz Gain {Math.Clamp(spk.ClarityDb, -12, 12):0.0} dB Q 0.71"));
             }
 
             if (spk.Bands10Db is { Length: 10 } && spk.Bands10Db.Any(b => Math.Abs(b) > 0.04))
@@ -354,7 +455,7 @@ public sealed class SoundCustomizerService : IDisposable
                 var pairs = new string[10];
                 for (var i = 0; i < 10; i++)
                 {
-                    pairs[i] = string.Create(CultureInfo.InvariantCulture, $"{SpeakerEqProfile.StandardFrequenciesHz[i]} {spk.Bands10Db[i]:0.0}");
+                    pairs[i] = string.Create(CultureInfo.InvariantCulture, $"{SpeakerEqProfile.StandardFrequenciesHz[i]} {Math.Clamp(spk.Bands10Db[i], -12, 12):0.0}");
                 }
                 sb.AppendLine($"GraphicEQ: {string.Join("; ", pairs)}");
             }
@@ -362,93 +463,8 @@ public sealed class SoundCustomizerService : IDisposable
             sb.AppendLine();
         }
 
-        // 2. Per-Microphone Studio Tuning + Instant Voice Changers
-        foreach (var mic in state.MicProfiles.Where(m => m.IsEnabled && !string.IsNullOrWhiteSpace(m.EndpointGuid)))
-        {
-            sb.AppendLine($"# Microphone: {mic.DeviceName} (Studio: {mic.StudioPresetName}, VoiceFX: {mic.VoiceEffect})");
-            sb.AppendLine($"Device: {mic.EndpointGuid}");
-
-            if (Math.Abs(mic.MicGainDb) > 0.04)
-            {
-                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Preamp: {mic.MicGainDb:0.0} dB"));
-            }
-
-            if (mic.HighPassRumbleCut)
-            {
-                sb.AppendLine("Filter: ON HPQ Fc 80 Hz Q 0.71");
-            }
-
-            if (Math.Abs(mic.WarmthDb) > 0.04)
-            {
-                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON PK Fc 140 Hz Gain {mic.WarmthDb:0.0} dB Q 1.10"));
-            }
-
-            if (Math.Abs(mic.DeMudDb) > 0.04)
-            {
-                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON PK Fc 280 Hz Gain {mic.DeMudDb:0.0} dB Q 1.40"));
-            }
-
-            if (Math.Abs(mic.PresenceDb) > 0.04)
-            {
-                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON PK Fc 3500 Hz Gain {mic.PresenceDb:0.0} dB Q 1.00"));
-            }
-
-            if (Math.Abs(mic.AirDb) > 0.04)
-            {
-                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON HSC Fc 8500 Hz Gain {mic.AirDb:0.0} dB Q 0.71"));
-            }
-
-            // Voice-Effect-specific EQ shaping (Walkie-Talkie bandpass, Underwater low-pass, Demon chest boost, etc.)
-            switch (mic.VoiceEffect)
-            {
-                case VoiceEffectPresetKind.WalkieTalkie:
-                    sb.AppendLine("Filter: ON HPQ Fc 480 Hz Q 1.25");
-                    sb.AppendLine("Filter: ON LPQ Fc 2550 Hz Q 1.35");
-                    sb.AppendLine("Filter: ON PK Fc 1450 Hz Gain 8.5 dB Q 2.20");
-                    break;
-
-                case VoiceEffectPresetKind.Retro8Bit:
-                    sb.AppendLine("Filter: ON HPQ Fc 350 Hz Q 0.90");
-                    sb.AppendLine("Filter: ON LPQ Fc 3400 Hz Q 1.10");
-                    break;
-
-                case VoiceEffectPresetKind.UnderwaterWall:
-                    sb.AppendLine("Filter: ON LPQ Fc 310 Hz Q 1.65");
-                    sb.AppendLine("Preamp: 5.5 dB");
-                    break;
-
-                case VoiceEffectPresetKind.DeepDemon:
-                case VoiceEffectPresetKind.GiantTitan:
-                    sb.AppendLine("Filter: ON LSC Fc 130 Hz Gain 4.5 dB Q 0.80");
-                    break;
-
-                case VoiceEffectPresetKind.SciFiRobot:
-                    sb.AppendLine("Filter: ON HPQ Fc 260 Hz Q 0.90");
-                    sb.AppendLine("Filter: ON PK Fc 1800 Hz Gain 5.0 dB Q 1.80");
-                    break;
-            }
-
-            // Native x64 VST2 VoiceFX block (Pitch, RingMod, Vibrato, Crush, Echo) via Base64 ChunkData
-            bool needsVst = Math.Abs(mic.PitchSemitones) > 0.08 ||
-                            mic.RobotRingModPercent > 0.5 ||
-                            mic.AlienVibratoPercent > 0.5 ||
-                            mic.RadioCrushPercent > 0.5 ||
-                            mic.CaveEchoPercent > 0.5;
-
-            if (needsVst && !string.IsNullOrWhiteSpace(vstDllPath))
-            {
-                var chunkBase64 = EncodeVoiceFxChunkBase64(
-                    mic.PitchSemitones,
-                    mic.RobotRingModPercent,
-                    mic.AlienVibratoPercent,
-                    mic.RadioCrushPercent,
-                    mic.CaveEchoPercent);
-                sb.AppendLine($"VSTPlugin: Library \"{vstDllPath}\" ChunkData \"{chunkBase64}\"");
-            }
-
-            sb.AppendLine();
-        }
-
+        // Reset device selector back to 'none' at end of include file so nothing leaks into subsequent lines
+        sb.AppendLine("Device: none");
         return sb.ToString();
     }
 
@@ -470,75 +486,126 @@ public sealed class SoundCustomizerService : IDisposable
         return Convert.ToBase64String(bytes);
     }
 
-    // ── Live "Hear My Mic" WASAPI Monitor ─────────────────────────────────────────────────
+    // ── Safe User-Space WASAPI Voice Changer & Live Monitor ───────────────────────────────
 
-    public (bool Ok, string Message) StartMicMonitor(string micMmDeviceId)
+    public void UpdateLiveVoiceParameters(MicTuningProfile profile)
     {
-        lock (_monitorLock)
+        lock (_voiceEngineLock)
         {
-            StopMicMonitorInternal();
+            _monitorDsp?.UpdateFromProfile(profile);
+            _discordDsp?.UpdateFromProfile(profile);
+        }
+    }
+
+    public (bool Ok, string Message) StartLiveVoiceEngine(
+        string micMmDeviceId,
+        MicTuningProfile profile,
+        bool hearInHeadphones,
+        string? discordVirtualOutputMmDeviceId)
+    {
+        lock (_voiceEngineLock)
+        {
+            StopLiveVoiceEngineInternal();
+
+            if (!hearInHeadphones && string.IsNullOrWhiteSpace(discordVirtualOutputMmDeviceId))
+            {
+                return (true, "Voice monitor stopped.");
+            }
 
             try
             {
                 using var enumerator = new MMDeviceEnumerator();
                 var micDevice = enumerator.GetDevice(micMmDeviceId);
-                var outDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
 
-                _micCapture = new WasapiCapture(micDevice, true, 25);
-                _monitorBuffer = new BufferedWaveProvider(_micCapture.WaveFormat)
+                _micCapture = new WasapiCapture(micDevice, true, 24);
+                var captureFmt = _micCapture.WaveFormat;
+
+                if (hearInHeadphones)
                 {
-                    DiscardOnBufferOverflow = true,
-                    BufferDuration = TimeSpan.FromMilliseconds(250)
-                };
+                    var outDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                    _monitorRawBuffer = new BufferedWaveProvider(captureFmt)
+                    {
+                        DiscardOnBufferOverflow = true,
+                        BufferDuration = TimeSpan.FromMilliseconds(220)
+                    };
+                    _monitorDsp = new VoiceDspProcessor(_monitorRawBuffer.ToSampleProvider());
+                    _monitorDsp.UpdateFromProfile(profile);
+
+                    _monitorOut = new WasapiOut(outDevice, AudioClientShareMode.Shared, true, 25);
+                    _monitorOut.Init(_monitorDsp);
+                    _monitorOut.Play();
+                    IsMicMonitoring = true;
+                }
+
+                if (!string.IsNullOrWhiteSpace(discordVirtualOutputMmDeviceId))
+                {
+                    var virtOut = enumerator.GetDevice(discordVirtualOutputMmDeviceId);
+                    _discordRawBuffer = new BufferedWaveProvider(captureFmt)
+                    {
+                        DiscardOnBufferOverflow = true,
+                        BufferDuration = TimeSpan.FromMilliseconds(220)
+                    };
+                    _discordDsp = new VoiceDspProcessor(_discordRawBuffer.ToSampleProvider());
+                    _discordDsp.UpdateFromProfile(profile);
+
+                    _discordVirtualOut = new WasapiOut(virtOut, AudioClientShareMode.Shared, true, 25);
+                    _discordVirtualOut.Init(_discordDsp);
+                    _discordVirtualOut.Play();
+                    IsDiscordStreamActive = true;
+                }
 
                 _micCapture.DataAvailable += (_, e) =>
                 {
                     if (e.BytesRecorded > 0)
                     {
-                        _monitorBuffer?.AddSamples(e.Buffer, 0, e.BytesRecorded);
+                        _monitorRawBuffer?.AddSamples(e.Buffer, 0, e.BytesRecorded);
+                        _discordRawBuffer?.AddSamples(e.Buffer, 0, e.BytesRecorded);
                     }
                 };
 
-                _speakerOut = new WasapiOut(outDevice, AudioClientShareMode.Shared, true, 25);
-                _speakerOut.Init(_monitorBuffer);
-                _speakerOut.Play();
                 _micCapture.StartRecording();
 
-                IsMicMonitoring = true;
-                var msg = $"Live Mic Monitor active: '{micDevice.FriendlyName}' → '{outDevice.FriendlyName}'. Speak to hear your tuned/changed voice!";
-                LiveTerminalBus.Info(msg);
+                var msg = IsDiscordStreamActive
+                    ? "Live Voice Changer active → streaming to Virtual Mic for Discord/Games" + (IsMicMonitoring ? " + Headphone Preview!" : "!")
+                    : $"Live Mic Preview active on '{micDevice.FriendlyName}' — speak to hear your voice effects!";
+                LiveTerminalBus.Success(msg);
                 return (true, msg);
             }
             catch (Exception ex)
             {
-                StopMicMonitorInternal();
-                return (false, $"Could not start Mic Monitor: {ex.Message}");
+                StopLiveVoiceEngineInternal();
+                return (false, $"Could not start live voice stream: {ex.Message}");
             }
         }
     }
 
-    public void StopMicMonitor()
+    public void StopLiveVoiceEngine()
     {
-        lock (_monitorLock)
+        lock (_voiceEngineLock)
         {
-            StopMicMonitorInternal();
+            StopLiveVoiceEngineInternal();
         }
     }
 
-    private void StopMicMonitorInternal()
+    private void StopLiveVoiceEngineInternal()
     {
         try { _micCapture?.StopRecording(); } catch { }
         try { _micCapture?.Dispose(); } catch { }
-        try { _speakerOut?.Stop(); } catch { }
-        try { _speakerOut?.Dispose(); } catch { }
+        try { _monitorOut?.Stop(); } catch { }
+        try { _monitorOut?.Dispose(); } catch { }
+        try { _discordVirtualOut?.Stop(); } catch { }
+        try { _discordVirtualOut?.Dispose(); } catch { }
 
         _micCapture = null;
-        _speakerOut = null;
-        _monitorBuffer = null;
+        _monitorOut = null;
+        _discordVirtualOut = null;
+        _monitorRawBuffer = null;
+        _discordRawBuffer = null;
+        _monitorDsp = null;
+        _discordDsp = null;
         IsMicMonitoring = false;
+        IsDiscordStreamActive = false;
     }
-
-    // ── Helpers: Main config.txt Include, Registry Ownership & Audio Service Restart ──────
 
     private static void EnsureMainConfigIncludesWinState(string mainConfigPath)
     {
@@ -555,7 +622,6 @@ public sealed class SoundCustomizerService : IDisposable
             return;
         }
 
-        // Preserve a one-time backup of user's original config.txt
         var backupPath = mainConfigPath + ".before_winstate.bak";
         if (!File.Exists(backupPath))
         {
@@ -564,26 +630,6 @@ public sealed class SoundCustomizerService : IDisposable
 
         var updated = existing.TrimEnd() + Environment.NewLine + includeLine + Environment.NewLine;
         File.WriteAllText(mainConfigPath, updated, new UTF8Encoding(false));
-    }
-
-    private static void BackupOriginalFxProperties(string endpointGuid, RegistryKey fxKey)
-    {
-        try
-        {
-            var backupDir = Path.Combine(AppSettingsService.GetAppDataRoot(), "apo_backups");
-            Directory.CreateDirectory(backupDir);
-            var safeName = endpointGuid.Trim('{', '}');
-            var backupFile = Path.Combine(backupDir, $"{safeName}.json");
-            if (File.Exists(backupFile)) return;
-
-            var dict = new Dictionary<string, string>();
-            foreach (var name in fxKey.GetValueNames())
-            {
-                dict[name] = fxKey.GetValue(name)?.ToString() ?? "";
-            }
-            File.WriteAllText(backupFile, JsonSerializer.Serialize(dict, BackupManifest.JsonOptions), Encoding.UTF8);
-        }
-        catch { }
     }
 
     private static void RestartWindowsAudioService()
@@ -608,7 +654,6 @@ public sealed class SoundCustomizerService : IDisposable
     {
         var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
 
-        // Step 1: Open solely with TakeOwnership rights and assign Administrators as owner
         using (var ownerKey = Registry.LocalMachine.OpenSubKey(hklmSubKey, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.TakeOwnership))
         {
             if (ownerKey is not null)
@@ -619,7 +664,6 @@ public sealed class SoundCustomizerService : IDisposable
             }
         }
 
-        // Step 2: Now as owner, open with ChangePermissions and add FullControl rule
         using (var permKey = Registry.LocalMachine.OpenSubKey(hklmSubKey, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.ChangePermissions | RegistryRights.ReadPermissions))
         {
             if (permKey is not null)
@@ -668,10 +712,8 @@ public sealed class SoundCustomizerService : IDisposable
 
     public void Dispose()
     {
-        StopMicMonitor();
+        StopLiveVoiceEngine();
     }
-
-    // ── Win32 Advapi32 P/Invoke for SeTakeOwnershipPrivilege ──────────────────────────────
 
     private const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
     private const uint TOKEN_QUERY = 0x0008;
