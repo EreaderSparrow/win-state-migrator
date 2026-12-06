@@ -89,10 +89,18 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
     public static IReadOnlyList<AioResolutionOption> LcdResolutionOptions { get; } =
     [
         new("480 × 480 (Square HD)", 480, 480),
+        new("360 × 360 (Square)", 360, 360),
         new("320 × 320 (Square)", 320, 320),
         new("320 × 240 (Landscape)", 320, 240),
         new("240 × 240 (Compact)", 240, 240),
-        new("640 × 480 (Large)", 640, 480)
+        new("640 × 480 (4:3)", 640, 480),
+        new("854 × 480 (Wide)", 854, 480),
+        new("800 × 480 (Wide)", 800, 480),
+        new("960 × 540 (qHD)", 960, 540),
+        new("960 × 320 (Panoramic)", 960, 320),
+        new("1280 × 480 (Panoramic)", 1280, 480),
+        new("1600 × 720 (Panoramic HD)", 1600, 720),
+        new("1920 × 462 (Ultra-Wide)", 1920, 462)
     ];
 
     public static IReadOnlyList<int> RotationOptions { get; } = [0, 90, 180, 270];
@@ -159,7 +167,13 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
     public int SelectedSubTabIndex
     {
         get => _selectedSubTabIndex;
-        set => SetProperty(ref _selectedSubTabIndex, value);
+        set
+        {
+            if (SetProperty(ref _selectedSubTabIndex, value) && value == 1 && !IsLcdConnected && !_main.IsBusy)
+            {
+                _ = ConnectLcdAsync();
+            }
+        }
     }
 
     public bool IsConnected
@@ -647,7 +661,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
             IsLcdConnected = ok;
             LcdStatusMessage = msg;
             LcdStatusBadge = ok && dev is not null
-                ? $"Connected: {dev.FriendlyName} ({dev.Width}×{dev.Height})"
+                ? $"Connected: {dev.FriendlyName} ({dev.Width}×{dev.Height} {(dev.UseRgb565 ? "RGB565" : "JPEG")} • PM={dev.PanelMode})"
                 : "AIO LCD Not Connected";
 
             if (ok && dev is not null)
@@ -656,6 +670,12 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
                 if (match is not null)
                 {
                     SelectedLcdResolution = match;
+                }
+
+                // Auto-start live keepalive stream immediately (USBLCDNew hardware reverts to logo if idle >2s)
+                if (!IsLcdStreaming)
+                {
+                    StartLcdStreamInternal();
                 }
             }
 
@@ -717,17 +737,18 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         var bg = _mediaFrames.Count > 0 ? _mediaFrames[0].Frame : null;
         var opts = BuildCurrentLcdOptions();
 
-        var (preview, jpeg) = AioLcdFrameRenderer.RenderFrame(bg, telemetry, opts);
+        var (preview, payload, wireW, wireH) = AioLcdFrameRenderer.RenderFrame(bg, telemetry, opts);
         LcdPreviewImage = preview;
 
         var (ok, err) = await Task.Run(() =>
         {
-            var sent = _aioLcdService.SendJpegFrame(jpeg, opts.Width, opts.Height, out var e);
+            var sent = _aioLcdService.SendFrame(payload, wireW, wireH, opts.UseRgb565, out var e);
             return (sent, e);
         });
 
+        var fmt = opts.UseRgb565 ? "RGB565" : "JPEG";
         LcdStatusMessage = ok
-            ? $"Sent frame ({jpeg.Length / 1024.0:0.0} KB JPEG, {opts.Width}×{opts.Height}) to AIO LCD."
+            ? $"Sent frame ({payload.Length / 1024.0:0.0} KB {fmt}, {wireW}×{wireH}) — note: enable Live Stream so panel keepalive stays active."
             : $"Send failed: {err}";
     }
 
@@ -736,17 +757,21 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         if (IsLcdStreaming)
         {
             StopLcdStream();
-            LcdStatusMessage = "Stopped live AIO LCD stream.";
+            LcdStatusMessage = "Stopped live AIO LCD stream (panel may revert to factory logo while idle).";
             return;
         }
 
         if (!IsLcdConnected) return;
+        StartLcdStreamInternal();
+    }
 
+    private void StartLcdStreamInternal()
+    {
         StopLcdStream();
         _lcdStreamCts = new CancellationTokenSource();
         var ct = _lcdStreamCts.Token;
         IsLcdStreaming = true;
-        LcdStatusMessage = "Streaming live telemetry / GIF frames to AIO LCD...";
+        LcdStatusMessage = "Streaming live telemetry / GIF frames to AIO LCD (active keepalive)...";
 
         _ = Task.Run(async () =>
         {
@@ -766,18 +791,21 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
 
                     var frames = _mediaFrames;
                     BitmapSource? bg = null;
-                    int delayMs = 1000;
+                    // Keepalive interval <= 500 ms so USBLCDNew never reverts to factory logo (~2s watchdog)
+                    int delayMs = 450;
 
                     if (frames.Count > 0)
                     {
                         var entry = frames[frameIndex % frames.Count];
                         bg = entry.Frame;
-                        delayMs = frames.Count > 1 ? Math.Clamp(entry.DelayMs, 66, 1000) : 1000;
+                        delayMs = frames.Count > 1 ? Math.Clamp(entry.DelayMs, 50, 500) : 450;
                         frameIndex++;
                     }
 
                     var opts = BuildCurrentLcdOptions();
-                    byte[]? jpeg = null;
+                    byte[]? payload = null;
+                    int wireW = opts.Width;
+                    int wireH = opts.Height;
                     BitmapSource? preview = null;
 
                     var dispatcher = Application.Current?.Dispatcher;
@@ -785,13 +813,13 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
                     {
                         await dispatcher.InvokeAsync(() =>
                         {
-                            (preview, jpeg) = AioLcdFrameRenderer.RenderFrame(bg, telemetry, opts);
+                            (preview, payload, wireW, wireH) = AioLcdFrameRenderer.RenderFrame(bg, telemetry, opts);
                             LcdPreviewImage = preview;
                             LiveTelemetrySummary = FormatTelemetrySummary(telemetry);
                         });
                     }
 
-                    if (jpeg is not null && !_aioLcdService.SendJpegFrame(jpeg, opts.Width, opts.Height, out var err))
+                    if (payload is not null && !_aioLcdService.SendFrame(payload, wireW, wireH, opts.UseRgb565, out var err))
                     {
                         Application.Current?.Dispatcher.Invoke(() =>
                         {
@@ -853,7 +881,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
 
                         Application.Current?.Dispatcher.Invoke(() =>
                         {
-                            var (preview, _) = AioLcdFrameRenderer.RenderFrame(bg, telemetry, opts);
+                            var (preview, _, _, _) = AioLcdFrameRenderer.RenderFrame(bg, telemetry, opts);
                             LcdPreviewImage = preview;
                             LiveTelemetrySummary = FormatTelemetrySummary(telemetry);
                         });
@@ -873,16 +901,27 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         }, ct);
     }
 
-    private AioLcdRenderOptions BuildCurrentLcdOptions() => new(
-        Width: SelectedLcdResolution.Width,
-        Height: SelectedLcdResolution.Height,
-        RotationDegrees: LcdRotationDegrees,
-        ShowCpuOverlay: ShowCpuOverlay,
-        ShowGpuOverlay: ShowGpuOverlay,
-        ShowRamOverlay: ShowRamOverlay,
-        ShowClockOverlay: ShowClockOverlay,
-        AccentHex: HexColor,
-        CustomTitle: CustomLcdTitle);
+    private AioLcdRenderOptions BuildCurrentLcdOptions()
+    {
+        var dev = _aioLcdService.ConnectedDevice;
+        var w = dev?.Width ?? SelectedLcdResolution.Width;
+        var h = dev?.Height ?? SelectedLcdResolution.Height;
+        var baseRot = dev?.BaseRotationDegrees ?? 0;
+        var totalRot = (baseRot + LcdRotationDegrees) % 360;
+
+        return new AioLcdRenderOptions(
+            Width: w,
+            Height: h,
+            RotationDegrees: totalRot,
+            UseRgb565: dev?.UseRgb565 ?? false,
+            BigEndianRgb565: dev?.BigEndianRgb565 ?? false,
+            ShowCpuOverlay: ShowCpuOverlay,
+            ShowGpuOverlay: ShowGpuOverlay,
+            ShowRamOverlay: ShowRamOverlay,
+            ShowClockOverlay: ShowClockOverlay,
+            AccentHex: HexColor,
+            CustomTitle: CustomLcdTitle);
+    }
 
     private static string FormatTelemetrySummary(HardwareTelemetrySnapshot t)
     {

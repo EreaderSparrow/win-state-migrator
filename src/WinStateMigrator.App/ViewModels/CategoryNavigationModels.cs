@@ -10,6 +10,7 @@ public enum NavSectionKind
     FileExplorer,
     DisplayLayouts,
     RgbLighting,
+    DriverUpdates,
     SystemSpeed,
     Win11Debloat,
     FullTools,

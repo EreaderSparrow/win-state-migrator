@@ -956,6 +956,26 @@
                 </Grid>
 
                 <!-- =============================================================== -->
+                <!-- VIEW 1U: HARDWARE & DRIVER UPDATES (GPU, CPU, SOUND, MOBO)      -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsDriverUpdatesView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="Hardware &amp; Driver Updates" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                        <TextBlock Text="Update GPU, CPU, Motherboard Chipset, Sound Card, Network/Wi-Fi, Storage &amp; Peripheral drivers via official WHQL &amp; vendor channels — plus 1-click Driver Backup."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
+
+                    <views:DriverUpdatesControl Grid.Row="1" DataContext="{Binding DriverUpdates}" />
+                </Grid>
+
+                <!-- =============================================================== -->
                 <!-- VIEW 1S: SYSTEM SPEED, JUNK CLEANER & STARTUP MANAGER           -->
                 <!-- =============================================================== -->
                 <Grid Visibility="{Binding IsSystemSpeedView, Converter={StaticResource BoolToVis}}">

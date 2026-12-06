@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net.Http;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using OpenRGB.NET;
 using WinStateMigrator.Core.Models;
 using ORgbColor = OpenRGB.NET.Color;
@@ -449,21 +451,36 @@ public sealed class RgbLightingService : IDisposable
         Directory.CreateDirectory(engineDir);
         var zipPath = Path.Combine(engineDir, "openrgb_win64.zip");
 
-        string[] downloadUrls =
-        [
-            "https://openrgb.org/releases/release_0.9/OpenRGB_0.9_Windows_64_b5f46e3.zip",
-            "https://gitlab.com/CalcProgrammer1/OpenRGB/-/releases/release_0.9/downloads/OpenRGB_0.9_Windows_64_b5f46e3.zip"
-        ];
+        var downloadUrls = new List<string>
+        {
+            "https://codeberg.org/OpenRGB/OpenRGB/releases/download/release_1.1/OpenRGB_1.1_Windows_64_8e16de2.zip",
+            "https://codeberg.org/OpenRGB/OpenRGB/releases/download/release_1.0/OpenRGB_1.0_Windows_64_81bbe18.zip"
+        };
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("WinStateMigrator/1.2");
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("WinStateMigrator/1.3");
+
+        // Dynamic fallback: scrape openrgb.org/releases.html in case future versions move URLs
+        try
+        {
+            var html = await http.GetStringAsync("https://openrgb.org/releases.html", cancellationToken);
+            foreach (Match m in Regex.Matches(html, @"https?://[^""'\s>]+Windows_64[^""'\s>]+\.zip", RegexOptions.IgnoreCase))
+            {
+                if (!downloadUrls.Contains(m.Value, StringComparer.OrdinalIgnoreCase))
+                {
+                    downloadUrls.Insert(0, m.Value);
+                    break;
+                }
+            }
+        }
+        catch { }
 
         Exception? lastError = null;
         foreach (var url in downloadUrls)
         {
             try
             {
-                progress?.Report("Downloading built-in RGB hardware engine (one-time setup)...");
+                progress?.Report("Downloading built-in RGB 1.1 hardware engine (one-time ~21 MB setup)...");
                 using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 response.EnsureSuccessStatusCode();
 
@@ -480,7 +497,7 @@ public sealed class RgbLightingService : IDisposable
                 var extracted = FindInstalledOpenRgbExe();
                 if (extracted is not null)
                 {
-                    return (true, extracted, "Built-in RGB hardware engine provisioned and ready.");
+                    return (true, extracted, "Built-in RGB 1.1 hardware engine provisioned and ready.");
                 }
             }
             catch (Exception ex)
@@ -490,6 +507,60 @@ public sealed class RgbLightingService : IDisposable
         }
 
         return (false, null, $"Could not auto-download RGB engine: {lastError?.Message ?? "network unavailable"}.");
+    }
+
+    /// <summary>
+    /// Ensures the WHQL-signed PawnIO SMBus driver is installed when elevated so OpenRGB 1.1 can control
+    /// SMBus/I2C GPUs (e.g. Sapphire RX 9070 XT), DDR4/DDR5 RAM, and motherboard SMBus controllers.
+    /// </summary>
+    public static async Task EnsurePawnIoSmbusDriverAsync(
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (Directory.Exists(@"C:\Program Files\PawnIO"))
+        {
+            return;
+        }
+
+        var isElevated = false;
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            isElevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { }
+
+        if (!isElevated)
+        {
+            return;
+        }
+
+        try
+        {
+            progress?.Report("Installing signed PawnIO SMBus driver for GPU & RAM RGB support...");
+            var psi = new ProcessStartInfo("winget.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            psi.ArgumentList.Add("install");
+            psi.ArgumentList.Add("--id");
+            psi.ArgumentList.Add("namazso.PawnIO");
+            psi.ArgumentList.Add("--silent");
+            psi.ArgumentList.Add("--accept-package-agreements");
+            psi.ArgumentList.Add("--accept-source-agreements");
+
+            using var p = Process.Start(psi);
+            if (p is not null)
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
+                await p.WaitForExitAsync(timeoutCts.Token);
+            }
+        }
+        catch { }
     }
 
     public static bool TryStartOpenRgbServerHeadless(out string message, bool restartIfRunningWithoutServer = true)
@@ -505,7 +576,6 @@ public sealed class RgbLightingService : IDisposable
         {
             if (restartIfRunningWithoutServer)
             {
-                // If OpenRGB is running without --server (port 6742 closed), restart it with --server enabled
                 foreach (var proc in Process.GetProcessesByName("OpenRGB"))
                 {
                     try
@@ -520,15 +590,15 @@ public sealed class RgbLightingService : IDisposable
 
             var psi = new ProcessStartInfo(exe)
             {
-                UseShellExecute = true,
-                WindowStyle = ProcessWindowStyle.Minimized,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
                 WorkingDirectory = Path.GetDirectoryName(exe) ?? string.Empty
             };
             psi.ArgumentList.Add("--server");
-            psi.ArgumentList.Add("--startminimized");
             psi.ArgumentList.Add("--noautoconnect");
             Process.Start(psi);
-            message = $"Started headless RGB hardware engine ({Path.GetFileName(Path.GetDirectoryName(exe))}).";
+            message = $"Started integrated RGB hardware engine ({Path.GetFileName(Path.GetDirectoryName(exe))}).";
             return true;
         }
         catch (Exception ex)
@@ -540,7 +610,7 @@ public sealed class RgbLightingService : IDisposable
 
     /// <summary>
     /// All-in-one integrated connect: tries connecting immediately; if not listening, auto-discovers or
-    /// auto-provisions the headless RGB engine, starts it silently with SDK server enabled, and connects.
+    /// auto-provisions the headless RGB 1.1 engine + PawnIO SMBus driver, starts it silently, and connects.
     /// </summary>
     public async Task<(bool Ok, string Message)> EnsureConnectedAsync(
         IProgress<string>? progress = null,
@@ -558,25 +628,27 @@ public sealed class RgbLightingService : IDisposable
             return (false, provMsg);
         }
 
+        await EnsurePawnIoSmbusDriverAsync(progress, cancellationToken);
+
         progress?.Report("Starting background RGB hardware service...");
         if (!TryStartOpenRgbServerHeadless(out var startMsg, restartIfRunningWithoutServer: true))
         {
             return (false, startMsg);
         }
 
-        // Poll up to 10 seconds while OpenRGB enumerates motherboard/GPU/RAM/USB RGB devices
-        for (var attempt = 1; attempt <= 20; attempt++)
+        // Poll up to 15 seconds while OpenRGB 1.1 enumerates motherboard IT5702, GPU I2C, RAM & USB RGB devices
+        for (var attempt = 1; attempt <= 30; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             await Task.Delay(500, cancellationToken);
-            progress?.Report($"Scanning motherboard, GPU, RAM & peripheral RGB ({attempt}/20)...");
+            progress?.Report($"Scanning motherboard, GPU, RAM & peripheral RGB ({attempt}/30)...");
             if (TryConnect(out _))
             {
                 return (true, "Connected to integrated RGB hardware engine.");
             }
         }
 
-        return (false, "RGB hardware engine started, but did not respond on port 6742 yet. Click 'Scan Hardware' again in a moment.");
+        return (false, "RGB hardware engine started, but is still scanning buses. Click 'Scan & Connect RGB' once more.");
     }
 
     public static async Task<bool> TryInstallOpenRgbViaWingetAsync(CancellationToken cancellationToken = default)

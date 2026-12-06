@@ -96,21 +96,32 @@ public sealed class RgbLightingTests
         Assert.Equal(480u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(12, 4)));
         Assert.Equal(2u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(56, 4)));
         Assert.Equal(12345u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(60, 4)));
+        var payload = new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 };
+        var contiguous = AioLcdService.BuildContiguousFrame(payload, 480, 480, cmd: 2u);
+        Assert.Equal(68, contiguous.Length);
+        Assert.Equal(0xFF, contiguous[64]);
+        Assert.Equal(0xD9, contiguous[67]);
     }
 
     [Theory]
-    [InlineData(32, 320, 320)]
-    [InlineData(64, 480, 480)]
-    [InlineData(2, 240, 240)]
-    [InlineData(6, 320, 240)]
-    public void AioLcdService_MapsPanelModeBytesToResolution(byte pm, int expectedW, int expectedH)
+    [InlineData(32, 0, 320, 320, true, false)]
+    [InlineData(50, 0, 320, 240, true, true)]
+    [InlineData(64, 0, 1600, 720, false, false)]
+    [InlineData(9, 0, 854, 480, false, false)]
+    [InlineData(5, 0, 320, 240, false, false)]
+    [InlineData(2, 0, 480, 480, false, false)]
+    public void AioLcdService_MapsUsblcdNewProfileAccurately(byte pm, byte sub, int expectedW, int expectedH, bool expectedRgb565, bool expectedBigEndian)
     {
         var resp = new byte[64];
         resp[24] = pm;
-        var (parsedPm, w, h) = AioLcdService.ParseHandshakeResponse(resp);
+        resp[36] = sub;
+        var (parsedPm, parsedSub, w, h, use565, be565, _) = AioLcdService.ParseHandshakeProfile(resp);
 
         Assert.Equal(pm, parsedPm);
+        Assert.Equal(sub, parsedSub);
         Assert.Equal(expectedW, w);
         Assert.Equal(expectedH, h);
+        Assert.Equal(expectedRgb565, use565);
+        Assert.Equal(expectedBigEndian, be565);
     }
 }

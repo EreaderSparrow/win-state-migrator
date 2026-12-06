@@ -11,6 +11,8 @@ public sealed record AioLcdRenderOptions(
     int Width,
     int Height,
     int RotationDegrees,
+    bool UseRgb565,
+    bool BigEndianRgb565,
     bool ShowCpuOverlay,
     bool ShowGpuOverlay,
     bool ShowRamOverlay,
@@ -20,10 +22,12 @@ public sealed record AioLcdRenderOptions(
 
 /// <summary>
 /// Renders crisp AIO watercooler LCD frames (static images, animated GIF frames, and live CPU/GPU temp overlays)
-/// into both a WPF BitmapSource for live in-app preview and a JPEG byte[] for direct USB streaming.
+/// into both an upright WPF BitmapSource for in-app preview and an exact-dimension JPEG or RGB565 wire payload.
 /// </summary>
 public static class AioLcdFrameRenderer
 {
+    private const int MaxWireJpegBytes = 440_000;
+
     public static List<(BitmapSource Frame, int DelayMs)> LoadMediaFrames(string filePath)
     {
         var result = new List<(BitmapSource, int)>();
@@ -47,7 +51,8 @@ public static class AioLcdFrameRenderer
             }
             catch { }
 
-            var frozen = new WriteableBitmap(frame);
+            var converted = new FormatConvertedBitmap(frame, PixelFormats.Pbgra32, null, 0);
+            var frozen = new WriteableBitmap(converted);
             frozen.Freeze();
             result.Add((frozen, delayMs));
         }
@@ -55,39 +60,42 @@ public static class AioLcdFrameRenderer
         return result;
     }
 
-    public static (BitmapSource Preview, byte[] JpegBytes) RenderFrame(
+    public static (BitmapSource Preview, byte[] WirePayload, int WireWidth, int WireHeight) RenderFrame(
         BitmapSource? backgroundFrame,
         HardwareTelemetrySnapshot telemetry,
         AioLcdRenderOptions options)
     {
-        var w = Math.Clamp(options.Width, 128, 1600);
-        var h = Math.Clamp(options.Height, 128, 1200);
+        var wireW = Math.Clamp(options.Width, 128, 1920);
+        var wireH = Math.Clamp(options.Height, 128, 1200);
+        var rot = ((options.RotationDegrees % 360) + 360) % 360;
+
+        // If rotated 90/270 on a rectangular panel, compose in transposed dimensions so after rotation
+        // the wire payload is still EXACTLY (wireW x wireH) matching the USBLCDNew header (#262).
+        var composeW = rot is 90 or 270 ? wireH : wireW;
+        var composeH = rot is 90 or 270 ? wireW : wireH;
 
         var accent = ParseBrush(options.AccentHex, Color.FromRgb(56, 189, 248));
         var visual = new DrawingVisual();
 
         using (var dc = visual.RenderOpen())
         {
-            // Dark OLED-style background
             dc.DrawRectangle(
                 new LinearGradientBrush(Color.FromRgb(10, 14, 24), Color.FromRgb(20, 27, 45), 90),
                 null,
-                new Rect(0, 0, w, h));
+                new Rect(0, 0, composeW, composeH));
 
-            // Optional background image / GIF frame (aspect-fill crop)
             if (backgroundFrame is not null)
             {
-                var scale = Math.Max(w / backgroundFrame.Width, h / backgroundFrame.Height);
+                var scale = Math.Max(composeW / backgroundFrame.Width, composeH / backgroundFrame.Height);
                 var drawW = backgroundFrame.Width * scale;
                 var drawH = backgroundFrame.Height * scale;
-                var drawX = (w - drawW) / 2.0;
-                var drawY = (h - drawH) / 2.0;
+                var drawX = (composeW - drawW) / 2.0;
+                var drawY = (composeH - drawH) / 2.0;
 
-                dc.PushClip(new RectangleGeometry(new Rect(0, 0, w, h)));
+                dc.PushClip(new RectangleGeometry(new Rect(0, 0, composeW, composeH)));
                 dc.DrawImage(backgroundFrame, new Rect(drawX, drawY, drawW, drawH));
                 dc.Pop();
 
-                // Subtle dark vignette when telemetry overlays are enabled so text stays readable
                 if (options.ShowCpuOverlay || options.ShowGpuOverlay || options.ShowRamOverlay || options.ShowClockOverlay)
                 {
                     dc.DrawRectangle(
@@ -96,27 +104,26 @@ public static class AioLcdFrameRenderer
                             Color.FromArgb(190, 8, 10, 18),
                             90),
                         null,
-                        new Rect(0, 0, w, h));
+                        new Rect(0, 0, composeW, composeH));
                 }
             }
 
-            var pad = Math.Max(16, w * 0.06);
-            var titleSize = Math.Max(14, w * 0.052);
-            var labelSize = Math.Max(13, w * 0.048);
-            var bigTempSize = Math.Max(34, w * 0.145);
-            var subSize = Math.Max(13, w * 0.045);
+            var minDim = Math.Min(composeW, composeH);
+            var pad = Math.Max(14, minDim * 0.06);
+            var titleSize = Math.Max(13, minDim * 0.055);
+            var labelSize = Math.Max(12, minDim * 0.050);
+            var bigTempSize = Math.Max(28, minDim * 0.145);
+            var subSize = Math.Max(12, minDim * 0.046);
 
-            // Top bar: custom title or live clock
             var topText = !string.IsNullOrWhiteSpace(options.CustomTitle)
                 ? options.CustomTitle
                 : (options.ShowClockOverlay ? DateTime.Now.ToString("HH:mm:ss") : string.Empty);
 
             if (!string.IsNullOrWhiteSpace(topText))
             {
-                DrawCenteredText(dc, topText, titleSize, FontWeights.SemiBold, accent, w, pad);
+                DrawCenteredText(dc, topText, titleSize, FontWeights.SemiBold, accent, composeW, pad);
             }
 
-            // Telemetry cards
             var cards = new List<(string Label, string MainValue, string SubValue, Brush Accent)>();
 
             if (options.ShowCpuOverlay)
@@ -135,54 +142,106 @@ public static class AioLcdFrameRenderer
 
             if (cards.Count > 0)
             {
-                var startY = string.IsNullOrWhiteSpace(topText) ? h * 0.16 : h * 0.20;
-                var availH = h * (options.ShowRamOverlay ? 0.62 : 0.72);
-                var cardH = (availH - (cards.Count - 1) * 14) / cards.Count;
+                var startY = string.IsNullOrWhiteSpace(topText) ? composeH * 0.14 : composeH * 0.20;
+                var availH = composeH * (options.ShowRamOverlay ? 0.62 : 0.72);
+                var cardH = Math.Max(48, (availH - (cards.Count - 1) * 12) / cards.Count);
 
                 for (var i = 0; i < cards.Count; i++)
                 {
-                    var y = startY + i * (cardH + 14);
-                    var rect = new Rect(pad, y, w - pad * 2, cardH);
+                    var y = startY + i * (cardH + 12);
+                    var rect = new Rect(pad, y, composeW - pad * 2, cardH);
 
                     dc.DrawRoundedRectangle(
-                        new SolidColorBrush(Color.FromArgb(150, 17, 24, 39)),
-                        new Pen(cards[i].Accent, Math.Max(2, w * 0.006)),
+                        new SolidColorBrush(Color.FromArgb(155, 17, 24, 39)),
+                        new Pen(cards[i].Accent, Math.Max(2, minDim * 0.006)),
                         rect,
-                        16,
-                        16);
+                        14,
+                        14);
 
-                    DrawText(dc, cards[i].Label, labelSize, FontWeights.Bold, cards[i].Accent, rect.Left + 18, rect.Top + 12);
-                    DrawText(dc, cards[i].SubValue, subSize, FontWeights.Medium, new SolidColorBrush(Color.FromRgb(203, 213, 225)), rect.Left + 18, rect.Bottom - subSize - 16);
+                    DrawText(dc, cards[i].Label, labelSize, FontWeights.Bold, cards[i].Accent, rect.Left + 16, rect.Top + 10);
+                    DrawText(dc, cards[i].SubValue, subSize, FontWeights.Medium, new SolidColorBrush(Color.FromRgb(203, 213, 225)), rect.Left + 16, rect.Bottom - subSize - 12);
 
                     var valFt = CreateFormattedText(cards[i].MainValue, bigTempSize, FontWeights.Bold, Brushes.White);
-                    dc.DrawText(valFt, new Point(rect.Right - valFt.Width - 20, rect.Top + (rect.Height - valFt.Height) / 2.0));
+                    dc.DrawText(valFt, new Point(rect.Right - valFt.Width - 18, rect.Top + (rect.Height - valFt.Height) / 2.0));
                 }
             }
 
             if (options.ShowRamOverlay)
             {
                 var ramStr = telemetry.RamUsedPercent.HasValue ? $"RAM {telemetry.RamUsedPercent.Value:0}%" : "RAM --%";
-                DrawCenteredText(dc, ramStr, subSize, FontWeights.SemiBold, new SolidColorBrush(Color.FromRgb(148, 163, 184)), w, h - pad - subSize - 4);
+                DrawCenteredText(dc, ramStr, subSize, FontWeights.SemiBold, new SolidColorBrush(Color.FromRgb(148, 163, 184)), composeW, composeH - pad - subSize - 4);
             }
         }
 
-        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
-        rtb.Render(visual);
+        var composedBitmap = new RenderTargetBitmap(composeW, composeH, 96, 96, PixelFormats.Pbgra32);
+        composedBitmap.Render(visual);
+        composedBitmap.Freeze();
 
-        BitmapSource finalBitmap = rtb;
-        if (options.RotationDegrees is 90 or 180 or 270)
+        BitmapSource wireBitmap = composedBitmap;
+        if (rot is 90 or 180 or 270)
         {
-            finalBitmap = new TransformedBitmap(rtb, new RotateTransform(options.RotationDegrees));
+            var rotated = new TransformedBitmap(composedBitmap, new RotateTransform(rot));
+            rotated.Freeze();
+            wireBitmap = rotated;
         }
 
-        finalBitmap.Freeze();
+        byte[] payload = options.UseRgb565
+            ? EncodeRgb565(wireBitmap, wireW, wireH, options.BigEndianRgb565)
+            : EncodeJpegWithCap(wireBitmap);
 
-        var encoder = new JpegBitmapEncoder { QualityLevel = 88 };
-        encoder.Frames.Add(BitmapFrame.Create(finalBitmap));
-        using var ms = new MemoryStream();
-        encoder.Save(ms);
+        return (composedBitmap, payload, wireW, wireH);
+    }
 
-        return (finalBitmap, ms.ToArray());
+    private static byte[] EncodeJpegWithCap(BitmapSource bitmap)
+    {
+        foreach (var quality in new[] { 86, 72, 58 })
+        {
+            var encoder = new JpegBitmapEncoder { QualityLevel = quality };
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var ms = new MemoryStream();
+            encoder.Save(ms);
+            if (ms.Length <= MaxWireJpegBytes || quality == 58)
+            {
+                return ms.ToArray();
+            }
+        }
+
+        return [];
+    }
+
+    private static byte[] EncodeRgb565(BitmapSource source, int width, int height, bool bigEndian)
+    {
+        var bgraSource = source.Format == PixelFormats.Bgra32 || source.Format == PixelFormats.Pbgra32
+            ? source
+            : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+
+        var stride = width * 4;
+        var pixels = new byte[height * stride];
+        bgraSource.CopyPixels(new Int32Rect(0, 0, width, height), pixels, stride, 0);
+
+        var output = new byte[width * height * 2];
+        var dst = 0;
+
+        for (var i = 0; i < pixels.Length; i += 4)
+        {
+            byte b = pixels[i];
+            byte g = pixels[i + 1];
+            byte r = pixels[i + 2];
+
+            ushort rgb565 = (ushort)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+            if (bigEndian)
+            {
+                output[dst++] = (byte)(rgb565 >> 8);
+                output[dst++] = (byte)(rgb565 & 0xFF);
+            }
+            else
+            {
+                output[dst++] = (byte)(rgb565 & 0xFF);
+                output[dst++] = (byte)(rgb565 >> 8);
+            }
+        }
+
+        return output;
     }
 
     private static SolidColorBrush ParseBrush(string hex, Color fallback)

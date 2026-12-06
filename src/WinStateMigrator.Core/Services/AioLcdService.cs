@@ -10,14 +10,18 @@ public sealed record AioLcdDeviceInfo(
     string FriendlyName,
     string VidPid,
     int PanelMode,
+    int SubMode,
     int Width,
     int Height,
+    bool UseRgb565,
+    bool BigEndianRgb565,
+    int BaseRotationDegrees,
     string Protocol);
 
 /// <summary>
 /// Native Windows WinUSB driver for Thermalright / ChiZhu AIO watercooler LCD screens
-/// (VID_87AD&amp;PID_70DB / VID_87CD&amp;PID_70DB USBDISPLAY) — 100% built into WinState Migrator,
-/// zero external apps or drivers required.
+/// (VID_87AD&amp;PID_70DB / VID_87CD&amp;PID_70DB USBDISPLAY) — implements exact USBLCDNew bulk framing:
+/// contiguous 64-byte header + payload in 16 KiB chunks, 512-byte ZLP delimiter, and full PM/SUB lookup.
 /// </summary>
 public sealed class AioLcdService : IDisposable
 {
@@ -30,7 +34,7 @@ public sealed class AioLcdService : IDisposable
         "vid_87cd&pid_70db"
     ];
 
-    private const int ChunkSize = 16384;
+    private const int ChunkSize = 16 * 1024; // 16 KiB (multiple of 512-byte USB 2.0 High-Speed bulk MPS)
 
     private readonly object _syncLock = new();
     private SafeFileHandle? _fileHandle;
@@ -41,23 +45,25 @@ public sealed class AioLcdService : IDisposable
     public AioLcdDeviceInfo? ConnectedDevice { get; private set; }
     public bool IsConnected => _winUsbHandle != nint.Zero && ConnectedDevice is not null;
 
-    /// <summary>
-    /// Enumerates connected Thermalright / ChiZhu USB LCD devices via SetupAPI.
-    /// </summary>
     public static List<AioLcdDeviceInfo> DiscoverDevices()
     {
         var results = new List<AioLcdDeviceInfo>();
-        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenInstances = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var guid in new[] { ChiZhuWinUsbGuid, UsbDeviceInterfaceGuid })
         {
             foreach (var path in EnumerateInterfacePaths(guid))
             {
-                if (!seenPaths.Add(path)) continue;
-
                 var lower = path.ToLowerInvariant();
                 var matchedVidPid = SupportedVidPids.FirstOrDefault(v => lower.Contains(v, StringComparison.OrdinalIgnoreCase));
                 if (matchedVidPid is null && guid != ChiZhuWinUsbGuid)
+                {
+                    continue;
+                }
+
+                // Deduplicate same physical USB device across its multiple interface GUID symlinks
+                var instanceKey = ExtractInstanceKey(lower);
+                if (!seenInstances.Add(instanceKey))
                 {
                     continue;
                 }
@@ -67,25 +73,43 @@ public sealed class AioLcdService : IDisposable
                     FriendlyName: "Thermalright AIO LCD (USBDISPLAY)",
                     VidPid: (matchedVidPid ?? "vid_87ad&pid_70db").ToUpperInvariant(),
                     PanelMode: 0,
+                    SubMode: 0,
                     Width: 480,
                     Height: 480,
-                    Protocol: "ChiZhu WinUSB Bulk"));
+                    UseRgb565: false,
+                    BigEndianRgb565: false,
+                    BaseRotationDegrees: 0,
+                    Protocol: "USBLCDNew Bulk"));
             }
         }
 
         return results;
     }
 
+    private static string ExtractInstanceKey(string lowerDevicePath)
+    {
+        var braceIdx = lowerDevicePath.LastIndexOf("#{", StringComparison.Ordinal);
+        return braceIdx > 0 ? lowerDevicePath[..braceIdx] : lowerDevicePath;
+    }
+
     public bool TryConnect(out string statusMessage, string? preferredDevicePath = null)
     {
         lock (_syncLock)
         {
+            // If already connected and healthy, keep using current handle
+            if (IsConnected && ConnectedDevice is not null)
+            {
+                var enc = ConnectedDevice.UseRgb565 ? "RGB565" : "JPEG";
+                statusMessage = $"Connected to {ConnectedDevice.FriendlyName} ({ConnectedDevice.Width}×{ConnectedDevice.Height} {enc}, PM={ConnectedDevice.PanelMode}, SUB={ConnectedDevice.SubMode}).";
+                return true;
+            }
+
             DisconnectInternal();
 
             var devices = DiscoverDevices();
             if (devices.Count == 0)
             {
-                statusMessage = "No Thermalright / ChiZhu USB LCD (VID_87AD:70DB) detected. Make sure the AIO USB header is plugged in.";
+                statusMessage = "No Thermalright / ChiZhu USB LCD (VID_87AD:70DB) detected. Ensure the AIO USB 2.0 header is connected.";
                 return false;
             }
 
@@ -108,8 +132,8 @@ public sealed class AioLcdService : IDisposable
                 _fileHandle.Dispose();
                 _fileHandle = null;
                 statusMessage = err == 5
-                    ? "Access denied opening AIO LCD — close TRCC.exe (click 'Stop Conflicting Apps') or run as Admin."
-                    : $"Could not open AIO LCD USB device (Win32 error {err}). Close TRCC.exe if it is currently running.";
+                    ? "Access denied opening AIO LCD — click 'Stop TRCC / Vendor Apps' (TRCC or USBLCDNew is holding the USB lock) or relaunch as Admin."
+                    : $"Could not open AIO LCD USB device (Win32 error {err}).";
                 return false;
             }
 
@@ -117,60 +141,88 @@ public sealed class AioLcdService : IDisposable
             {
                 var err = Marshal.GetLastWin32Error();
                 DisconnectInternal();
-                statusMessage = $"WinUsb_Initialize failed (error {err}). Close TRCC.exe if running.";
+                statusMessage = $"WinUsb_Initialize failed (error {err}). Close TRCC / USBLCDNew if running.";
                 return false;
             }
 
             if (!DiscoverBulkPipes(out _bulkOutPipe, out _bulkInPipe))
             {
                 DisconnectInternal();
-                statusMessage = "Connected to USB device, but no Bulk OUT pipe was found.";
+                statusMessage = "Connected to USB device, but no Bulk OUT endpoint was found.";
                 return false;
             }
 
-            // Set 2-second transfer timeout on bulk pipes so writes never hang
-            uint timeoutMs = 2000;
-            WinUsb_SetPipePolicy(_winUsbHandle, _bulkOutPipe, PIPE_TRANSFER_TIMEOUT, sizeof(uint), ref timeoutMs);
+            // Reset pipes cleanly & configure timeouts (1000ms read handshake, 5000ms bulk frame write)
+            try { WinUsb_ResetPipe(_winUsbHandle, _bulkOutPipe); } catch { }
             if (_bulkInPipe != 0)
             {
-                WinUsb_SetPipePolicy(_winUsbHandle, _bulkInPipe, PIPE_TRANSFER_TIMEOUT, sizeof(uint), ref timeoutMs);
+                try { WinUsb_ResetPipe(_winUsbHandle, _bulkInPipe); } catch { }
             }
 
-            // Perform handshake to identify Panel Mode (PM) & native resolution
+            uint writeTimeoutMs = 5000;
+            uint readTimeoutMs = 1500;
+            WinUsb_SetPipePolicy(_winUsbHandle, _bulkOutPipe, PIPE_TRANSFER_TIMEOUT, sizeof(uint), ref writeTimeoutMs);
+            if (_bulkInPipe != 0)
+            {
+                WinUsb_SetPipePolicy(_winUsbHandle, _bulkInPipe, PIPE_TRANSFER_TIMEOUT, sizeof(uint), ref readTimeoutMs);
+            }
+
+            // Handshake: write 64-byte request -> read 1024-byte reply -> parse PM (resp[24]) and SUB (resp[36])
+            var handshake = BuildHandshakePacket();
+            if (!WinUsb_WritePipe(_winUsbHandle, _bulkOutPipe, handshake, (uint)handshake.Length, out var hsWritten, nint.Zero) || hsWritten < 64)
+            {
+                var err = Marshal.GetLastWin32Error();
+                DisconnectInternal();
+                statusMessage = $"AIO LCD handshake write failed (Win32 error {err}).";
+                return false;
+            }
+
             int pm = 0;
+            int sub = 0;
             int width = 480;
             int height = 480;
+            bool useRgb565 = false;
+            bool bigEndian565 = false;
+            int baseRot = 0;
 
-            var handshake = BuildHandshakePacket();
-            if (WinUsb_WritePipe(_winUsbHandle, _bulkOutPipe, handshake, (uint)handshake.Length, out _, nint.Zero) && _bulkInPipe != 0)
+            if (_bulkInPipe != 0)
             {
                 var response = new byte[1024];
-                if (WinUsb_ReadPipe(_winUsbHandle, _bulkInPipe, response, (uint)response.Length, out var bytesRead, nint.Zero) && bytesRead >= 25)
+                if (WinUsb_ReadPipe(_winUsbHandle, _bulkInPipe, response, (uint)response.Length, out var bytesRead, nint.Zero) && bytesRead >= 37)
                 {
-                    (pm, width, height) = ParseHandshakeResponse(response);
+                    (pm, sub, width, height, useRgb565, bigEndian565, baseRot) = ParseHandshakeProfile(response);
                 }
             }
 
             ConnectedDevice = target with
             {
                 PanelMode = pm,
+                SubMode = sub,
                 Width = width,
-                Height = height
+                Height = height,
+                UseRgb565 = useRgb565,
+                BigEndianRgb565 = bigEndian565,
+                BaseRotationDegrees = baseRot
             };
 
-            statusMessage = pm > 0
-                ? $"Connected to {ConnectedDevice.FriendlyName} ({width}×{height}, PM={pm})."
-                : $"Connected to {ConnectedDevice.FriendlyName} (default {width}×{height}).";
+            var fmtLabel = useRgb565 ? (bigEndian565 ? "RGB565-BE" : "RGB565-LE") : "JPEG";
+            statusMessage = $"Connected to {ConnectedDevice.FriendlyName} — {width}×{height} ({fmtLabel}, PM={pm}, SUB={sub}).";
             return true;
         }
     }
 
-    public bool SendJpegFrame(byte[] jpegBytes, int width, int height, out string error)
+    /// <summary>
+    /// Sends a single frame using exact USBLCDNew framing:
+    /// ONE contiguous buffer (64-byte header + payload) chunked in 16 KiB writes,
+    /// plus a Zero-Length Packet (ZLP) when total frame length is a multiple of 512 bytes.
+    /// (Never send the 64-byte header alone, or USB 2.0 treats the 64-byte short packet as end-of-transfer!)
+    /// </summary>
+    public bool SendFrame(byte[] payloadBytes, int width, int height, bool isRgb565, out string error)
     {
         error = string.Empty;
-        if (jpegBytes.Length == 0)
+        if (payloadBytes.Length == 0)
         {
-            error = "Empty JPEG frame.";
+            error = "Empty frame payload.";
             return false;
         }
 
@@ -182,47 +234,45 @@ public sealed class AioLcdService : IDisposable
                 return false;
             }
 
-            var header = BuildJpegFrameHeader(width, height, jpegBytes.Length);
-            if (!WriteAllBytes(header, out error))
+            uint cmd = isRgb565 ? 3u : 2u;
+            var frame = BuildContiguousFrame(payloadBytes, width, height, cmd);
+
+            var offset = 0;
+            var chunkBuffer = new byte[Math.Min(ChunkSize, frame.Length)];
+
+            while (offset < frame.Length)
             {
-                return false;
+                var toWrite = Math.Min(ChunkSize, frame.Length - offset);
+                if (chunkBuffer.Length != toWrite)
+                {
+                    chunkBuffer = new byte[toWrite];
+                }
+
+                Buffer.BlockCopy(frame, offset, chunkBuffer, 0, toWrite);
+                if (!WinUsb_WritePipe(_winUsbHandle, _bulkOutPipe, chunkBuffer, (uint)toWrite, out var written, nint.Zero) || written < toWrite)
+                {
+                    var err = Marshal.GetLastWin32Error();
+                    error = $"USB bulk frame write failed at byte {offset}/{frame.Length} (Win32 error {err}).";
+                    return false;
+                }
+
+                offset += (int)written;
             }
 
-            return WriteAllBytes(jpegBytes, out error);
+            // USB 2.0 High-Speed Bulk ZLP delimiter when frame aligns on 512-byte max packet boundary
+            if (frame.Length % 512 == 0)
+            {
+                var empty = Array.Empty<byte>();
+                WinUsb_WritePipe(_winUsbHandle, _bulkOutPipe, empty, 0, out _, nint.Zero);
+            }
+
+            return true;
         }
     }
 
-    private bool WriteAllBytes(byte[] data, out string error)
-    {
-        error = string.Empty;
-        var offset = 0;
-        var buffer = new byte[Math.Min(ChunkSize, data.Length)];
+    public bool SendJpegFrame(byte[] jpegBytes, int width, int height, out string error) =>
+        SendFrame(jpegBytes, width, height, isRgb565: false, out error);
 
-        while (offset < data.Length)
-        {
-            var toWrite = Math.Min(ChunkSize, data.Length - offset);
-            if (buffer.Length != toWrite)
-            {
-                buffer = new byte[toWrite];
-            }
-
-            Buffer.BlockCopy(data, offset, buffer, 0, toWrite);
-            if (!WinUsb_WritePipe(_winUsbHandle, _bulkOutPipe, buffer, (uint)toWrite, out var written, nint.Zero) || written == 0)
-            {
-                var err = Marshal.GetLastWin32Error();
-                error = $"USB write failed (Win32 error {err}).";
-                return false;
-            }
-
-            offset += (int)written;
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// Builds the 64-byte ChiZhu USBDISPLAY handshake packet (magic 0x12345678, cmd 0x01 at offset 56).
-    /// </summary>
     public static byte[] BuildHandshakePacket()
     {
         var packet = new byte[64];
@@ -234,60 +284,104 @@ public sealed class AioLcdService : IDisposable
         return packet;
     }
 
-    /// <summary>
-    /// Builds the 64-byte ChiZhu USBDISPLAY JPEG frame header (magic 0x12345678, fmt=2, width, height, subcmd=2, len).
-    /// </summary>
-    public static byte[] BuildJpegFrameHeader(int width, int height, int payloadLength)
+    public static byte[] BuildFrameHeader(int width, int height, int payloadLength, uint cmd = 2u)
     {
         var header = new byte[64];
         header[0] = 0x12;
         header[1] = 0x34;
         header[2] = 0x56;
         header[3] = 0x78;
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4, 4), 2u); // JPEG format
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4, 4), cmd); // 2 = JPEG, 3 = RGB565
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8, 4), (uint)width);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(12, 4), (uint)height);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(56, 4), 2u); // Frame transfer subcommand
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(56, 4), 2u);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(60, 4), (uint)payloadLength);
         return header;
     }
 
-    /// <summary>
-    /// Maps ChiZhu Panel Mode (PM) byte from handshake response[24] to panel resolution.
-    /// </summary>
-    public static (int PanelMode, int Width, int Height) ParseHandshakeResponse(byte[] response)
+    public static byte[] BuildJpegFrameHeader(int width, int height, int payloadLength) =>
+        BuildFrameHeader(width, height, payloadLength, cmd: 2u);
+
+    public static byte[] BuildContiguousFrame(byte[] payload, int width, int height, uint cmd = 2u)
     {
-        if (response.Length < 25)
-        {
-            return (0, 480, 480);
-        }
-
-        int pm = response[24];
-        var (w, h) = pm switch
-        {
-            1 or 2 or 3 => (240, 240),
-            5 or 6 or 7 => (320, 240),
-            32 or 36 or 50 or 54 => (320, 320),
-            58 or 64 or 65 or 66 or 68 or 100 or 101 or 102 => (480, 480),
-            128 or 129 => (640, 480),
-            160 or 161 => (1280, 480),
-            192 or 193 => (1600, 720),
-            _ => (480, 480)
-        };
-
-        return (pm, w, h);
+        var frame = new byte[64 + payload.Length];
+        var header = BuildFrameHeader(width, height, payload.Length, cmd);
+        Buffer.BlockCopy(header, 0, frame, 0, 64);
+        Buffer.BlockCopy(payload, 0, frame, 64, payload.Length);
+        return frame;
     }
 
     /// <summary>
-    /// Stops known vendor RGB/LCD bloatware processes that exclusively lock USB/SMBus hardware.
+    /// Exact port of USBLCDNew FormCZTVInit(72, 2, pm, sub) from thermalright-trcc-linux (bulk_lcd.py / protocol.py).
     /// </summary>
+    public static (int Pm, int Sub, int Width, int Height, bool UseRgb565, bool BigEndian565, int BaseRotationDegrees) ParseHandshakeProfile(byte[] response)
+    {
+        if (response.Length < 25 || response[24] == 0)
+        {
+            return (0, 0, 480, 480, false, false, 0);
+        }
+
+        int pm = response[24];
+        int sub = response.Length > 36 ? response[36] : 0;
+
+        // Encoder selection: PM 32 & PM 50 use RGB565 (cmd=3); PM 54 at SUB 4 also uses RGB565
+        bool useRgb565 = pm is 32 or 50 || (pm == 54 && sub == 4);
+        bool bigEndian565 = pm == 50;
+
+        var (w, h) = (pm, sub) switch
+        {
+            (1, 48) => (1600, 720),
+            (1, 49) => (1920, 462),
+            (5, _) => (320, 240),
+            (7 or 14, _) => (640, 480),
+            (9 or 11 or 20, _) => (854, 480),
+            (10 or 16, _) => (960, 540),
+            (12, _) => (800, 480),
+            (13 or 17 or 18, _) => (960, 320),
+            (15, _) => (640, 172),
+            (32, _) => (320, 320),
+            (50, _) => (320, 240),
+            (54, _) => (360, 360),
+            (63 or 64, _) => (1600, 720),
+            (65 or 66, _) => (1920, 462),
+            (68, _) => (1280, 480),
+            (69, _) => (1920, 440),
+            _ => (480, 480) // Bulk base FBL 72 = 480x480
+        };
+
+        int baseRot = (w, h, useRgb565, pm, sub) switch
+        {
+            (_, _, _, 6, _) => 180,                  // FW360 Ultra PM=6 baseline 180°
+            (320, 240, true, _, _) => 90,            // RGB565 320x240 default arm = 90°
+            (1600, 720, false, _, 3) => 0,
+            (1600, 720, false, _, _) => 180,
+            (1280, 480, false, _, 2) => 90,
+            (960, 320, false, _, >= 5) => 180,
+            (960, 540, false, _, 5 or 7) => 180,
+            (1920, 462 or 440, false, _, 2 or 3 or 4) => 0,
+            (1920, 462 or 440, false, _, _) => 180,
+            _ => 0
+        };
+
+        return (pm, sub, w, h, useRgb565, bigEndian565, baseRot);
+    }
+
+    public static (int PanelMode, int Width, int Height) ParseHandshakeResponse(byte[] response)
+    {
+        var (pm, _, w, h, _, _, _) = ParseHandshakeProfile(response);
+        return (pm, w, h);
+    }
+
     public static List<string> StopConflictingVendorProcesses()
     {
         string[] vendorProcesses =
         [
             "TRCC",
+            "USBLCDNew",
+            "USBLCD",
             "GCC",
             "GigabyteControlCenter",
+            "GigabyteUpdateService",
             "TriXX",
             "SapphireTriXX",
             "RGBFusion",
@@ -339,8 +433,7 @@ public sealed class AioLcdService : IDisposable
                 continue;
             }
 
-            // USBD_PIPE_TYPE.UsbdPipeTypeBulk == 2
-            if (pipeInfo.PipeType == 2)
+            if (pipeInfo.PipeType == 2) // UsbdPipeTypeBulk
             {
                 if ((pipeInfo.PipeId & 0x80) != 0)
                 {
@@ -388,7 +481,6 @@ public sealed class AioLcdService : IDisposable
                 var detailBuffer = Marshal.AllocHGlobal((int)requiredSize);
                 try
                 {
-                    // cbSize of SP_DEVICE_INTERFACE_DETAIL_DATA_W is 8 on x64, 6 on x86
                     Marshal.WriteInt32(detailBuffer, IntPtr.Size == 8 ? 8 : 6);
                     if (SetupDiGetDeviceInterfaceDetail(hDevInfo, ref ifaceData, detailBuffer, requiredSize, out _, nint.Zero))
                     {
@@ -519,6 +611,9 @@ public sealed class AioLcdService : IDisposable
 
     [DllImport("winusb.dll", SetLastError = true)]
     private static extern bool WinUsb_SetPipePolicy(nint InterfaceHandle, byte PipeID, uint PolicyType, uint ValueLength, ref uint Value);
+
+    [DllImport("winusb.dll", SetLastError = true)]
+    private static extern bool WinUsb_ResetPipe(nint InterfaceHandle, byte PipeID);
 
     [DllImport("winusb.dll", SetLastError = true)]
     private static extern bool WinUsb_WritePipe(nint InterfaceHandle, byte PipeID, byte[] Buffer, uint BufferLength, out uint LengthTransferred, nint Overlapped);
