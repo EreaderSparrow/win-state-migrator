@@ -22,7 +22,7 @@ public static class GitHubAutoUpdateService
             return new Version(entryVer.Major, entryVer.Minor, Math.Max(0, entryVer.Build));
         }
 
-        return new Version(1, 5, 1);
+        return new Version(1, 6, 0);
     }
 
     public static string GetCurrentVersionText()

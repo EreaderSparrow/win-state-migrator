@@ -1,0 +1,4 @@
+LIBRARY wsm_voicefx.dll
+
+EXPORTS
+VSTPluginMain

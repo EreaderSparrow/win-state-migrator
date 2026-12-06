@@ -62,6 +62,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         BackupManager = new BackupManagerViewModel(this);
         DisplayLayouts = new DisplayLayoutsViewModel(this);
         RgbLighting = new RgbLightingViewModel(this);
+        SoundCustomizer = new SoundCustomizerViewModel(this);
         DriverUpdates = new DriverUpdatesViewModel(this);
         SystemSpeed = new SystemSpeedViewModel(this);
         Win11Debloat = new Win11DebloatViewModel(this);
@@ -84,6 +85,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             new("FileExplorer", "File Explorer", "Linux-inspired browser with real folder sizes, absolute size sort, views, UTF-8 / xxd preview & terminal launch", NavSectionKind.FileExplorer),
             new("DisplayLayouts", "Display Layouts", "Save & auto-switch desktop icon & app window positions for 1, 2, or 3+ monitor setups", NavSectionKind.DisplayLayouts),
             new("RgbLighting", "RGB & Lighting", "Control Gigabyte, Sapphire, ASUS, MSI, PNY, Zotac, Razer, Logitech & Corsair RGB + AIO Watercooler LCD", NavSectionKind.RgbLighting),
+            new("SoundCustomizer", "Sound & Mic", "Per-device 10-band Speaker EQ, Studio Mic tuning & live Discord/Game Voice Changers", NavSectionKind.SoundCustomizer),
             new("DriverUpdates", "Driver Updates", "Official WHQL & vendor driver updates for GPU, CPU, Motherboard, Sound Card, LAN/Wi-Fi & USB + Driver Backup", NavSectionKind.DriverUpdates),
             new("SystemSpeed", "System Speed", "CCleaner-style junk cleaner, Startup Apps manager, and hidden Windows 11 speed/gaming tweaks", NavSectionKind.SystemSpeed),
             new("Win11Debloat", "Win11 Debloat", "1-click safe Windows 11 debloat: Copilot, OneDrive, telemetry, ads, background apps & bloatware", NavSectionKind.Win11Debloat),
@@ -233,6 +235,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public BackupManagerViewModel BackupManager { get; }
     public DisplayLayoutsViewModel DisplayLayouts { get; }
     public RgbLightingViewModel RgbLighting { get; }
+    public SoundCustomizerViewModel SoundCustomizer { get; }
     public DriverUpdatesViewModel DriverUpdates { get; }
     public SystemSpeedViewModel SystemSpeed { get; }
     public Win11DebloatViewModel Win11Debloat { get; }
@@ -298,6 +301,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsFileExplorerView));
                 OnPropertyChanged(nameof(IsDisplayLayoutsView));
                 OnPropertyChanged(nameof(IsRgbLightingView));
+                OnPropertyChanged(nameof(IsSoundCustomizerView));
                 OnPropertyChanged(nameof(IsDriverUpdatesView));
                 OnPropertyChanged(nameof(IsSystemSpeedView));
                 OnPropertyChanged(nameof(IsWin11DebloatView));
@@ -318,6 +322,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 if (_selectedSection.Kind == NavSectionKind.RgbLighting)
                 {
                     RgbLighting.OnSectionActivated();
+                }
+                else if (_selectedSection.Kind == NavSectionKind.SoundCustomizer)
+                {
+                    SoundCustomizer.OnSectionActivated();
                 }
                 else if (_selectedSection.Kind == NavSectionKind.DriverUpdates)
                 {
@@ -352,6 +360,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsFileExplorerView => SelectedSection.Kind == NavSectionKind.FileExplorer;
     public bool IsDisplayLayoutsView => SelectedSection.Kind == NavSectionKind.DisplayLayouts;
     public bool IsRgbLightingView => SelectedSection.Kind == NavSectionKind.RgbLighting;
+    public bool IsSoundCustomizerView => SelectedSection.Kind == NavSectionKind.SoundCustomizer;
     public bool IsDriverUpdatesView => SelectedSection.Kind == NavSectionKind.DriverUpdates;
     public bool IsSystemSpeedView => SelectedSection.Kind == NavSectionKind.SystemSpeed;
     public bool IsWin11DebloatView => SelectedSection.Kind == NavSectionKind.Win11Debloat;
@@ -434,6 +443,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 BackupManager.RefreshCommandStates();
                 DisplayLayouts.RefreshCommandStates();
                 RgbLighting.RefreshCommandStates();
+                SoundCustomizer.RefreshCommandStates();
                 DriverUpdates.RefreshCommandStates();
                 SystemSpeed.RefreshCommandStates();
                 Win11Debloat.RefreshCommandStates();
@@ -782,5 +792,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         AdvancedSearch.Dispose();
         DisplayLayouts.Dispose();
         RgbLighting.Dispose();
+        SoundCustomizer.Dispose();
     }
 }

@@ -959,6 +959,26 @@
                 </Grid>
 
                 <!-- =============================================================== -->
+                <!-- VIEW 1A: SOUND & MIC CUSTOMIZER (EQ + STUDIO MIC + VOICE FX)    -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsSoundCustomizerView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="Sound &amp; Mic Customizer" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                        <TextBlock Text="Per-device 10-band Equalizer for Speakers/Headphones + Studio Mic Enhancer &amp; instant system-wide Voice Changers for Discord &amp; Games."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
+
+                    <views:SoundCustomizerControl Grid.Row="1" DataContext="{Binding SoundCustomizer}" />
+                </Grid>
+
+                <!-- =============================================================== -->
                 <!-- VIEW 1U: HARDWARE & DRIVER UPDATES (GPU, CPU, SOUND, MOBO)      -->
                 <!-- =============================================================== -->
                 <Grid Visibility="{Binding IsDriverUpdatesView, Converter={StaticResource BoolToVis}}">
