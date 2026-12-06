@@ -255,6 +255,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(BackupActiveCategoryButtonLabel));
                 OnPropertyChanged(nameof(RestoreActiveCategoryButtonLabel));
                 RefreshActiveCategoryCommands();
+                if (_selectedSection.Kind == NavSectionKind.RgbLighting)
+                {
+                    RgbLighting.OnSectionActivated();
+                }
             }
         }
     }

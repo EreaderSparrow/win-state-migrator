@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.IO.Compression;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using OpenRGB.NET;
@@ -306,8 +308,74 @@ public sealed class RgbLightingService : IDisposable
         }
     }
 
+    public static string GetManagedEngineDirectory()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "WinStateMigrator", "engines", "openrgb");
+    }
+
     public static string? FindInstalledOpenRgbExe()
     {
+        // 1. Check our managed embedded engine folder first
+        var managedDir = GetManagedEngineDirectory();
+        if (Directory.Exists(managedDir))
+        {
+            try
+            {
+                var managedExe = Directory.EnumerateFiles(managedDir, "OpenRGB.exe", SearchOption.AllDirectories).FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(managedExe) && File.Exists(managedExe))
+                {
+                    return managedExe;
+                }
+            }
+            catch { }
+        }
+
+        // 2. Check any currently running OpenRGB process
+        try
+        {
+            foreach (var proc in Process.GetProcessesByName("OpenRGB"))
+            {
+                try
+                {
+                    var path = proc.MainModule?.FileName;
+                    if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                    {
+                        return path;
+                    }
+                }
+                catch { }
+                finally { proc.Dispose(); }
+            }
+        }
+        catch { }
+
+        // 3. Check Startup & Start Menu .lnk shortcuts
+        foreach (var shortcutRoot in new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup),
+            Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms)
+        })
+        {
+            if (string.IsNullOrWhiteSpace(shortcutRoot) || !Directory.Exists(shortcutRoot)) continue;
+            try
+            {
+                foreach (var lnk in Directory.EnumerateFiles(shortcutRoot, "*OpenRGB*.lnk", new EnumerationOptions { IgnoreInaccessible = true, RecurseSubdirectories = true, MaxRecursionDepth = 2 }))
+                {
+                    var target = TryResolveShortcutTarget(lnk);
+                    if (!string.IsNullOrWhiteSpace(target) && File.Exists(target))
+                    {
+                        return target;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // 4. Check common install & portable locations (including Documents, Downloads, Desktop, C:\, D:\, E:\)
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var candidates = new List<string>
         {
             @"C:\Program Files\OpenRGB\OpenRGB.exe",
@@ -316,11 +384,22 @@ public sealed class RgbLightingService : IDisposable
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "OpenRGB", "OpenRGB.exe")
         };
 
-        // Also check common Downloads/Desktop portable OpenRGB folders
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        foreach (var root in new[] { Path.Combine(userProfile, "Downloads"), Path.Combine(userProfile, "Desktop"), @"C:\", @"D:\" })
+        var searchRoots = new[]
         {
-            if (!Directory.Exists(root)) continue;
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            Path.Combine(userProfile, "Downloads"),
+            Path.Combine(userProfile, "Desktop"),
+            userProfile,
+            @"C:\Program Files",
+            @"C:\Program Files (x86)",
+            @"C:\",
+            @"D:\",
+            @"E:\"
+        };
+
+        foreach (var root in searchRoots.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
             try
             {
                 foreach (var dir in Directory.EnumerateDirectories(root, "*OpenRGB*", new EnumerationOptions { IgnoreInaccessible = true }))
@@ -334,33 +413,170 @@ public sealed class RgbLightingService : IDisposable
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    public static bool TryStartOpenRgbServerHeadless(out string message)
+    private static string? TryResolveShortcutTarget(string lnkPath)
+    {
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType is null) return null;
+            dynamic? shell = Activator.CreateInstance(shellType);
+            if (shell is null) return null;
+            dynamic shortcut = shell.CreateShortcut(lnkPath);
+            string? target = shortcut.TargetPath as string;
+            return target;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Automatically downloads and extracts the portable OpenRGB hardware engine into WinState Migrator's
+    /// internal engines folder so the user never has to install or open an external app.
+    /// </summary>
+    public static async Task<(bool Ok, string? ExePath, string Message)> ProvisionManagedEngineAsync(
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var existing = FindInstalledOpenRgbExe();
+        if (existing is not null)
+        {
+            return (true, existing, $"Found RGB hardware engine at '{existing}'.");
+        }
+
+        var engineDir = GetManagedEngineDirectory();
+        Directory.CreateDirectory(engineDir);
+        var zipPath = Path.Combine(engineDir, "openrgb_win64.zip");
+
+        string[] downloadUrls =
+        [
+            "https://openrgb.org/releases/release_0.9/OpenRGB_0.9_Windows_64_b5f46e3.zip",
+            "https://gitlab.com/CalcProgrammer1/OpenRGB/-/releases/release_0.9/downloads/OpenRGB_0.9_Windows_64_b5f46e3.zip"
+        ];
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("WinStateMigrator/1.2");
+
+        Exception? lastError = null;
+        foreach (var url in downloadUrls)
+        {
+            try
+            {
+                progress?.Report("Downloading built-in RGB hardware engine (one-time setup)...");
+                using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                response.EnsureSuccessStatusCode();
+
+                await using (var src = await response.Content.ReadAsStreamAsync(cancellationToken))
+                await using (var dst = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    await src.CopyToAsync(dst, cancellationToken);
+                }
+
+                progress?.Report("Extracting RGB hardware engine...");
+                ZipFile.ExtractToDirectory(zipPath, engineDir, overwriteFiles: true);
+                try { File.Delete(zipPath); } catch { }
+
+                var extracted = FindInstalledOpenRgbExe();
+                if (extracted is not null)
+                {
+                    return (true, extracted, "Built-in RGB hardware engine provisioned and ready.");
+                }
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+            }
+        }
+
+        return (false, null, $"Could not auto-download RGB engine: {lastError?.Message ?? "network unavailable"}.");
+    }
+
+    public static bool TryStartOpenRgbServerHeadless(out string message, bool restartIfRunningWithoutServer = true)
     {
         var exe = FindInstalledOpenRgbExe();
         if (exe is null)
         {
-            message = "OpenRGB.exe was not found automatically. Click 'Install OpenRGB' or start OpenRGB with SDK Server enabled (port 6742).";
+            message = "RGB hardware engine not found locally.";
             return false;
         }
 
         try
         {
+            if (restartIfRunningWithoutServer)
+            {
+                // If OpenRGB is running without --server (port 6742 closed), restart it with --server enabled
+                foreach (var proc in Process.GetProcessesByName("OpenRGB"))
+                {
+                    try
+                    {
+                        proc.Kill(entireProcessTree: true);
+                        proc.WaitForExit(1500);
+                    }
+                    catch { }
+                    finally { proc.Dispose(); }
+                }
+            }
+
             var psi = new ProcessStartInfo(exe)
             {
                 UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Minimized,
                 WorkingDirectory = Path.GetDirectoryName(exe) ?? string.Empty
             };
             psi.ArgumentList.Add("--server");
             psi.ArgumentList.Add("--startminimized");
+            psi.ArgumentList.Add("--noautoconnect");
             Process.Start(psi);
-            message = $"Started OpenRGB headless SDK server from '{exe}'.";
+            message = $"Started headless RGB hardware engine ({Path.GetFileName(Path.GetDirectoryName(exe))}).";
             return true;
         }
         catch (Exception ex)
         {
-            message = $"Failed to start OpenRGB: {ex.Message}";
+            message = $"Failed to start RGB engine: {ex.Message}";
             return false;
         }
+    }
+
+    /// <summary>
+    /// All-in-one integrated connect: tries connecting immediately; if not listening, auto-discovers or
+    /// auto-provisions the headless RGB engine, starts it silently with SDK server enabled, and connects.
+    /// </summary>
+    public async Task<(bool Ok, string Message)> EnsureConnectedAsync(
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (TryConnect(out _))
+        {
+            return (true, "Connected to RGB hardware engine.");
+        }
+
+        progress?.Report("Initializing integrated RGB hardware engine...");
+        var (provOk, _, provMsg) = await ProvisionManagedEngineAsync(progress, cancellationToken);
+        if (!provOk)
+        {
+            return (false, provMsg);
+        }
+
+        progress?.Report("Starting background RGB hardware service...");
+        if (!TryStartOpenRgbServerHeadless(out var startMsg, restartIfRunningWithoutServer: true))
+        {
+            return (false, startMsg);
+        }
+
+        // Poll up to 10 seconds while OpenRGB enumerates motherboard/GPU/RAM/USB RGB devices
+        for (var attempt = 1; attempt <= 20; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.Delay(500, cancellationToken);
+            progress?.Report($"Scanning motherboard, GPU, RAM & peripheral RGB ({attempt}/20)...");
+            if (TryConnect(out _))
+            {
+                return (true, "Connected to integrated RGB hardware engine.");
+            }
+        }
+
+        return (false, "RGB hardware engine started, but did not respond on port 6742 yet. Click 'Scan Hardware' again in a moment.");
     }
 
     public static async Task<bool> TryInstallOpenRgbViaWingetAsync(CancellationToken cancellationToken = default)
