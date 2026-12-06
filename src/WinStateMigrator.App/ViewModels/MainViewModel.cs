@@ -9,6 +9,13 @@ using WinStateMigrator.Core.Services;
 
 namespace WinStateMigrator.App.ViewModels;
 
+public sealed record TerminalLineItemViewModel(
+    string TimeText,
+    string Tag,
+    string Text,
+    string TagColorHex,
+    string TextColorHex);
+
 public sealed class MainViewModel : ObservableObject, IDisposable
 {
     private CancellationTokenSource? _activeCts;
@@ -37,6 +44,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private LayoutModeOption _selectedLayoutMode;
     private bool _isExplorerPoppedOut;
     private bool _isSearchPoppedOut;
+    private bool _isTerminalExpanded = true;
 
     public MainViewModel()
     {
@@ -45,6 +53,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ElevationBadgeText = IsElevated ? "Admin (VSS Ready)" : "Standard User";
 
         AuditLogs = [];
+        TerminalLines = [];
+        LiveTerminalBus.LineWritten += OnLiveTerminalLineWritten;
         Backup = new BackupViewModel(this);
         Restore = new RestoreViewModel(this);
         FileExplorer = new FileExplorerViewModel(this);
@@ -100,6 +110,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             ExportAuditLogCommand.RaiseCanExecuteChanged();
             RefreshSidebarBadges();
         }, () => AuditLogs.Count > 0 && !IsBusy);
+
+        ToggleTerminalCommand = new RelayCommand(() => IsTerminalExpanded = !IsTerminalExpanded);
+        ClearTerminalCommand = new RelayCommand(() => TerminalLines.Clear());
+        CopyTerminalCommand = new RelayCommand(() =>
+        {
+            if (TerminalLines.Count == 0) return;
+            var text = string.Join(Environment.NewLine, TerminalLines.Select(l => $"[{l.TimeText}] [{l.Tag}] {l.Text}"));
+            Clipboard.SetText(text);
+            LiveTerminalBus.Success("Copied terminal output to clipboard.");
+        });
 
         SwitchToBackupModeCommand = new RelayCommand(() => IsCategoryRestoreMode = false);
         SwitchToRestoreModeCommand = new RelayCommand(() => IsCategoryRestoreMode = true);
@@ -201,6 +221,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public SystemSpeedViewModel SystemSpeed { get; }
     public Win11DebloatViewModel Win11Debloat { get; }
     public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
+    public ObservableCollection<TerminalLineItemViewModel> TerminalLines { get; }
     public ObservableCollection<NavSectionItem> CategorySections { get; }
     public ObservableCollection<NavSectionItem> ToolSections { get; }
 
@@ -212,6 +233,23 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand CancelOperationCommand { get; }
     public AsyncRelayCommand ExportAuditLogCommand { get; }
     public RelayCommand ClearAuditLogCommand { get; }
+    public RelayCommand ToggleTerminalCommand { get; }
+    public RelayCommand ClearTerminalCommand { get; }
+    public RelayCommand CopyTerminalCommand { get; }
+
+    public bool IsTerminalExpanded
+    {
+        get => _isTerminalExpanded;
+        set
+        {
+            if (SetProperty(ref _isTerminalExpanded, value))
+            {
+                OnPropertyChanged(nameof(TerminalToggleButtonLabel));
+            }
+        }
+    }
+
+    public string TerminalToggleButtonLabel => IsTerminalExpanded ? ">_ Hide Terminal" : ">_ Show Terminal";
 
     public RelayCommand SwitchToBackupModeCommand { get; }
     public RelayCommand SwitchToRestoreModeCommand { get; }
@@ -483,6 +521,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         CurrentPhase = operationTitle;
         CurrentItem = "Starting...";
         ThroughputText = "0.0 MB/s";
+        LiveTerminalBus.Info($"── Starting: {operationTitle} ──");
 
         try
         {
@@ -492,6 +531,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 ProgressPercent = 100;
                 CurrentPhase = "Ready";
                 CurrentItem = $"{operationTitle} completed.";
+                LiveTerminalBus.Success($"── Completed: {operationTitle} ──");
             }
         }
         catch (OperationCanceledException)
@@ -560,6 +600,43 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             ExportAuditLogCommand.RaiseCanExecuteChanged();
             ClearAuditLogCommand.RaiseCanExecuteChanged();
             RefreshSidebarBadges();
+        });
+
+        var kind = entry.Severity switch
+        {
+            AuditSeverity.Success => TerminalLineKind.Success,
+            AuditSeverity.Warning => TerminalLineKind.Warning,
+            AuditSeverity.Error => TerminalLineKind.Error,
+            _ => TerminalLineKind.Info
+        };
+        LiveTerminalBus.Write(kind, entry.Stage.ToUpperInvariant(), entry.Message);
+    }
+
+    private void OnLiveTerminalLineWritten(TerminalLogLine line)
+    {
+        var (tagHex, textHex) = line.Kind switch
+        {
+            TerminalLineKind.Command => ("#FBBF24", "#FDE68A"),
+            TerminalLineKind.Output => ("#94A3B8", "#CBD5E1"),
+            TerminalLineKind.Success => ("#34D399", "#A7F3D0"),
+            TerminalLineKind.Warning => ("#F59E0B", "#FDE68A"),
+            TerminalLineKind.Error => ("#F87171", "#FCA5A5"),
+            _ => ("#60A5FA", "#E2E8F0")
+        };
+
+        RunOnUiThread(() =>
+        {
+            TerminalLines.Add(new TerminalLineItemViewModel(
+                line.TimeText,
+                line.Tag,
+                line.Text,
+                tagHex,
+                textHex));
+
+            while (TerminalLines.Count > 600)
+            {
+                TerminalLines.RemoveAt(0);
+            }
         });
     }
 
@@ -634,6 +711,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        LiveTerminalBus.LineWritten -= OnLiveTerminalLineWritten;
         _activeCts?.Cancel();
         _activeCts?.Dispose();
         Restore.Dispose();

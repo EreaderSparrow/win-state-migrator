@@ -83,4 +83,27 @@ public sealed class DriverUpdateTests
         Assert.False(upToDate.HasAvailableUpdate);
         Assert.Equal("Up to date", upToDate.AfterVersionDateText);
     }
+
+    [Fact]
+    public void LiveTerminalBus_SplitsMultilineOutputAndDeliversFormattedEvents()
+    {
+        var captured = new List<TerminalLogLine>();
+        void Handler(TerminalLogLine line) => captured.Add(line);
+
+        LiveTerminalBus.LineWritten += Handler;
+        try
+        {
+            LiveTerminalBus.Command("pnputil.exe /scan-devices");
+            LiveTerminalBus.Output("Line 1\r\nLine 2\n");
+
+            Assert.True(captured.Count >= 3);
+            Assert.Contains(captured, l => l.Kind == TerminalLineKind.Command && l.Text.Contains("pnputil.exe"));
+            Assert.Contains(captured, l => l.Kind == TerminalLineKind.Output && l.Text == "Line 1");
+            Assert.Contains(captured, l => l.Kind == TerminalLineKind.Output && l.Text == "Line 2");
+        }
+        finally
+        {
+            LiveTerminalBus.LineWritten -= Handler;
+        }
+    }
 }

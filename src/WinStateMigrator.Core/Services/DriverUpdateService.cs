@@ -516,6 +516,7 @@ public sealed class DriverUpdateService
                 return found;
             }
 
+            LiveTerminalBus.Command("Microsoft.Update.Session -> Search(\"IsInstalled=0 and Type='Driver'\")");
             dynamic searcher = session.CreateUpdateSearcher();
             searcher.IncludePotentiallySupersededUpdates = false;
             dynamic searchResult = searcher.Search("IsInstalled=0 and Type='Driver'");
@@ -524,6 +525,7 @@ public sealed class DriverUpdateService
             {
                 _cachedWuObjects.Clear();
                 int count = (int)searchResult.Updates.Count;
+                LiveTerminalBus.Info($"Windows Update WHQL Catalog returned {count} pending driver update(s).");
                 for (var i = 0; i < count; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -552,6 +554,7 @@ public sealed class DriverUpdateService
 
                     var cat = ClassifyHardware(hwId, $"{title} {model}", drvClass, mfg);
                     _cachedWuObjects[id] = u;
+                    LiveTerminalBus.Output($"  [{i + 1}/{count}] {title}  (HwID: {hwId}, Ver: {availVer})");
 
                     found.Add(new PendingDriverUpdateInfo(
                         UpdateId: id,
@@ -574,8 +577,9 @@ public sealed class DriverUpdateService
     }
 
     /// <summary>
-    /// Downloads and installs selected official WHQL driver updates via Windows Update Agent COM API.
-    /// Requires Administrator privileges.
+    /// Downloads and installs selected official WHQL driver updates via a single unified Windows Update Agent COM session,
+    /// processing each driver individually (avoiding cross-session or already-downloaded E_INVALIDARG exceptions)
+    /// and streaming step-by-step live output to LiveTerminalBus.
     /// </summary>
     public async Task<DriverInstallBatchResult> InstallWhqlDriverUpdatesAsync(
         IReadOnlyList<string> updateIds,
@@ -586,113 +590,165 @@ public sealed class DriverUpdateService
         if (createRestorePoint)
         {
             progress?.Report("Creating pre-update System Restore Point...");
+            LiveTerminalBus.Command("powershell.exe Checkpoint-Computer -Description 'WinState Migrator — Pre-Driver Update'");
             await TryCreateSystemRestorePointAsync("WinState Migrator — Pre-Driver Update", cancellationToken);
+            LiveTerminalBus.Success("Pre-update System Restore Point step completed.");
         }
 
         return await Task.Run(() =>
         {
             var details = new List<string>();
+            var selectedIdSet = new HashSet<string>(updateIds, StringComparer.OrdinalIgnoreCase);
+
             var sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session");
             var collType = Type.GetTypeFromProgID("Microsoft.Update.UpdateColl");
             if (sessionType is null || collType is null)
             {
+                LiveTerminalBus.Error("Windows Update Agent COM service is unavailable on this machine.");
                 return new DriverInstallBatchResult(0, updateIds.Count, false, ["Windows Update Agent COM service is unavailable."]);
             }
 
             dynamic? session = Activator.CreateInstance(sessionType);
-            dynamic? toDownload = Activator.CreateInstance(collType);
-            if (session is null || toDownload is null)
+            if (session is null)
             {
+                LiveTerminalBus.Error("Failed to create Microsoft.Update.Session instance.");
                 return new DriverInstallBatchResult(0, updateIds.Count, false, ["Failed to initialize Windows Update session."]);
             }
 
-            lock (_wuLock)
+            // Query fresh IUpdate COM objects inside THIS exact UpdateSession & thread apartment
+            // so wuapi.dll never throws 0x80070057 ("Value does not fall within the expected range.")
+            LiveTerminalBus.Command("wuapi Session.CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver'\")");
+            dynamic searcher = session.CreateUpdateSearcher();
+            searcher.IncludePotentiallySupersededUpdates = false;
+            dynamic searchResult = searcher.Search("IsInstalled=0 and Type='Driver'");
+
+            var matchedUpdates = new List<dynamic>();
+            int totalFound = (int)searchResult.Updates.Count;
+            for (var i = 0; i < totalFound; i++)
             {
-                foreach (var id in updateIds)
+                dynamic u = searchResult.Updates.Item(i);
+                string id = TryReadString(() => (string)u.Identity.UpdateID, string.Empty);
+                if (!string.IsNullOrWhiteSpace(id) && selectedIdSet.Contains(id))
                 {
-                    if (_cachedWuObjects.TryGetValue(id, out var wuObj))
-                    {
-                        try
-                        {
-                            if (!(bool)wuObj.EulaAccepted)
-                            {
-                                wuObj.AcceptEula();
-                            }
-                        }
-                        catch { }
-                        toDownload.Add(wuObj);
-                    }
+                    matchedUpdates.Add(u);
                 }
             }
 
-            int selectedCount = (int)toDownload.Count;
-            if (selectedCount == 0)
+            if (matchedUpdates.Count == 0)
             {
-                return new DriverInstallBatchResult(0, 0, false, ["No cached WHQL driver updates matched selection. Click 'Check for Driver Updates' first."]);
+                LiveTerminalBus.Warn("No pending WHQL driver updates matched selection (they may already be installed).");
+                return new DriverInstallBatchResult(0, 0, false, ["Selected updates are already installed or no longer pending."]);
             }
-
-            progress?.Report($"Downloading {selectedCount} official WHQL driver package(s) from Microsoft...");
-            dynamic downloader = session.CreateUpdateDownloader();
-            downloader.Updates = toDownload;
-            downloader.Download();
-
-            dynamic? toInstall = Activator.CreateInstance(collType);
-            if (toInstall is null)
-            {
-                return new DriverInstallBatchResult(0, selectedCount, false, ["Failed to create installer collection."]);
-            }
-
-            for (var i = 0; i < selectedCount; i++)
-            {
-                dynamic u = toDownload.Item(i);
-                if ((bool)u.IsDownloaded)
-                {
-                    toInstall.Add(u);
-                }
-                else
-                {
-                    details.Add($"Download incomplete for: {(string)u.Title}");
-                }
-            }
-
-            int readyCount = (int)toInstall.Count;
-            if (readyCount == 0)
-            {
-                return new DriverInstallBatchResult(0, selectedCount, false, details.Count > 0 ? details : ["No driver packages finished downloading."]);
-            }
-
-            progress?.Report($"Installing {readyCount} signed hardware driver(s)...");
-            dynamic installer = session.CreateUpdateInstaller();
-            installer.Updates = toInstall;
-            dynamic installResult = installer.Install();
-
-            bool rebootNeeded = false;
-            try { rebootNeeded = (bool)installResult.RebootRequired; } catch { }
 
             int succeeded = 0;
-            int failed = selectedCount - readyCount;
+            int failed = 0;
+            bool anyRebootRequired = false;
 
-            for (var i = 0; i < readyCount; i++)
+            for (var idx = 0; idx < matchedUpdates.Count; idx++)
             {
-                dynamic u = toInstall.Item(i);
-                string title = (string)u.Title;
-                int code = 0;
-                try { code = (int)installResult.GetUpdateResult(i).ResultCode; } catch { }
+                cancellationToken.ThrowIfCancellationRequested();
+                dynamic u = matchedUpdates[idx];
+                string title = TryReadString(() => (string)u.Title, $"Driver #{idx + 1}");
+                string prefix = $"[{idx + 1}/{matchedUpdates.Count}]";
 
-                // OperationResultCode: 2 = Succeeded, 3 = SucceededWithErrors
-                if (code is 2 or 3)
+                try
                 {
-                    succeeded++;
-                    details.Add($"Installed: {title}");
+                    try
+                    {
+                        if (!(bool)u.EulaAccepted)
+                        {
+                            u.AcceptEula();
+                        }
+                    }
+                    catch { }
+
+                    bool isAlreadyDownloaded = false;
+                    try { isAlreadyDownloaded = (bool)u.IsDownloaded; } catch { }
+
+                    if (isAlreadyDownloaded)
+                    {
+                        LiveTerminalBus.Info($"{prefix} Package already cached locally: {title}");
+                    }
+                    else
+                    {
+                        progress?.Report($"{prefix} Downloading {title}...");
+                        LiveTerminalBus.Command($"{prefix} wuapi Download -> {title}");
+
+                        dynamic? dlColl = Activator.CreateInstance(collType);
+                        if (dlColl is null)
+                        {
+                            throw new InvalidOperationException("Could not create UpdateColl for download.");
+                        }
+
+                        dlColl.Add(u);
+                        dynamic downloader = session.CreateUpdateDownloader();
+                        downloader.Updates = dlColl;
+                        dynamic dlResult = downloader.Download();
+
+                        int dlCode = 0;
+                        try { dlCode = (int)dlResult.ResultCode; } catch { }
+                        LiveTerminalBus.Output($"{prefix} Download ResultCode={dlCode} for '{title}'");
+                    }
+
+                    bool readyToInstall = false;
+                    try { readyToInstall = (bool)u.IsDownloaded; } catch { }
+
+                    if (!readyToInstall)
+                    {
+                        failed++;
+                        var msg = $"{prefix} Download incomplete for: {title}";
+                        details.Add(msg);
+                        LiveTerminalBus.Warn(msg);
+                        continue;
+                    }
+
+                    progress?.Report($"{prefix} Installing {title}...");
+                    LiveTerminalBus.Command($"{prefix} wuapi Install -> {title}");
+
+                    dynamic? instColl = Activator.CreateInstance(collType);
+                    if (instColl is null)
+                    {
+                        throw new InvalidOperationException("Could not create UpdateColl for installer.");
+                    }
+
+                    instColl.Add(u);
+                    dynamic installer = session.CreateUpdateInstaller();
+                    installer.Updates = instColl;
+                    dynamic instResult = installer.Install();
+
+                    int code = 0;
+                    try { code = (int)instResult.ResultCode; } catch { }
+
+                    bool reboot = false;
+                    try { reboot = (bool)instResult.RebootRequired; } catch { }
+                    if (reboot) anyRebootRequired = true;
+
+                    // OperationResultCode: 2 = Succeeded, 3 = SucceededWithErrors
+                    if (code is 2 or 3)
+                    {
+                        succeeded++;
+                        var okMsg = $"Installed: {title}" + (reboot ? " (Reboot pending)" : "");
+                        details.Add(okMsg);
+                        LiveTerminalBus.Success($"{prefix} {okMsg} [ResultCode={code}]");
+                    }
+                    else
+                    {
+                        failed++;
+                        var failMsg = $"Failed (ResultCode={code}): {title}";
+                        details.Add(failMsg);
+                        LiveTerminalBus.Error($"{prefix} {failMsg}");
+                    }
                 }
-                else
+                catch (Exception ex)
                 {
                     failed++;
-                    details.Add($"Failed (Code {code}): {title}");
+                    var errMsg = $"Error on '{title}': {ex.Message}";
+                    details.Add(errMsg);
+                    LiveTerminalBus.Error($"{prefix} {errMsg}");
                 }
             }
 
-            return new DriverInstallBatchResult(succeeded, failed, rebootNeeded, details);
+            return new DriverInstallBatchResult(succeeded, failed, anyRebootRequired, details);
         }, cancellationToken);
     }
 
@@ -771,11 +827,14 @@ public sealed class DriverUpdateService
         {
             try
             {
+                LiveTerminalBus.Command($"\"{tool.InstalledExePath}\"");
                 Process.Start(new ProcessStartInfo(tool.InstalledExePath) { UseShellExecute = true });
+                LiveTerminalBus.Success($"Launched '{tool.Name}'.");
                 return (true, $"Launched '{tool.Name}'.");
             }
             catch (Exception ex)
             {
+                LiveTerminalBus.Error($"Could not launch '{tool.Name}': {ex.Message}");
                 return (false, $"Could not launch '{tool.Name}': {ex.Message}");
             }
         }
@@ -786,28 +845,18 @@ public sealed class DriverUpdateService
         }
 
         progress?.Report($"Installing official '{tool.Name}' via winget...");
-        var psi = new ProcessStartInfo("winget.exe")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        psi.ArgumentList.Add("install");
-        psi.ArgumentList.Add("--id");
-        psi.ArgumentList.Add(tool.WingetPackageId);
-        psi.ArgumentList.Add("--accept-package-agreements");
-        psi.ArgumentList.Add("--accept-source-agreements");
+        var (exitCode, _) = await RunStreamingProcessAsync(
+            "winget.exe",
+            ["install", "--id", tool.WingetPackageId, "--accept-package-agreements", "--accept-source-agreements"],
+            cancellationToken);
 
-        using var p = Process.Start(psi);
-        if (p is null) return (false, "Failed to start winget.");
-        await p.WaitForExitAsync(cancellationToken);
-
-        if (p.ExitCode != 0)
+        if (exitCode != 0)
         {
-            return (false, $"Winget install returned exit code {p.ExitCode}.");
+            LiveTerminalBus.Error($"winget install exited with code {exitCode}.");
+            return (false, $"Winget install returned exit code {exitCode}.");
         }
 
+        LiveTerminalBus.Success($"Installed '{tool.Name}'.");
         return (true, $"Installed '{tool.Name}'. Click again to launch.");
     }
 
@@ -820,33 +869,22 @@ public sealed class DriverUpdateService
     {
         Directory.CreateDirectory(destinationFolder);
 
-        var psi = new ProcessStartInfo("pnputil.exe")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        psi.ArgumentList.Add("/export-driver");
-        psi.ArgumentList.Add("*");
-        psi.ArgumentList.Add(destinationFolder);
-
-        using var proc = Process.Start(psi);
-        if (proc is null)
-        {
-            return (false, "Failed to launch pnputil.exe.");
-        }
-
-        var stdout = await proc.StandardOutput.ReadToEndAsync(cancellationToken);
-        await proc.WaitForExitAsync(cancellationToken);
+        var (exitCode, stdout) = await RunStreamingProcessAsync(
+            "pnputil.exe",
+            ["/export-driver", "*", destinationFolder],
+            cancellationToken);
 
         var infCount = Directory.EnumerateFiles(destinationFolder, "*.inf", SearchOption.AllDirectories).Count();
-        if (proc.ExitCode == 0 || infCount > 0)
+        if (exitCode == 0 || infCount > 0)
         {
-            return (true, $"Backed up {infCount} hardware driver package(s) to '{destinationFolder}'.");
+            var msg = $"Backed up {infCount} hardware driver package(s) to '{destinationFolder}'.";
+            LiveTerminalBus.Success(msg);
+            return (true, msg);
         }
 
-        return (false, $"Driver backup requires Administrator privileges (pnputil exit {proc.ExitCode}): {FirstNonEmptyLine(stdout)}");
+        var failMsg = $"Driver backup requires Administrator privileges (pnputil exit {exitCode}): {FirstNonEmptyLine(stdout)}";
+        LiveTerminalBus.Error(failMsg);
+        return (false, failMsg);
     }
 
     /// <summary>
@@ -861,52 +899,93 @@ public sealed class DriverUpdateService
             return (false, $"Folder '{folderPath}' does not exist.");
         }
 
-        var psi = new ProcessStartInfo("pnputil.exe")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        psi.ArgumentList.Add("/add-driver");
-        psi.ArgumentList.Add(Path.Combine(folderPath, "*.inf"));
-        psi.ArgumentList.Add("/subdirs");
-        psi.ArgumentList.Add("/install");
+        var (exitCode, stdout) = await RunStreamingProcessAsync(
+            "pnputil.exe",
+            ["/add-driver", Path.Combine(folderPath, "*.inf"), "/subdirs", "/install"],
+            cancellationToken);
 
-        using var proc = Process.Start(psi);
-        if (proc is null)
+        if (exitCode is 0 or 259 or 3010)
         {
-            return (false, "Failed to start pnputil.exe.");
+            var msg = exitCode == 3010
+                ? "Driver package(s) installed successfully — Windows requests a reboot to finish loading."
+                : "Driver package(s) installed and applied to matching hardware.";
+            LiveTerminalBus.Success(msg);
+            return (true, msg);
         }
 
-        var stdout = await proc.StandardOutput.ReadToEndAsync(cancellationToken);
-        await proc.WaitForExitAsync(cancellationToken);
-
-        return proc.ExitCode is 0 or 259 or 3010
-            ? (true, proc.ExitCode == 3010
-                ? "Driver package(s) installed successfully — Windows requests a reboot to finish loading."
-                : "Driver package(s) installed and applied to matching hardware.")
-            : (false, $"pnputil returned exit code {proc.ExitCode}: {FirstNonEmptyLine(stdout)} (Ensure app is running as Admin).");
+        var err = $"pnputil returned exit code {exitCode}: {FirstNonEmptyLine(stdout)} (Ensure app is running as Admin).";
+        LiveTerminalBus.Error(err);
+        return (false, err);
     }
 
     public static async Task<(bool Ok, string Message)> RescanPlugAndPlayHardwareAsync(CancellationToken cancellationToken = default)
     {
-        var psi = new ProcessStartInfo("pnputil.exe")
+        var (exitCode, _) = await RunStreamingProcessAsync("pnputil.exe", ["/scan-devices"], cancellationToken);
+
+        if (exitCode == 0)
+        {
+            const string msg = "Triggered Windows Plug & Play hardware re-scan across all PCI, USB & Audio buses.";
+            LiveTerminalBus.Success(msg);
+            return (true, msg);
+        }
+
+        const string fail = "Hardware bus re-scan requires Administrator privileges.";
+        LiveTerminalBus.Warn(fail);
+        return (false, fail);
+    }
+
+    private static async Task<(int ExitCode, string AllStdout)> RunStreamingProcessAsync(
+        string fileName,
+        IReadOnlyList<string> args,
+        CancellationToken cancellationToken)
+    {
+        LiveTerminalBus.Command($"{fileName} {string.Join(" ", args)}");
+
+        var psi = new ProcessStartInfo(fileName)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        psi.ArgumentList.Add("/scan-devices");
+        foreach (var a in args)
+        {
+            psi.ArgumentList.Add(a);
+        }
 
-        using var proc = Process.Start(psi);
-        if (proc is null) return (false, "Could not start pnputil.exe.");
+        using var proc = new Process { StartInfo = psi };
+        var sb = new System.Text.StringBuilder();
+
+        proc.OutputDataReceived += (_, e) =>
+        {
+            if (!string.IsNullOrWhiteSpace(e.Data))
+            {
+                lock (sb) sb.AppendLine(e.Data);
+                LiveTerminalBus.Output(e.Data);
+            }
+        };
+        proc.ErrorDataReceived += (_, e) =>
+        {
+            if (!string.IsNullOrWhiteSpace(e.Data))
+            {
+                lock (sb) sb.AppendLine(e.Data);
+                LiveTerminalBus.Warn(e.Data);
+            }
+        };
+
+        if (!proc.Start())
+        {
+            LiveTerminalBus.Error($"Failed to start {fileName}.");
+            return (-1, string.Empty);
+        }
+
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
         await proc.WaitForExitAsync(cancellationToken);
 
-        return proc.ExitCode == 0
-            ? (true, "Triggered Windows Plug & Play hardware re-scan across all PCI, USB & Audio buses.")
-            : (false, "Hardware bus re-scan requires Administrator privileges.");
+        string captured;
+        lock (sb) captured = sb.ToString();
+        return (proc.ExitCode, captured);
     }
 
     private static async Task TryCreateSystemRestorePointAsync(string description, CancellationToken cancellationToken)

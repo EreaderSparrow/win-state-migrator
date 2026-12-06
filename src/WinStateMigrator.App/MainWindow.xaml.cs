@@ -1,7 +1,9 @@
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using WinStateMigrator.App.ViewModels;
 using WinStateMigrator.App.Views;
 
@@ -13,6 +15,7 @@ public partial class MainWindow : Window
     private readonly List<PopOutToolWindow> _popOutWindows = [];
     private PopOutToolWindow? _explorerPopOut;
     private PopOutToolWindow? _searchPopOut;
+    private GridLength _savedTerminalHeight = new(150);
 
     public MainWindow()
     {
@@ -20,7 +23,16 @@ public partial class MainWindow : Window
         _viewModel = new MainViewModel();
         DataContext = _viewModel;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
+        _viewModel.TerminalLines.CollectionChanged += TerminalLines_CollectionChanged;
         ApplyWorkspaceLayout();
+    }
+
+    private void TerminalLines_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action == NotifyCollectionChangedAction.Add && _viewModel.IsTerminalExpanded)
+        {
+            Dispatcher.InvokeAsync(() => TerminalScrollViewer.ScrollToBottom(), DispatcherPriority.Background);
+        }
     }
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -28,6 +40,26 @@ public partial class MainWindow : Window
         if (e.PropertyName is nameof(MainViewModel.SelectedLayoutMode) or nameof(MainViewModel.IsExplorerPoppedOut))
         {
             ApplyWorkspaceLayout();
+        }
+        else if (e.PropertyName == nameof(MainViewModel.IsTerminalExpanded))
+        {
+            if (_viewModel.IsTerminalExpanded)
+            {
+                TerminalSplitterRow.Height = new GridLength(6);
+                TerminalPanelRow.MinHeight = 85;
+                TerminalPanelRow.Height = _savedTerminalHeight.Value >= 85 ? _savedTerminalHeight : new GridLength(150);
+                Dispatcher.InvokeAsync(() => TerminalScrollViewer.ScrollToBottom(), DispatcherPriority.Background);
+            }
+            else
+            {
+                if (TerminalPanelRow.ActualHeight >= 85)
+                {
+                    _savedTerminalHeight = new GridLength(TerminalPanelRow.ActualHeight);
+                }
+                TerminalSplitterRow.Height = new GridLength(0);
+                TerminalPanelRow.MinHeight = 0;
+                TerminalPanelRow.Height = new GridLength(0);
+            }
         }
     }
 
@@ -245,6 +277,7 @@ public partial class MainWindow : Window
             win.Close();
         }
 
+        _viewModel.TerminalLines.CollectionChanged -= TerminalLines_CollectionChanged;
         _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
         _viewModel.Dispose();
         base.OnClosed(e);

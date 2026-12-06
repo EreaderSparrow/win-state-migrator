@@ -481,6 +481,7 @@ public sealed class RgbLightingService : IDisposable
             try
             {
                 progress?.Report("Downloading built-in RGB 1.1 hardware engine (one-time ~21 MB setup)...");
+                LiveTerminalBus.Command($"GET {url}");
                 using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 response.EnsureSuccessStatusCode();
 
@@ -491,12 +492,14 @@ public sealed class RgbLightingService : IDisposable
                 }
 
                 progress?.Report("Extracting RGB hardware engine...");
+                LiveTerminalBus.Info($"Extracting OpenRGB 1.1 engine to '{engineDir}'...");
                 ZipFile.ExtractToDirectory(zipPath, engineDir, overwriteFiles: true);
                 try { File.Delete(zipPath); } catch { }
 
                 var extracted = FindInstalledOpenRgbExe();
                 if (extracted is not null)
                 {
+                    LiveTerminalBus.Success($"Provisioned RGB hardware engine at '{extracted}'.");
                     return (true, extracted, "Built-in RGB 1.1 hardware engine provisioned and ready.");
                 }
             }
@@ -597,6 +600,7 @@ public sealed class RgbLightingService : IDisposable
             };
             psi.ArgumentList.Add("--server");
             psi.ArgumentList.Add("--noautoconnect");
+            LiveTerminalBus.Command($"\"{exe}\" --server --noautoconnect");
             Process.Start(psi);
             message = $"Started integrated RGB hardware engine ({Path.GetFileName(Path.GetDirectoryName(exe))}).";
             return true;

@@ -78,6 +78,8 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
+            <RowDefinition x:Name="TerminalSplitterRow" Height="6" />
+            <RowDefinition x:Name="TerminalPanelRow" Height="150" MinHeight="85" />
             <RowDefinition Height="38" />
         </Grid.RowDefinitions>
 
@@ -1457,9 +1459,112 @@
         </Grid>
 
         <!-- =================================================================== -->
+        <!-- RESIZABLE LIVE TERMINAL / CONSOLE OUTPUT DRAWER                     -->
+        <!-- =================================================================== -->
+        <GridSplitter x:Name="TerminalGridSplitter"
+                      Grid.Row="1"
+                      Height="6"
+                      HorizontalAlignment="Stretch"
+                      VerticalAlignment="Center"
+                      ResizeDirection="Rows"
+                      ResizeBehavior="PreviousAndNext"
+                      Background="#161A23"
+                      Visibility="{Binding IsTerminalExpanded, Converter={StaticResource BoolToVis}}"
+                      ToolTip="Drag up or down to resize Live Terminal">
+            <GridSplitter.Template>
+                <ControlTemplate TargetType="GridSplitter">
+                    <Border Background="#161A23" BorderBrush="#252C3B" BorderThickness="0,1,0,0">
+                        <Border Width="48" Height="3" CornerRadius="1.5" Background="#3B4458" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </GridSplitter.Template>
+        </GridSplitter>
+
+        <Border x:Name="TerminalPanelBorder"
+                Grid.Row="2"
+                Background="#0B0E14"
+                BorderBrush="#252C3B"
+                BorderThickness="0,1,0,0"
+                Visibility="{Binding IsTerminalExpanded, Converter={StaticResource BoolToVis}}">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="28" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Terminal Header Bar -->
+                <Border Grid.Row="0" Background="#111622" BorderBrush="#1F2737" BorderThickness="0,0,0,1" Padding="14,0">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="Copy"
+                                    Command="{Binding CopyTerminalCommand}"
+                                    Background="#1B2232"
+                                    BorderBrush="#2E384E"
+                                    FontSize="10.5"
+                                    Padding="8,2"
+                                    Margin="0,0,6,0" />
+                            <Button Content="Clear"
+                                    Command="{Binding ClearTerminalCommand}"
+                                    Background="#1B2232"
+                                    BorderBrush="#2E384E"
+                                    FontSize="10.5"
+                                    Padding="8,2"
+                                    Margin="0,0,6,0" />
+                            <Button Content="Hide ▾"
+                                    Command="{Binding ToggleTerminalCommand}"
+                                    Background="#1B2232"
+                                    BorderBrush="#2E384E"
+                                    FontSize="10.5"
+                                    Padding="8,2" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="8" Height="8" Fill="#34D399" Margin="0,0,8,0" VerticalAlignment="Center" />
+                            <TextBlock Text="LIVE TERMINAL OUTPUT"
+                                       FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="11"
+                                       FontWeight="Bold"
+                                       Foreground="#E5E7EB"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text=" — Real-time commands, downloads, installs &amp; hardware telemetry"
+                                       FontSize="11"
+                                       Foreground="#6B7280"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <!-- Terminal Scrollable Monospace Stream -->
+                <ScrollViewer x:Name="TerminalScrollViewer"
+                              Grid.Row="1"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Auto"
+                              Padding="14,6">
+                    <ItemsControl ItemsSource="{Binding TerminalLines}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:TerminalLineItemViewModel}">
+                                <TextBlock FontFamily="Cascadia Mono, Consolas"
+                                           FontSize="11.5"
+                                           TextWrapping="Wrap"
+                                           Margin="0,1">
+                                    <Run Text="[" Foreground="#4B5563" />
+                                    <Run Text="{Binding TimeText, Mode=OneWay}" Foreground="#6B7280" />
+                                    <Run Text="] [" Foreground="#4B5563" />
+                                    <Run Text="{Binding Tag, Mode=OneWay}" Foreground="{Binding TagColorHex}" FontWeight="Bold" />
+                                    <Run Text="] " Foreground="#4B5563" />
+                                    <Run Text="{Binding Text, Mode=OneWay}" Foreground="{Binding TextColorHex}" />
+                                </TextBlock>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+
+        <!-- =================================================================== -->
         <!-- SLIM BOTTOM STATUS BAR                                              -->
         <!-- =================================================================== -->
-        <Border Grid.Row="1"
+        <Border Grid.Row="3"
                 Background="#161A23"
                 BorderBrush="#252C3B"
                 BorderThickness="0,1,0,0"
@@ -1469,6 +1574,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="170" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
@@ -1507,6 +1613,17 @@
                            Margin="0,0,10,0" />
 
                 <Button Grid.Column="4"
+                        Content="{Binding TerminalToggleButtonLabel}"
+                        Command="{Binding ToggleTerminalCommand}"
+                        Background="#202634"
+                        BorderBrush="#364055"
+                        FontFamily="Cascadia Mono, Consolas"
+                        Padding="9,3"
+                        FontSize="11"
+                        Margin="0,0,8,0"
+                        VerticalAlignment="Center" />
+
+                <Button Grid.Column="5"
                         Content="Cancel"
                         Command="{Binding CancelOperationCommand}"
                         Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"
