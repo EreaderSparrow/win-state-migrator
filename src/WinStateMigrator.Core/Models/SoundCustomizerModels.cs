@@ -9,6 +9,10 @@ public enum AudioDeviceFlowKind
 public enum VoiceEffectPresetKind
 {
     None,
+    SultryFeminine,
+    FemaleAnime,
+    AfroBaritone,
+    HardAutoTune,
     Chipmunk,
     AnimeSmol,
     DeepDemon,
@@ -72,7 +76,8 @@ public sealed record MicTuningProfile(
     double RobotRingModPercent,
     double AlienVibratoPercent,
     double RadioCrushPercent,
-    double CaveEchoPercent)
+    double CaveEchoPercent,
+    double AutoTuneSnapPercent = 0.0)
 {
     public static MicTuningProfile CreateDefault(string endpointGuid, string deviceName) => new(
         EndpointGuid: endpointGuid,
@@ -90,7 +95,8 @@ public sealed record MicTuningProfile(
         RobotRingModPercent: 0.0,
         AlienVibratoPercent: 0.0,
         RadioCrushPercent: 0.0,
-        CaveEchoPercent: 0.0);
+        CaveEchoPercent: 0.0,
+        AutoTuneSnapPercent: 0.0);
 }
 
 public sealed record VirtualLoopbackPair(

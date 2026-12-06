@@ -165,6 +165,44 @@ public sealed class SoundCustomizerTests
         Assert.Contains(buffer, s => Math.Abs(s) > 0.01f);
     }
 
+    [Theory]
+    [InlineData(VoiceEffectPresetKind.SultryFeminine, 4.2, 0.0)]
+    [InlineData(VoiceEffectPresetKind.FemaleAnime, 6.4, 0.0)]
+    [InlineData(VoiceEffectPresetKind.AfroBaritone, -2.8, 0.0)]
+    [InlineData(VoiceEffectPresetKind.HardAutoTune, 0.0, 100.0)]
+    public void VoiceDspProcessor_ProcessesNewFormantAndAutoTunePresetsCleanly(
+        VoiceEffectPresetKind kind,
+        double pitchSemitones,
+        double autoTuneSnapPercent)
+    {
+        var source = new SyntheticSineSampleProvider(sampleRate: 48000, channels: 2);
+        var dsp = new VoiceDspProcessor(source);
+
+        var profile = MicTuningProfile.CreateDefault("{mic-fx}", "Test Mic") with
+        {
+            VoiceEffect = kind,
+            PitchSemitones = pitchSemitones,
+            AutoTuneSnapPercent = autoTuneSnapPercent,
+            WarmthDb = 2.0,
+            DeMudDb = -2.0,
+            PresenceDb = 3.0,
+            AirDb = 2.5
+        };
+        dsp.UpdateFromProfile(profile);
+
+        var buffer = new float[9600 * 2];
+        var read = dsp.Read(buffer, 0, buffer.Length);
+
+        Assert.Equal(buffer.Length, read);
+        Assert.All(buffer, sample =>
+        {
+            Assert.True(float.IsFinite(sample));
+            Assert.InRange(sample, -0.95f, 0.95f);
+        });
+        Assert.Contains(buffer, s => Math.Abs(s) > 0.02f);
+        Assert.True(dsp.PeakLevel > 0.01f);
+    }
+
     [Fact]
     public void SaveAndLoadState_RoundTripsSpeakerAndMicProfiles()
     {

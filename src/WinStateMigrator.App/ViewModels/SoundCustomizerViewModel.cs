@@ -31,7 +31,8 @@ public sealed record VoiceEffectCardOption(
     double RingModPercent,
     double VibratoPercent,
     double CrushPercent,
-    double EchoPercent);
+    double EchoPercent,
+    double AutoTunePercent = 0);
 
 public sealed class EqBandViewModel : ObservableObject
 {
@@ -111,6 +112,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
     private VoiceEffectPresetKind _activeVoiceEffect = VoiceEffectPresetKind.None;
     private double _voicePitchSemitones;
+    private double _voiceAutoTunePercent;
     private double _voiceRingModPercent;
     private double _voiceVibratoPercent;
     private double _voiceCrushPercent;
@@ -141,17 +143,20 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
     public static IReadOnlyList<VoiceEffectCardOption> VoiceEffectPresets { get; } =
     [
-        new("Normal Voice", "Clean / Studio EQ only", VoiceEffectPresetKind.None, 0, 0, 0, 0, 0),
-        new("Chipmunk / Helium", "+7 semitones squeaky", VoiceEffectPresetKind.Chipmunk, 7.0, 0, 0, 0, 0),
-        new("Anime / Smol", "+4 semitones bright", VoiceEffectPresetKind.AnimeSmol, 4.0, 0, 0, 0, 0),
-        new("Deep Demon", "-5 semitones dark villain", VoiceEffectPresetKind.DeepDemon, -5.0, 0, 0, 0, 12),
-        new("Giant Final Boss", "-8 semitones + doom echo", VoiceEffectPresetKind.GiantTitan, -8.0, 0, 0, 8, 42),
-        new("Sci-Fi Robot", "Metallic cyborg ring-mod", VoiceEffectPresetKind.SciFiRobot, 0.0, 82, 0, 10, 0),
-        new("UFO Alien", "+3 st + alien wobble", VoiceEffectPresetKind.UfoAlien, 3.0, 26, 78, 0, 18),
-        new("Walkie-Talkie", "Gritty radio comms", VoiceEffectPresetKind.WalkieTalkie, 0.0, 0, 0, 46, 0),
-        new("8-Bit Retro Mic", "Crunchy arcade bitcrush", VoiceEffectPresetKind.Retro8Bit, 0.0, 0, 0, 80, 0),
-        new("Cave Announcer", "Big stadium/cave echo", VoiceEffectPresetKind.CaveEcho, 0.0, 0, 0, 0, 75),
-        new("Through the Wall", "Muffled / underwater", VoiceEffectPresetKind.UnderwaterWall, 0.0, 0, 0, 0, 0)
+        new("Normal Voice", "Clean / Studio EQ only", VoiceEffectPresetKind.None, 0, 0, 0, 0, 0, 0),
+        new("Sexy Feminine", "Warm breathy + formant feminine", VoiceEffectPresetKind.SultryFeminine, 4.2, 0, 0, 0, 0, 0),
+        new("Female Anime", "Bright kawaii anime heroine", VoiceEffectPresetKind.FemaleAnime, 6.4, 0, 0, 0, 0, 0),
+        new("Afro Baritone", "Deep warm chest & resonant voice", VoiceEffectPresetKind.AfroBaritone, -2.8, 0, 0, 0, 0, 0),
+        new("Hard Auto-Tune", "Instant T-Pain / Rap pitch snap", VoiceEffectPresetKind.HardAutoTune, 0.0, 0, 0, 0, 14, 100),
+        new("Chipmunk / Helium", "+7 semitones squeaky", VoiceEffectPresetKind.Chipmunk, 7.0, 0, 0, 0, 0, 0),
+        new("Deep Demon", "-5 semitones dark villain", VoiceEffectPresetKind.DeepDemon, -5.0, 0, 0, 0, 12, 0),
+        new("Giant Final Boss", "-8 semitones + doom echo", VoiceEffectPresetKind.GiantTitan, -8.0, 0, 0, 8, 42, 0),
+        new("Sci-Fi Robot", "Metallic cyborg ring-mod", VoiceEffectPresetKind.SciFiRobot, 0.0, 82, 0, 10, 0, 0),
+        new("UFO Alien", "+3 st + alien wobble", VoiceEffectPresetKind.UfoAlien, 3.0, 26, 78, 0, 18, 0),
+        new("Walkie-Talkie", "Gritty radio comms", VoiceEffectPresetKind.WalkieTalkie, 0.0, 0, 0, 46, 0, 0),
+        new("8-Bit Retro Mic", "Crunchy arcade bitcrush", VoiceEffectPresetKind.Retro8Bit, 0.0, 0, 0, 80, 0, 0),
+        new("Cave Announcer", "Big stadium/cave echo", VoiceEffectPresetKind.CaveEcho, 0.0, 0, 0, 0, 75, 0),
+        new("Through the Wall", "Muffled / underwater", VoiceEffectPresetKind.UnderwaterWall, 0.0, 0, 0, 0, 0, 0)
     ];
 
     public SoundCustomizerViewModel(MainViewModel main)
@@ -421,6 +426,15 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     public string ActiveVoiceEffectLabel =>
         VoiceEffectPresets.FirstOrDefault(v => v.Kind == _activeVoiceEffect)?.Label ?? "Custom Voice FX";
 
+    private void PromoteNoneToCustomOnSliderEdit()
+    {
+        if (_activeVoiceEffect == VoiceEffectPresetKind.None)
+        {
+            _activeVoiceEffect = VoiceEffectPresetKind.Custom;
+            OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
+        }
+    }
+
     public double VoicePitchSemitones
     {
         get => _voicePitchSemitones;
@@ -428,8 +442,20 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _voicePitchSemitones, Math.Round(value, 1)) && !_suppressUpdates)
             {
-                _activeVoiceEffect = VoiceEffectPresetKind.Custom;
-                OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
+                PromoteNoneToCustomOnSliderEdit();
+                PushVoiceParamsAndSave();
+            }
+        }
+    }
+
+    public double VoiceAutoTunePercent
+    {
+        get => _voiceAutoTunePercent;
+        set
+        {
+            if (SetProperty(ref _voiceAutoTunePercent, Math.Round(value, 0)) && !_suppressUpdates)
+            {
+                PromoteNoneToCustomOnSliderEdit();
                 PushVoiceParamsAndSave();
             }
         }
@@ -442,8 +468,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _voiceRingModPercent, Math.Round(value, 0)) && !_suppressUpdates)
             {
-                _activeVoiceEffect = VoiceEffectPresetKind.Custom;
-                OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
+                PromoteNoneToCustomOnSliderEdit();
                 PushVoiceParamsAndSave();
             }
         }
@@ -456,8 +481,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _voiceVibratoPercent, Math.Round(value, 0)) && !_suppressUpdates)
             {
-                _activeVoiceEffect = VoiceEffectPresetKind.Custom;
-                OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
+                PromoteNoneToCustomOnSliderEdit();
                 PushVoiceParamsAndSave();
             }
         }
@@ -470,8 +494,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _voiceCrushPercent, Math.Round(value, 0)) && !_suppressUpdates)
             {
-                _activeVoiceEffect = VoiceEffectPresetKind.Custom;
-                OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
+                PromoteNoneToCustomOnSliderEdit();
                 PushVoiceParamsAndSave();
             }
         }
@@ -484,8 +507,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _voiceEchoPercent, Math.Round(value, 0)) && !_suppressUpdates)
             {
-                _activeVoiceEffect = VoiceEffectPresetKind.Custom;
-                OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
+                PromoteNoneToCustomOnSliderEdit();
                 PushVoiceParamsAndSave();
             }
         }
@@ -652,6 +674,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             _activeVoiceEffect = fx.Kind;
             _voicePitchSemitones = fx.PitchSemitones;
+            _voiceAutoTunePercent = fx.AutoTunePercent;
             _voiceRingModPercent = fx.RingModPercent;
             _voiceVibratoPercent = fx.VibratoPercent;
             _voiceCrushPercent = fx.CrushPercent;
@@ -659,6 +682,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
             OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
             OnPropertyChanged(nameof(VoicePitchSemitones));
+            OnPropertyChanged(nameof(VoiceAutoTunePercent));
             OnPropertyChanged(nameof(VoiceRingModPercent));
             OnPropertyChanged(nameof(VoiceVibratoPercent));
             OnPropertyChanged(nameof(VoiceCrushPercent));
@@ -784,7 +808,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         RobotRingModPercent: VoiceRingModPercent,
         AlienVibratoPercent: VoiceVibratoPercent,
         RadioCrushPercent: VoiceCrushPercent,
-        CaveEchoPercent: VoiceEchoPercent);
+        CaveEchoPercent: VoiceEchoPercent,
+        AutoTuneSnapPercent: VoiceAutoTunePercent);
 
     private void OnSpeakerCurveEdited()
     {
@@ -852,6 +877,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             _micAirDb = prof.AirDb;
             _activeVoiceEffect = prof.VoiceEffect;
             _voicePitchSemitones = prof.PitchSemitones;
+            _voiceAutoTunePercent = prof.AutoTuneSnapPercent;
             _voiceRingModPercent = prof.RobotRingModPercent;
             _voiceVibratoPercent = prof.AlienVibratoPercent;
             _voiceCrushPercent = prof.RadioCrushPercent;
@@ -867,6 +893,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(MicAirDb));
             OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
             OnPropertyChanged(nameof(VoicePitchSemitones));
+            OnPropertyChanged(nameof(VoiceAutoTunePercent));
             OnPropertyChanged(nameof(VoiceRingModPercent));
             OnPropertyChanged(nameof(VoiceVibratoPercent));
             OnPropertyChanged(nameof(VoiceCrushPercent));

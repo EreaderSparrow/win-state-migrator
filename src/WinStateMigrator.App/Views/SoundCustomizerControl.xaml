@@ -325,10 +325,16 @@
                                         <Slider Minimum="-10" Maximum="4" Value="{Binding MicDeMudDb}" />
                                     </DockPanel>
 
-                                    <DockPanel>
+                                    <DockPanel Margin="0,0,0,9">
                                         <TextBlock DockPanel.Dock="Left" Text="Vocal Presence" Width="135" Foreground="#D1D5DB" FontSize="12" VerticalAlignment="Center" />
                                         <TextBlock DockPanel.Dock="Right" Text="{Binding MicPresenceDb, StringFormat={}{0:0.0} dB}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="58" TextAlignment="Right" />
                                         <Slider Minimum="-6" Maximum="10" Value="{Binding MicPresenceDb}" />
+                                    </DockPanel>
+
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Left" Text="Silky Air / Shimmer" Width="135" Foreground="#D1D5DB" FontSize="12" VerticalAlignment="Center" />
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding MicAirDb, StringFormat={}{0:0.0} dB}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="58" TextAlignment="Right" />
+                                        <Slider Minimum="-6" Maximum="10" Value="{Binding MicAirDb}" />
                                     </DockPanel>
                                 </StackPanel>
                             </ScrollViewer>
@@ -375,6 +381,12 @@
                                         <TextBlock DockPanel.Dock="Left" Text="Pitch (Semitones)" Width="130" Foreground="#D1D5DB" FontSize="12" VerticalAlignment="Center" />
                                         <TextBlock DockPanel.Dock="Right" Text="{Binding VoicePitchSemitones, StringFormat={}{0:+0.0;-0.0;0.0} st}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="62" TextAlignment="Right" />
                                         <Slider Minimum="-12" Maximum="12" Value="{Binding VoicePitchSemitones}" />
+                                    </DockPanel>
+
+                                    <DockPanel Margin="0,0,0,7">
+                                        <TextBlock DockPanel.Dock="Left" Text="Auto-Tune Snap" Width="130" Foreground="#34D399" FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center" />
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding VoiceAutoTunePercent, StringFormat={}{0:0}%}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="62" TextAlignment="Right" />
+                                        <Slider Minimum="0" Maximum="100" Value="{Binding VoiceAutoTunePercent}" />
                                     </DockPanel>
 
                                     <DockPanel Margin="0,0,0,7">
