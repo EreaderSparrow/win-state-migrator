@@ -936,6 +936,26 @@
                 </Grid>
 
                 <!-- =============================================================== -->
+                <!-- VIEW 1R: UNIVERSAL RGB & LIGHTING CONTROLLER (OPENRGB SDK)      -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsRgbLightingView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="RGB &amp; Lighting Controller" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                        <TextBlock Text="Unified RGB control for Gigabyte, Sapphire, ASUS, MSI, PNY, Zotac, Razer, Logitech &amp; Corsair via OpenRGB SDK — ditch vendor bloatware."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
+
+                    <views:RgbLightingControl Grid.Row="1" DataContext="{Binding RgbLighting}" />
+                </Grid>
+
+                <!-- =============================================================== -->
                 <!-- VIEW 1S: SYSTEM SPEED, JUNK CLEANER & STARTUP MANAGER           -->
                 <!-- =============================================================== -->
                 <Grid Visibility="{Binding IsSystemSpeedView, Converter={StaticResource BoolToVis}}">

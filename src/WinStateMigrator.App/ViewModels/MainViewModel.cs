@@ -51,6 +51,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         AdvancedSearch = new AdvancedSearchViewModel(this);
         BackupManager = new BackupManagerViewModel(this);
         DisplayLayouts = new DisplayLayoutsViewModel(this);
+        RgbLighting = new RgbLightingViewModel(this);
         SystemSpeed = new SystemSpeedViewModel(this);
         Win11Debloat = new Win11DebloatViewModel(this);
         _selectedLayoutMode = LayoutModeOptions[0];
@@ -70,6 +71,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             new("AdvancedSearch", "Advanced Search", "Multi-drive search by video/file type, size, date, partial name or regex — move or copy files across drives", NavSectionKind.AdvancedSearch),
             new("FileExplorer", "File Explorer", "Linux-inspired browser with real folder sizes, absolute size sort, views, UTF-8 / xxd preview & terminal launch", NavSectionKind.FileExplorer),
             new("DisplayLayouts", "Display Layouts", "Save & auto-switch desktop icon & app window positions for 1, 2, or 3+ monitor setups", NavSectionKind.DisplayLayouts),
+            new("RgbLighting", "RGB & Lighting", "Control Gigabyte, Sapphire, ASUS, MSI, PNY, Zotac, Razer, Logitech & Corsair RGB via OpenRGB SDK + profiles & effects", NavSectionKind.RgbLighting),
             new("SystemSpeed", "System Speed", "CCleaner-style junk cleaner, Startup Apps manager, and hidden Windows 11 speed/gaming tweaks", NavSectionKind.SystemSpeed),
             new("Win11Debloat", "Win11 Debloat", "1-click safe Windows 11 debloat: Copilot, OneDrive, telemetry, ads, background apps & bloatware", NavSectionKind.Win11Debloat),
             new("FullSnapshotTools", "Full Snapshot & Apps", "Multi-category backup/restore, Dry-Run Diff Preview, Winget app reinstall & Watch Mode", NavSectionKind.FullTools),
@@ -192,6 +194,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public AdvancedSearchViewModel AdvancedSearch { get; }
     public BackupManagerViewModel BackupManager { get; }
     public DisplayLayoutsViewModel DisplayLayouts { get; }
+    public RgbLightingViewModel RgbLighting { get; }
     public SystemSpeedViewModel SystemSpeed { get; }
     public Win11DebloatViewModel Win11Debloat { get; }
     public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
@@ -236,6 +239,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsAdvancedSearchView));
                 OnPropertyChanged(nameof(IsFileExplorerView));
                 OnPropertyChanged(nameof(IsDisplayLayoutsView));
+                OnPropertyChanged(nameof(IsRgbLightingView));
                 OnPropertyChanged(nameof(IsSystemSpeedView));
                 OnPropertyChanged(nameof(IsWin11DebloatView));
                 OnPropertyChanged(nameof(IsFullToolsView));
@@ -275,6 +279,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsAdvancedSearchView => SelectedSection.Kind == NavSectionKind.AdvancedSearch;
     public bool IsFileExplorerView => SelectedSection.Kind == NavSectionKind.FileExplorer;
     public bool IsDisplayLayoutsView => SelectedSection.Kind == NavSectionKind.DisplayLayouts;
+    public bool IsRgbLightingView => SelectedSection.Kind == NavSectionKind.RgbLighting;
     public bool IsSystemSpeedView => SelectedSection.Kind == NavSectionKind.SystemSpeed;
     public bool IsWin11DebloatView => SelectedSection.Kind == NavSectionKind.Win11Debloat;
     public bool IsFullToolsView => SelectedSection.Kind == NavSectionKind.FullTools;
@@ -354,6 +359,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 Restore.RefreshCommandStates();
                 BackupManager.RefreshCommandStates();
                 DisplayLayouts.RefreshCommandStates();
+                RgbLighting.RefreshCommandStates();
                 SystemSpeed.RefreshCommandStates();
                 Win11Debloat.RefreshCommandStates();
                 RefreshActiveCategoryCommands();
@@ -620,5 +626,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         FileExplorer.Dispose();
         AdvancedSearch.Dispose();
         DisplayLayouts.Dispose();
+        RgbLighting.Dispose();
     }
 }
