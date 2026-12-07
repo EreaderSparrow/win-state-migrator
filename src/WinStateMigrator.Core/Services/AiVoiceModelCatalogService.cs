@@ -454,6 +454,17 @@ public sealed class AiVoiceModelCatalogService
     private static List<AiVoiceModelInfo> BuildCuratedCatalog(string modelsDir) =>
     [
         new(
+            Id: "rick_grimes",
+            DisplayName: "AI Rick Grimes (TWD)",
+            CategorySubtitle: "Gritty Walking Dead sheriff • 48 kHz HD",
+            RecommendedPitchSemitones: 0.0,
+            NativeSampleRateHz: 48000,
+            ExpectedSizeBytes: 115_228_463L,
+            DownloadUrl: "https://github.com/EreaderSparrow/win-state-migrator/releases/download/v1.7.1/rick_grimes.onnx",
+            ExpectedSha256: "aa6897588f6e101bf2661b08a6da2e80352e67dd7d4abedc46c417e26bef48e0",
+            IsBuiltIn: true,
+            LocalFilePath: Path.Combine(modelsDir, "rick_grimes.onnx")),
+        new(
             Id: "lana",
             DisplayName: "AI Sultry Feminine",
             CategorySubtitle: "Velvety realistic female voice",

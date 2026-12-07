@@ -191,8 +191,8 @@ public sealed class AiVoiceEngineTests
             var catalog = new AiVoiceModelCatalogService(tempRoot);
             var builtIns = catalog.GetAllVoiceModels();
 
-            Assert.Equal(6, builtIns.Count);
-            string[] expectedIds = ["lana", "woman_2", "woman_3", "woman_1", "travisscottv2", "donaldtrump"];
+            Assert.Equal(7, builtIns.Count);
+            string[] expectedIds = ["rick_grimes", "lana", "woman_2", "woman_3", "woman_1", "travisscottv2", "donaldtrump"];
             Assert.Equal(expectedIds, builtIns.Select(m => m.Id).ToArray());
 
             Assert.All(builtIns, m =>
@@ -201,11 +201,14 @@ public sealed class AiVoiceEngineTests
                 Assert.False(m.IsDownloaded);
                 Assert.True(m.ExpectedSizeBytes > 100_000_000L);
                 Assert.NotNull(m.DownloadUrl);
-                Assert.StartsWith("https://huggingface.co/", m.DownloadUrl);
+                Assert.StartsWith("https://", m.DownloadUrl);
                 Assert.NotNull(m.ExpectedSha256);
                 Assert.Equal(64, m.ExpectedSha256!.Length);
                 Assert.Contains("MB", m.SizeDisplayMb);
             });
+
+            var rick = builtIns.Single(m => m.Id == "rick_grimes");
+            Assert.Equal(48000, rick.NativeSampleRateHz);
 
             var woman3 = builtIns.Single(m => m.Id == "woman_3");
             Assert.Equal(48000, woman3.NativeSampleRateHz);
@@ -221,10 +224,10 @@ public sealed class AiVoiceEngineTests
             var imported = catalog.ImportCustomOnnxModel(srcCustom768);
             Assert.False(imported.IsBuiltIn);
             Assert.Equal("custom:my_heroine_v2", imported.Id);
-            Assert.Equal(7, catalog.GetAllVoiceModels().Count);
+            Assert.Equal(8, catalog.GetAllVoiceModels().Count);
 
             Assert.True(catalog.DeleteVoiceModel(imported.Id));
-            Assert.Equal(6, catalog.GetAllVoiceModels().Count);
+            Assert.Equal(7, catalog.GetAllVoiceModels().Count);
 
             var srcCustom256 = Path.Combine(tempRoot, "classic_v1.onnx");
             File.WriteAllBytes(srcCustom256, BuildMinimalRvcVoiceOnnxModel(embeddingDim: 256));
@@ -348,6 +351,56 @@ public sealed class AiVoiceEngineTests
                 Assert.InRange(s, -0.95f, 0.95f);
             });
             Assert.Contains(audioOut, s => MathF.Abs(s) > 0.01f);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void RickGrimes48kHzOnnx_WhenPresentLocally_ExecutesCleanlyOnDirectMlGpu()
+    {
+        var catalog = new AiVoiceModelCatalogService();
+        var rick = catalog.FindVoiceModelById("rick_grimes");
+        Assert.NotNull(rick);
+        if (!File.Exists(rick!.LocalFilePath))
+        {
+            return;
+        }
+
+        var validation = RvcOnnxPipeline.ValidateVoiceModelFile(rick.LocalFilePath);
+        Assert.True(validation.IsValid, validation.Message);
+        Assert.Equal(768, validation.PhoneEmbeddingDim);
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "WsmRickDml_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cvPath = Path.Combine(tempDir, "synthetic_cv768.onnx");
+            File.WriteAllBytes(cvPath, BuildSyntheticContentVec768OnnxModel());
+
+            using var pipeline = RvcOnnxPipeline.Load(
+                cvPath,
+                rick.LocalFilePath,
+                swiftPitchModelPath: null,
+                computePreference: AiComputeBackend.AutoGpu);
+
+            Assert.Equal(48_000, pipeline.OutputSampleRateHz);
+            var pcm16k = new float[pipeline.InputWindowSamples16k];
+            for (int i = 0; i < pcm16k.Length; i++)
+            {
+                pcm16k[i] = 0.30f * MathF.Sin(2.0f * MathF.PI * 115.0f * i / 16000.0f);
+            }
+
+            var out48k = new float[pipeline.OutputWindowSamples];
+            int written = pipeline.ConvertWindow(pcm16k, pitchShiftSemitones: 0.0, out48k);
+            Assert.Equal(pipeline.OutputWindowSamples, written);
+            Assert.All(out48k, s => Assert.True(float.IsFinite(s)));
+            Assert.Contains(out48k, s => MathF.Abs(s) > 0.02f);
         }
         finally
         {

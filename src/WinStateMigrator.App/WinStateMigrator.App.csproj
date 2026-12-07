@@ -7,9 +7,9 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>WinStateMigrator.App</RootNamespace>
     <AssemblyName>WinStateMigrator</AssemblyName>
-    <Version>1.7.0</Version>
-    <AssemblyVersion>1.7.0.0</AssemblyVersion>
-    <FileVersion>1.7.0.0</FileVersion>
+    <Version>1.7.1</Version>
+    <AssemblyVersion>1.7.1.0</AssemblyVersion>
+    <FileVersion>1.7.1.0</FileVersion>
     <ApplicationIcon>..\..\assets\WinStateMigrator.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <NoWarn>$(NoWarn);WPF0001</NoWarn>

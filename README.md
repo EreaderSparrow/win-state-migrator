@@ -78,10 +78,10 @@ Simple, beginner-friendly cleanup inspired by `Win11Debloat` — just click **`D
 
 ---
 
-### 7. Sound, Mic & Local AI Neural Voice Changer (`v1.7.0`)
+### 7. Sound, Mic & Local AI Neural Voice Changer (`v1.7.1`)
 - **100% Offline Local AI Neural Voice Changer (RVC v2 • NVIDIA & AMD DirectML):** Runs real-time neural voice conversion natively on **NVIDIA GeForce, AMD Radeon, Intel GPUs**, or multi-threaded CPU via ONNX Runtime DirectML (zero Python, zero CUDA bloat) with automatic Noise-Gate idle bypass (`0%` GPU/CPU at rest) and phase-aligned SOLA crossfading.
 - **Built-In `WinState Virtual Mic` for Discord & Games:** Auto-provisions a signed virtual loopback mic and temporarily routes Windows Default Mic while streaming so Discord/games hear your voice effects immediately—then restores your real mic automatically on stop/exit.
-- **6 Curated AI Voices + Custom `.onnx` Import + 13 DSP Presets:** Includes **AI Sultry Feminine**, **AI Anime / Bright Girl**, **AI Studio HD Woman (48 kHz)**, **AI Natural Girl**, **AI Afro Melodic Baritone**, and **AI Deep Narrator** (cached offline in `%LOCALAPPDATA%\WinStateMigrator\ai_voices\` with SHA-256 verification), `+ Import .onnx`, real-time YIN Auto-Tune, Studio Mic Enhancer, and **Per-Device 10-Band Speaker/Headphone EQ**.
+- **7 Curated AI Voices + Custom `.onnx` Import + 13 DSP Presets:** Includes **AI Rick Grimes (TWD — 48 kHz HD)**, **AI Sultry Feminine**, **AI Anime / Bright Girl**, **AI Studio HD Woman (48 kHz)**, **AI Natural Girl**, **AI Afro Melodic Baritone**, and **AI Deep Narrator** (cached offline in `%LOCALAPPDATA%\WinStateMigrator\ai_voices\` with SHA-256 verification), `+ Import .onnx`, real-time YIN Auto-Tune, Studio Mic Enhancer, and **Per-Device 10-Band Speaker/Headphone EQ**.
 
 ---
 
