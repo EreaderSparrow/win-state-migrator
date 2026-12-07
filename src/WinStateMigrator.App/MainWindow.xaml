@@ -969,7 +969,7 @@
 
                     <StackPanel Grid.Row="0" Margin="0,0,0,12">
                         <TextBlock Text="Sound &amp; Mic Customizer" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
-                        <TextBlock Text="Per-device 10-band Equalizer for Speakers/Headphones + Studio Mic Enhancer &amp; instant system-wide Voice Changers for Discord &amp; Games."
+                        <TextBlock Text="Per-device 10-band Equalizer for Speakers/Headphones + Studio Mic Enhancer, instant DSP FX &amp; 100% offline AI Neural Voice Cloning (NVIDIA/AMD DirectML) for Discord &amp; Games."
                                    Foreground="{StaticResource MutedTextBrush}"
                                    FontSize="12.5"
                                    Margin="0,3,0,0" />

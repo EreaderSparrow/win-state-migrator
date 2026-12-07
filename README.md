@@ -78,6 +78,20 @@ Simple, beginner-friendly cleanup inspired by `Win11Debloat` — just click **`D
 
 ---
 
+### 7. Sound, Mic & Local AI Neural Voice Changer (`v1.7.0`)
+- **100% Offline Local AI Neural Voice Changer (RVC v2 • NVIDIA & AMD DirectML):** Runs real-time neural voice conversion natively on **NVIDIA GeForce, AMD Radeon, Intel GPUs**, or multi-threaded CPU via ONNX Runtime DirectML (zero Python, zero CUDA bloat) with automatic Noise-Gate idle bypass (`0%` GPU/CPU at rest) and phase-aligned SOLA crossfading.
+- **Built-In `WinState Virtual Mic` for Discord & Games:** Auto-provisions a signed virtual loopback mic and temporarily routes Windows Default Mic while streaming so Discord/games hear your voice effects immediately—then restores your real mic automatically on stop/exit.
+- **6 Curated AI Voices + Custom `.onnx` Import + 13 DSP Presets:** Includes **AI Sultry Feminine**, **AI Anime / Bright Girl**, **AI Studio HD Woman (48 kHz)**, **AI Natural Girl**, **AI Afro Melodic Baritone**, and **AI Deep Narrator** (cached offline in `%LOCALAPPDATA%\WinStateMigrator\ai_voices\` with SHA-256 verification), `+ Import .onnx`, real-time YIN Auto-Tune, Studio Mic Enhancer, and **Per-Device 10-Band Speaker/Headphone EQ**.
+
+---
+
+### 8. RGB & AIO Watercooler LCD, WHQL Driver Updates & Display Layouts
+- **Universal RGB & Native AIO LCD:** Unified **OpenRGB SDK** lighting controller + native WinUSB driver (`VID_87AD&PID_70DB`) for Thermalright/ChiZhu AIO cooler LCDs (animated GIFs + live CPU/GPU temps).
+- **Hardware & WHQL Driver Updates:** Scans Microsoft's official Windows Update driver catalog (`Type='Driver'`), displays Before/After versions, supports 1-click driver backup (`pnputil`), and creates pre-update System Restore Points.
+- **Multi-Monitor Display Layouts:** Saves and auto-switches desktop icon & window layouts per monitor count (`1 / 2 / 3` screens) with smart category arrangement and startup auto-apply.
+
+---
+
 ## Building from Source
 
 Requires [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) on Windows.

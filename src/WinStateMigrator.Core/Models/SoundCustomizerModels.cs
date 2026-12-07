@@ -77,7 +77,12 @@ public sealed record MicTuningProfile(
     double AlienVibratoPercent,
     double RadioCrushPercent,
     double CaveEchoPercent,
-    double AutoTuneSnapPercent = 0.0)
+    double AutoTuneSnapPercent = 0.0,
+    bool UseAiVoiceChanger = false,
+    string? SelectedAiVoiceId = null,
+    double AiPitchShiftSemitones = 12.0,
+    double AiNoiseGateDb = -46.0,
+    AiComputeBackend AiComputePreference = AiComputeBackend.AutoGpu)
 {
     public static MicTuningProfile CreateDefault(string endpointGuid, string deviceName) => new(
         EndpointGuid: endpointGuid,
@@ -96,7 +101,12 @@ public sealed record MicTuningProfile(
         AlienVibratoPercent: 0.0,
         RadioCrushPercent: 0.0,
         CaveEchoPercent: 0.0,
-        AutoTuneSnapPercent: 0.0);
+        AutoTuneSnapPercent: 0.0,
+        UseAiVoiceChanger: false,
+        SelectedAiVoiceId: null,
+        AiPitchShiftSemitones: 12.0,
+        AiNoiseGateDb: -46.0,
+        AiComputePreference: AiComputeBackend.AutoGpu);
 }
 
 public sealed record VirtualLoopbackPair(

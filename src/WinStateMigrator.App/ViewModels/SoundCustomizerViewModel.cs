@@ -1,6 +1,10 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Windows.Input;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using WinStateMigrator.App.Infrastructure;
 using WinStateMigrator.Core.Models;
 using WinStateMigrator.Core.Services;
@@ -33,6 +37,127 @@ public sealed record VoiceEffectCardOption(
     double CrushPercent,
     double EchoPercent,
     double AutoTunePercent = 0);
+
+public sealed record AiComputeBackendOption(
+    string Label,
+    AiComputeBackend Backend);
+
+public sealed class AsyncRelayCommand<T> : ICommand
+{
+    private readonly Func<T?, Task> _executeAsync;
+    private readonly Predicate<T?>? _canExecute;
+    private readonly Action<Exception>? _onException;
+    private bool _isExecuting;
+
+    public AsyncRelayCommand(
+        Func<T?, Task> executeAsync,
+        Predicate<T?>? canExecute = null,
+        Action<Exception>? onException = null)
+    {
+        _executeAsync = executeAsync;
+        _canExecute = canExecute;
+        _onException = onException;
+    }
+
+    public event EventHandler? CanExecuteChanged;
+
+    public bool CanExecute(object? parameter) =>
+        !_isExecuting && (_canExecute?.Invoke(parameter is T typed ? typed : default) ?? true);
+
+    public async void Execute(object? parameter)
+    {
+        if (!CanExecute(parameter))
+        {
+            return;
+        }
+
+        _isExecuting = true;
+        RaiseCanExecuteChanged();
+        try
+        {
+            await _executeAsync(parameter is T typed ? typed : default);
+        }
+        catch (Exception ex)
+        {
+            _onException?.Invoke(ex);
+        }
+        finally
+        {
+            _isExecuting = false;
+            RaiseCanExecuteChanged();
+        }
+    }
+
+    public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+}
+
+public sealed class AiVoiceCardViewModel : ObservableObject
+{
+    private bool _isDownloaded;
+    private bool _isSelected;
+
+    public AiVoiceCardViewModel(AiVoiceModelInfo model, bool isSelected = false)
+    {
+        Model = model;
+        _isDownloaded = model.IsDownloaded;
+        _isSelected = isSelected;
+    }
+
+    public AiVoiceModelInfo Model { get; private set; }
+
+    public string Id => Model.Id;
+    public string DisplayName => Model.DisplayName;
+    public string CategorySubtitle => Model.CategorySubtitle;
+    public double RecommendedPitchSemitones => Model.RecommendedPitchSemitones;
+    public bool IsBuiltIn => Model.IsBuiltIn;
+
+    public string NativeSampleRateText =>
+        Model.NativeSampleRateHz >= 48000
+            ? "48 kHz HD"
+            : $"{Model.NativeSampleRateHz / 1000} kHz";
+
+    public string RecommendedPitchHint =>
+        Math.Abs(RecommendedPitchSemitones) < 0.05
+            ? "0 st"
+            : $"{RecommendedPitchSemitones:+0;-0;0} st";
+
+    public bool IsDownloaded
+    {
+        get => _isDownloaded;
+        private set
+        {
+            if (SetProperty(ref _isDownloaded, value))
+            {
+                OnPropertyChanged(nameof(StatusBadgeText));
+                OnPropertyChanged(nameof(CanDelete));
+            }
+        }
+    }
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+
+    public string StatusBadgeText =>
+        IsDownloaded
+            ? "✓ Ready (Offline)"
+            : $"⬇ Download ({Model.SizeDisplayMb})";
+
+    public bool CanDelete => IsDownloaded;
+
+    public void RefreshFromModel(AiVoiceModelInfo updatedModel)
+    {
+        Model = updatedModel;
+        IsDownloaded = updatedModel.IsDownloaded;
+        OnPropertyChanged(nameof(DisplayName));
+        OnPropertyChanged(nameof(CategorySubtitle));
+        OnPropertyChanged(nameof(NativeSampleRateText));
+        OnPropertyChanged(nameof(StatusBadgeText));
+        OnPropertyChanged(nameof(CanDelete));
+    }
+}
 
 public sealed class EqBandViewModel : ObservableObject
 {
@@ -81,12 +206,13 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     private readonly SoundCustomizerService _service = new();
     private readonly DispatcherTimer _applyDebounceTimer;
     private readonly DispatcherTimer _meterTimer;
+    private readonly string _idleHardwareSummaryBadge;
     private SavedAudioCustomizerState _savedState;
     private bool _suppressUpdates;
     private bool _hasInitialized;
 
     private string _engineStatusBadge = "Audio DSP Engine Ready";
-    private string _statusMessage = "Select any speaker/headphone for per-device 10-band EQ, or use Mic Tuning & Voice Changer for instant Discord effects.";
+    private string _statusMessage = "Select any speaker/headphone for per-device 10-band EQ, or use Mic Tuning & Voice Changer for instant Discord & Local AI voice effects.";
     private bool _isApoInstalled;
 
     // ── Speaker State ─────────────────────────────────────────────────────────────
@@ -120,6 +246,17 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     private bool _isMicMonitoring;
     private bool _isDiscordRoutingActive;
     private double _liveVoiceMeterPercent;
+
+    // ── Local AI Voice Changer (RVC v2 ONNX DirectML GPU) State ───────────────────
+    private bool _useAiVoiceMode;
+    private string _gpuHardwareBadge;
+    private AiVoiceCardViewModel? _selectedAiVoiceCard;
+    private double _aiPitchShiftSemitones = 12.0;
+    private double _aiNoiseGateDb = -46.0;
+    private AiComputeBackendOption _selectedComputeBackendOption;
+    private bool _isDownloadingAiModel;
+    private double _aiDownloadPercent;
+    private string _aiDownloadStatusText = string.Empty;
 
     public static IReadOnlyList<SpeakerPresetOption> SpeakerPresets { get; } =
     [
@@ -159,6 +296,13 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         new("Through the Wall", "Muffled / underwater", VoiceEffectPresetKind.UnderwaterWall, 0.0, 0, 0, 0, 0, 0)
     ];
 
+    public IReadOnlyList<AiComputeBackendOption> ComputeBackendOptions { get; } =
+    [
+        new("Auto GPU (NVIDIA / AMD DirectML)", AiComputeBackend.AutoGpu),
+        new("Discrete GPU Only (DirectML)", AiComputeBackend.DirectMlDiscreteGpu),
+        new("CPU Only (Low-VRAM Mode)", AiComputeBackend.CpuOnly)
+    ];
+
     public SoundCustomizerViewModel(MainViewModel main)
     {
         _main = main;
@@ -166,8 +310,13 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         _autoSwitchDefaultMicForDiscord = _savedState.AutoSwitchDefaultMicForDiscord;
         _isApoInstalled = SoundCustomizerService.IsEqualizerApoInstalled();
 
+        _idleHardwareSummaryBadge = SafeGetHardwareSummaryBadge();
+        _gpuHardwareBadge = _idleHardwareSummaryBadge;
+        _selectedComputeBackendOption = ComputeBackendOptions[0];
+
         Speakers = [];
         Microphones = [];
+        AiVoiceCards = [];
 
         string[] labels = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
         EqBands = new ObservableCollection<EqBandViewModel>(
@@ -187,16 +336,21 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             if (IsMicMonitoring || IsDiscordRoutingActive)
             {
                 LiveVoiceMeterPercent = Math.Clamp(_service.CurrentVoicePeakLevel * 135.0, 0.0, 100.0);
+                RefreshGpuHardwareBadge();
             }
-            else if (LiveVoiceMeterPercent > 0)
+            else
             {
-                LiveVoiceMeterPercent = 0;
+                if (LiveVoiceMeterPercent > 0)
+                {
+                    LiveVoiceMeterPercent = 0;
+                }
+                RefreshGpuHardwareBadge();
             }
         };
 
         RefreshDevicesCommand = new RelayCommand(RefreshAudioDevices);
-        RepairAudioCommand = new AsyncRelayCommand(RepairAudioAsync, () => !_main.IsBusy, _main.HandleUnhandledError);
-        CreateVirtualMicCommand = new AsyncRelayCommand(CreateVirtualMicOnlyAsync, () => !_main.IsBusy && !IsVirtualMicInstalled, _main.HandleUnhandledError);
+        RepairAudioCommand = new AsyncRelayCommand(RepairAudioAsync, () => !_main.IsBusy && !IsDownloadingAiModel, _main.HandleUnhandledError);
+        CreateVirtualMicCommand = new AsyncRelayCommand(CreateVirtualMicOnlyAsync, () => !_main.IsBusy && !IsDownloadingAiModel && !IsVirtualMicInstalled, _main.HandleUnhandledError);
         OpenDeviceSelectorCommand = new RelayCommand(() =>
         {
             var (_, msg) = SoundCustomizerService.LaunchOfficialDeviceSelector();
@@ -215,17 +369,58 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             if (p is VoiceEffectCardOption fx) ApplyVoiceEffectCard(fx);
         });
-        ToggleMicMonitorCommand = new RelayCommand(ToggleMicMonitor, () => SelectedMic is not null && !_main.IsBusy);
-        ToggleDiscordRouteCommand = new AsyncRelayCommand(ToggleDiscordRouteAsync, () => SelectedMic is not null && !_main.IsBusy, _main.HandleUnhandledError);
+
+        SwitchToDspVoicesCommand = new RelayCommand(() => UseAiVoiceMode = false);
+        SwitchToAiVoicesCommand = new RelayCommand(() => UseAiVoiceMode = true);
+
+        SelectOrDownloadAiVoiceCommand = new AsyncRelayCommand<AiVoiceCardViewModel>(
+            SelectOrDownloadAiVoiceAsync,
+            card => card is not null && !_main.IsBusy && !IsDownloadingAiModel,
+            _main.HandleUnhandledError);
+
+        SetQuickAiPitchCommand = new RelayCommand(p =>
+        {
+            if (p is string raw &&
+                double.TryParse(raw.TrimStart('+'), NumberStyles.Float, CultureInfo.InvariantCulture, out var st))
+            {
+                AiPitchShiftSemitones = st;
+                StatusMessage = $"AI Vocal Pitch set to {AiPitchShiftSemitones:+0.0;-0.0;0.0} semitones.";
+            }
+        });
+
+        ImportCustomAiModelCommand = new AsyncRelayCommand(
+            ImportCustomAiModelAsync,
+            () => !_main.IsBusy && !IsDownloadingAiModel,
+            _main.HandleUnhandledError);
+
+        DeleteSelectedAiModelCommand = new RelayCommand(
+            DeleteSelectedAiModel,
+            () => !_main.IsBusy && !IsDownloadingAiModel && SelectedAiVoiceCard is { CanDelete: true });
+
+        OpenAiVoicesFolderCommand = new RelayCommand(OpenAiVoicesFolder);
+
+        ToggleMicMonitorCommand = new AsyncRelayCommand(
+            ToggleMicMonitorAsync,
+            () => SelectedMic is not null && !_main.IsBusy && !IsDownloadingAiModel,
+            _main.HandleUnhandledError);
+
+        ToggleDiscordRouteCommand = new AsyncRelayCommand(
+            ToggleDiscordRouteAsync,
+            () => SelectedMic is not null && !_main.IsBusy && !IsDownloadingAiModel,
+            _main.HandleUnhandledError);
+
         OpenEqualizerApoWebsiteCommand = new RelayCommand(() =>
         {
             try { Process.Start(new ProcessStartInfo("https://equalizerapo.com/") { UseShellExecute = true }); } catch { }
         });
+
+        RefreshAiVoiceCards("lana");
     }
 
     public ObservableCollection<AudioEndpointInfo> Speakers { get; }
     public ObservableCollection<AudioEndpointInfo> Microphones { get; }
     public ObservableCollection<EqBandViewModel> EqBands { get; }
+    public ObservableCollection<AiVoiceCardViewModel> AiVoiceCards { get; }
 
     public RelayCommand RefreshDevicesCommand { get; }
     public AsyncRelayCommand RepairAudioCommand { get; }
@@ -235,7 +430,14 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     public RelayCommand ApplySpeakerPresetCommand { get; }
     public RelayCommand ApplyMicStudioPresetCommand { get; }
     public RelayCommand ApplyVoiceEffectCommand { get; }
-    public RelayCommand ToggleMicMonitorCommand { get; }
+    public RelayCommand SwitchToDspVoicesCommand { get; }
+    public RelayCommand SwitchToAiVoicesCommand { get; }
+    public AsyncRelayCommand<AiVoiceCardViewModel> SelectOrDownloadAiVoiceCommand { get; }
+    public RelayCommand SetQuickAiPitchCommand { get; }
+    public AsyncRelayCommand ImportCustomAiModelCommand { get; }
+    public RelayCommand DeleteSelectedAiModelCommand { get; }
+    public RelayCommand OpenAiVoicesFolderCommand { get; }
+    public AsyncRelayCommand ToggleMicMonitorCommand { get; }
     public AsyncRelayCommand ToggleDiscordRouteCommand { get; }
     public RelayCommand OpenEqualizerApoWebsiteCommand { get; }
 
@@ -513,6 +715,127 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         }
     }
 
+    // ── Local AI Voice Changer Bindings ───────────────────────────────────────────
+
+    public bool UseAiVoiceMode
+    {
+        get => _useAiVoiceMode;
+        set
+        {
+            if (SetProperty(ref _useAiVoiceMode, value) && !_suppressUpdates)
+            {
+                PushVoiceParamsAndSave();
+                RefreshGpuHardwareBadge();
+
+                if (value)
+                {
+                    if (SelectedAiVoiceCard is { } card)
+                    {
+                        bool ready = IsModelAndSharedBaseReadyOnDisk(card.Id);
+                        StatusMessage = ready
+                            ? (IsVoiceEngineRunning
+                                ? $"Switched live stream to Local AI Voice '{card.DisplayName}'!"
+                                : $"Local AI Voice '{card.DisplayName}' ready offline — click 'Hear My Mic' or 'Stream Voice to Discord'!")
+                            : $"Local AI Voice mode selected — click '{card.DisplayName}' (or 'Hear My Mic') to download once ({card.Model.SizeDisplayMb} + shared base) for 100% offline GPU voice conversion.";
+                    }
+                }
+                else
+                {
+                    StatusMessage = IsVoiceEngineRunning
+                        ? $"Switched live stream to Instant C# DSP ('{ActiveVoiceEffectLabel}')."
+                        : $"Instant C# DSP Voice Effects selected ('{ActiveVoiceEffectLabel}').";
+                }
+            }
+        }
+    }
+
+    public string GpuHardwareBadge
+    {
+        get => _gpuHardwareBadge;
+        private set => SetProperty(ref _gpuHardwareBadge, value);
+    }
+
+    public AiVoiceCardViewModel? SelectedAiVoiceCard
+    {
+        get => _selectedAiVoiceCard;
+        set
+        {
+            if (SetProperty(ref _selectedAiVoiceCard, value))
+            {
+                foreach (var card in AiVoiceCards)
+                {
+                    card.IsSelected = ReferenceEquals(card, value);
+                }
+
+                DeleteSelectedAiModelCommand?.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public double AiPitchShiftSemitones
+    {
+        get => _aiPitchShiftSemitones;
+        set
+        {
+            var snapped = Math.Round(Math.Clamp(value, -24.0, 24.0) * 2.0, MidpointRounding.AwayFromZero) / 2.0;
+            if (SetProperty(ref _aiPitchShiftSemitones, snapped) && !_suppressUpdates)
+            {
+                PushVoiceParamsAndSave();
+            }
+        }
+    }
+
+    public double AiNoiseGateDb
+    {
+        get => _aiNoiseGateDb;
+        set
+        {
+            var clamped = Math.Round(Math.Clamp(value, -65.0, -25.0), 1);
+            if (SetProperty(ref _aiNoiseGateDb, clamped) && !_suppressUpdates)
+            {
+                PushVoiceParamsAndSave();
+            }
+        }
+    }
+
+    public AiComputeBackendOption SelectedComputeBackendOption
+    {
+        get => _selectedComputeBackendOption;
+        set
+        {
+            if (value is not null && SetProperty(ref _selectedComputeBackendOption, value) && !_suppressUpdates)
+            {
+                PushVoiceParamsAndSave();
+                RefreshGpuHardwareBadge();
+                StatusMessage = $"AI Compute Backend set to '{value.Label}'.";
+            }
+        }
+    }
+
+    public bool IsDownloadingAiModel
+    {
+        get => _isDownloadingAiModel;
+        private set
+        {
+            if (SetProperty(ref _isDownloadingAiModel, value))
+            {
+                RefreshCommandStates();
+            }
+        }
+    }
+
+    public double AiDownloadPercent
+    {
+        get => _aiDownloadPercent;
+        private set => SetProperty(ref _aiDownloadPercent, value);
+    }
+
+    public string AiDownloadStatusText
+    {
+        get => _aiDownloadStatusText;
+        private set => SetProperty(ref _aiDownloadStatusText, value);
+    }
+
     public bool IsMicMonitoring
     {
         get => _isMicMonitoring;
@@ -557,6 +880,9 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         CreateVirtualMicCommand.RaiseCanExecuteChanged();
         ToggleMicMonitorCommand.RaiseCanExecuteChanged();
         ToggleDiscordRouteCommand.RaiseCanExecuteChanged();
+        SelectOrDownloadAiVoiceCommand.RaiseCanExecuteChanged();
+        ImportCustomAiModelCommand.RaiseCanExecuteChanged();
+        DeleteSelectedAiModelCommand.RaiseCanExecuteChanged();
     }
 
     public void RefreshAudioDevices()
@@ -564,6 +890,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         IsApoInstalled = SoundCustomizerService.IsEqualizerApoInstalled();
         var prevSpeakerGuid = SelectedSpeaker?.EndpointGuid;
         var prevMicGuid = SelectedMic?.EndpointGuid;
+
+        RefreshAiVoiceCards(SelectedAiVoiceCard?.Id);
 
         var (spkList, micList, virtPair) = SoundCustomizerService.EnumerateActiveEndpoints();
         _virtualMicPair = virtPair;
@@ -587,7 +915,278 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         var virtStatus = _virtualMicPair is not null ? "Virtual Mic Ready" : "1-Click Virtual Mic";
         EngineStatusBadge = IsApoInstalled
             ? $"Audio Engine Active • {Speakers.Count} Output(s), {Microphones.Count} Mic(s) • {virtStatus}"
-            : $"C# Live Voice Changer Ready ({virtStatus}) • Speaker EQ requires Equalizer APO";
+            : $"Live DSP & Local AI Voice Ready ({virtStatus}) • Speaker EQ requires Equalizer APO";
+    }
+
+    public void RefreshAiVoiceCards(string? preferredVoiceId = null)
+    {
+        var targetId = string.IsNullOrWhiteSpace(preferredVoiceId)
+            ? (SelectedAiVoiceCard?.Id ?? "lana")
+            : preferredVoiceId;
+
+        var models = _service.AiVoiceCatalog.GetAllVoiceModels();
+        AiVoiceCards.Clear();
+        foreach (var m in models)
+        {
+            AiVoiceCards.Add(new AiVoiceCardViewModel(m));
+        }
+
+        SelectedAiVoiceCard = AiVoiceCards.FirstOrDefault(c => c.Id.Equals(targetId, StringComparison.OrdinalIgnoreCase))
+                              ?? AiVoiceCards.FirstOrDefault();
+
+        DeleteSelectedAiModelCommand?.RaiseCanExecuteChanged();
+    }
+
+    private void RefreshGpuHardwareBadge()
+    {
+        if (_service.IsAiVoiceActive && _service.CurrentAiDiagnostics is { } diag)
+        {
+            GpuHardwareBadge = $"{diag.ActiveExecutionProvider}: {diag.ActiveDeviceName} • {diag.LastInferenceMs:0} ms / {diag.HopBudgetMs:0} ms hop";
+            return;
+        }
+
+        GpuHardwareBadge = SelectedComputeBackendOption.Backend == AiComputeBackend.CpuOnly
+            ? "CPU Mode Selected (Low-VRAM ONNX)"
+            : _idleHardwareSummaryBadge;
+    }
+
+    private static string SafeGetHardwareSummaryBadge()
+    {
+        try
+        {
+            return DxgiAdapterHelper.GetHardwareSummaryBadge();
+        }
+        catch
+        {
+            return "CPU Mode (Multi-Thread ONNX)";
+        }
+    }
+
+    private bool IsModelAndSharedBaseReadyOnDisk(string? voiceId)
+    {
+        if (string.IsNullOrWhiteSpace(voiceId))
+        {
+            return false;
+        }
+
+        return _service.AiVoiceCatalog.TryResolveReadyModelPaths(
+                   voiceId,
+                   out _,
+                   out _,
+                   out var swiftPath,
+                   out _) &&
+               !string.IsNullOrWhiteSpace(swiftPath);
+    }
+
+    private async Task<bool> EnsureAiModelDownloadedIfNeededAsync(string voiceId, string displayName)
+    {
+        if (IsModelAndSharedBaseReadyOnDisk(voiceId))
+        {
+            RefreshAiVoiceCards(voiceId);
+            return true;
+        }
+
+        bool succeeded = false;
+        IsDownloadingAiModel = true;
+        AiDownloadPercent = 0;
+        AiDownloadStatusText = $"Preparing download for '{displayName}'...";
+
+        try
+        {
+            await _main.ExecuteManagedOperationAsync($"Downloading Local AI Voice '{displayName}'", async ct =>
+            {
+                var progress = new Progress<AiVoiceDownloadProgress>(p =>
+                {
+                    _main.RunOnUiThread(() =>
+                    {
+                        AiDownloadPercent = Math.Round(p.Percent, 1);
+                        double mbDone = p.BytesReceived / (1024.0 * 1024.0);
+                        double mbTotal = p.TotalBytes / (1024.0 * 1024.0);
+                        AiDownloadStatusText = p.TotalBytes > 0
+                            ? $"{p.StageLabel} — {p.Percent:0}% ({mbDone:0.0} / {mbTotal:0.0} MB)"
+                            : p.StageLabel;
+                        _main.SetStatusPhase(p.StageLabel, AiDownloadStatusText);
+                    });
+                });
+
+                await _service.AiVoiceCatalog.EnsureModelAndBaseReadyAsync(voiceId, progress, ct);
+                succeeded = true;
+            });
+        }
+        finally
+        {
+            IsDownloadingAiModel = false;
+            RefreshAiVoiceCards(voiceId);
+            RefreshCommandStates();
+        }
+
+        return succeeded && _service.AiVoiceCatalog.TryResolveReadyModelPaths(voiceId, out _, out _, out _, out _);
+    }
+
+    private async Task<bool> EnsureSelectedAiVoiceReadyBeforeStreamAsync()
+    {
+        var card = SelectedAiVoiceCard ?? AiVoiceCards.FirstOrDefault();
+        if (card is null)
+        {
+            StatusMessage = "No AI voice model available in catalog.";
+            return false;
+        }
+
+        if (SelectedAiVoiceCard is null)
+        {
+            SelectedAiVoiceCard = card;
+        }
+
+        if (IsModelAndSharedBaseReadyOnDisk(card.Id))
+        {
+            return true;
+        }
+
+        bool ok = await EnsureAiModelDownloadedIfNeededAsync(card.Id, card.DisplayName);
+        if (!ok)
+        {
+            StatusMessage = $"AI Voice '{card.DisplayName}' download was cancelled or incomplete.";
+        }
+        return ok;
+    }
+
+    private async Task SelectOrDownloadAiVoiceAsync(AiVoiceCardViewModel? card)
+    {
+        if (card is null || _main.IsBusy || IsDownloadingAiModel)
+        {
+            return;
+        }
+
+        bool isDifferentVoice = SelectedAiVoiceCard is null ||
+                                !SelectedAiVoiceCard.Id.Equals(card.Id, StringComparison.OrdinalIgnoreCase);
+
+        _suppressUpdates = true;
+        try
+        {
+            _useAiVoiceMode = true;
+            SelectedAiVoiceCard = card;
+            if (isDifferentVoice)
+            {
+                _aiPitchShiftSemitones = Math.Round(
+                    Math.Clamp(card.RecommendedPitchSemitones, -24.0, 24.0) * 2.0,
+                    MidpointRounding.AwayFromZero) / 2.0;
+                OnPropertyChanged(nameof(AiPitchShiftSemitones));
+            }
+            OnPropertyChanged(nameof(UseAiVoiceMode));
+        }
+        finally
+        {
+            _suppressUpdates = false;
+        }
+
+        ScheduleLiveApply();
+
+        if (!card.IsDownloaded || !IsModelAndSharedBaseReadyOnDisk(card.Id))
+        {
+            bool downloaded = await EnsureAiModelDownloadedIfNeededAsync(card.Id, card.DisplayName);
+            if (!downloaded)
+            {
+                StatusMessage = $"Could not finish downloading '{card.DisplayName}'.";
+                return;
+            }
+        }
+
+        var activeCard = SelectedAiVoiceCard ?? card;
+        ScheduleLiveApply();
+
+        if (IsMicMonitoring || IsDiscordRoutingActive)
+        {
+            RestartOrStopVoiceStream(IsMicMonitoring, IsDiscordRoutingActive);
+        }
+        else
+        {
+            StatusMessage = $"AI Voice '{activeCard.DisplayName}' ready offline ({activeCard.NativeSampleRateText}, pitch {AiPitchShiftSemitones:+0.0;-0.0;0.0} st) — click 'Hear My Mic' or 'Stream Voice to Discord'!";
+        }
+    }
+
+    private async Task ImportCustomAiModelAsync()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Import Custom RVC ONNX Voice Model",
+            Filter = "ONNX RVC Voice Model (*.onnx)|*.onnx",
+            CheckFileExists = true
+        };
+
+        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.FileName))
+        {
+            return;
+        }
+
+        var imported = _service.AiVoiceCatalog.ImportCustomOnnxModel(dlg.FileName);
+
+        _suppressUpdates = true;
+        try
+        {
+            _useAiVoiceMode = true;
+            RefreshAiVoiceCards(imported.Id);
+            _aiPitchShiftSemitones = imported.RecommendedPitchSemitones;
+            OnPropertyChanged(nameof(UseAiVoiceMode));
+            OnPropertyChanged(nameof(AiPitchShiftSemitones));
+        }
+        finally
+        {
+            _suppressUpdates = false;
+        }
+
+        bool ready = await EnsureAiModelDownloadedIfNeededAsync(imported.Id, imported.DisplayName);
+        ScheduleLiveApply();
+
+        if (!ready)
+        {
+            StatusMessage = $"Imported '{imported.DisplayName}', but required shared ContentVec base model download did not finish.";
+            return;
+        }
+
+        if (IsMicMonitoring || IsDiscordRoutingActive)
+        {
+            RestartOrStopVoiceStream(IsMicMonitoring, IsDiscordRoutingActive);
+        }
+        else
+        {
+            StatusMessage = $"Imported & verified '{imported.DisplayName}' — ready for 100% offline GPU voice conversion!";
+        }
+    }
+
+    private void DeleteSelectedAiModel()
+    {
+        var target = SelectedAiVoiceCard;
+        if (target is null || !target.CanDelete)
+        {
+            return;
+        }
+
+        if ((IsMicMonitoring || IsDiscordRoutingActive) && UseAiVoiceMode)
+        {
+            StopAllVoiceStreaming();
+        }
+
+        bool deleted = _service.AiVoiceCatalog.DeleteVoiceModel(target.Id);
+        RefreshAiVoiceCards(target.IsBuiltIn ? target.Id : null);
+        ScheduleLiveApply();
+
+        StatusMessage = deleted
+            ? $"Deleted downloaded model file for '{target.DisplayName}'."
+            : $"Model file for '{target.DisplayName}' was already removed.";
+    }
+
+    private void OpenAiVoicesFolder()
+    {
+        try
+        {
+            var root = AiVoiceModelCatalogService.GetDefaultRootDirectory();
+            Directory.CreateDirectory(root);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{root}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Could not open AI voices folder: {ex.Message}";
+        }
     }
 
     private async Task RepairAudioAsync()
@@ -672,6 +1271,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         _suppressUpdates = true;
         try
         {
+            _useAiVoiceMode = false;
             _activeVoiceEffect = fx.Kind;
             _voicePitchSemitones = fx.PitchSemitones;
             _voiceAutoTunePercent = fx.AutoTunePercent;
@@ -680,6 +1280,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             _voiceCrushPercent = fx.CrushPercent;
             _voiceEchoPercent = fx.EchoPercent;
 
+            OnPropertyChanged(nameof(UseAiVoiceMode));
             OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
             OnPropertyChanged(nameof(VoicePitchSemitones));
             OnPropertyChanged(nameof(VoiceAutoTunePercent));
@@ -694,15 +1295,25 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         }
 
         PushVoiceParamsAndSave();
+        RefreshGpuHardwareBadge();
         StatusMessage = IsMicMonitoring || IsDiscordRoutingActive
             ? $"Switched live voice effect to '{fx.Label}'!"
             : $"Selected '{fx.Label}' — click 'Hear My Mic' to listen or 'Stream Voice to Discord' to go live!";
     }
 
-    private void ToggleMicMonitor()
+    private async Task ToggleMicMonitorAsync()
     {
         if (SelectedMic is null) return;
         var wantMonitor = !IsMicMonitoring;
+
+        if (wantMonitor && UseAiVoiceMode)
+        {
+            if (!await EnsureSelectedAiVoiceReadyBeforeStreamAsync())
+            {
+                return;
+            }
+        }
+
         RestartOrStopVoiceStream(wantMonitor, IsDiscordRoutingActive);
     }
 
@@ -714,6 +1325,14 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             RestartOrStopVoiceStream(IsMicMonitoring, routeToDiscordCable: false);
             return;
+        }
+
+        if (UseAiVoiceMode)
+        {
+            if (!await EnsureSelectedAiVoiceReadyBeforeStreamAsync())
+            {
+                return;
+            }
         }
 
         if (_virtualMicPair is null)
@@ -762,6 +1381,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
         IsMicMonitoring = ok && _service.IsMicMonitoring;
         IsDiscordRoutingActive = ok && _service.IsDiscordStreamActive;
+        RefreshGpuHardwareBadge();
         StatusMessage = msg;
     }
 
@@ -771,6 +1391,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         IsMicMonitoring = false;
         IsDiscordRoutingActive = false;
         LiveVoiceMeterPercent = 0;
+        RefreshGpuHardwareBadge();
     }
 
     private void UpdateMeterTimerState()
@@ -783,6 +1404,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             _meterTimer.Stop();
             LiveVoiceMeterPercent = 0;
+            RefreshGpuHardwareBadge();
         }
     }
 
@@ -809,7 +1431,12 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         AlienVibratoPercent: VoiceVibratoPercent,
         RadioCrushPercent: VoiceCrushPercent,
         CaveEchoPercent: VoiceEchoPercent,
-        AutoTuneSnapPercent: VoiceAutoTunePercent);
+        AutoTuneSnapPercent: VoiceAutoTunePercent,
+        UseAiVoiceChanger: UseAiVoiceMode,
+        SelectedAiVoiceId: SelectedAiVoiceCard?.Id ?? "lana",
+        AiPitchShiftSemitones: AiPitchShiftSemitones,
+        AiNoiseGateDb: AiNoiseGateDb,
+        AiComputePreference: SelectedComputeBackendOption.Backend);
 
     private void OnSpeakerCurveEdited()
     {
@@ -883,6 +1510,18 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             _voiceCrushPercent = prof.RadioCrushPercent;
             _voiceEchoPercent = prof.CaveEchoPercent;
 
+            _useAiVoiceMode = prof.UseAiVoiceChanger;
+            _aiPitchShiftSemitones = Math.Round(
+                Math.Clamp(prof.AiPitchShiftSemitones, -24.0, 24.0) * 2.0,
+                MidpointRounding.AwayFromZero) / 2.0;
+            _aiNoiseGateDb = Math.Round(Math.Clamp(prof.AiNoiseGateDb, -65.0, -25.0), 1);
+            _selectedComputeBackendOption = ComputeBackendOptions.FirstOrDefault(o => o.Backend == prof.AiComputePreference)
+                                            ?? ComputeBackendOptions[0];
+
+            var targetAiId = string.IsNullOrWhiteSpace(prof.SelectedAiVoiceId) ? "lana" : prof.SelectedAiVoiceId;
+            SelectedAiVoiceCard = AiVoiceCards.FirstOrDefault(c => c.Id.Equals(targetAiId, StringComparison.OrdinalIgnoreCase))
+                                  ?? AiVoiceCards.FirstOrDefault();
+
             OnPropertyChanged(nameof(IsMicTuningEnabled));
             OnPropertyChanged(nameof(ActiveMicStudioPresetName));
             OnPropertyChanged(nameof(MicGainDb));
@@ -898,6 +1537,11 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(VoiceVibratoPercent));
             OnPropertyChanged(nameof(VoiceCrushPercent));
             OnPropertyChanged(nameof(VoiceEchoPercent));
+            OnPropertyChanged(nameof(UseAiVoiceMode));
+            OnPropertyChanged(nameof(AiPitchShiftSemitones));
+            OnPropertyChanged(nameof(AiNoiseGateDb));
+            OnPropertyChanged(nameof(SelectedComputeBackendOption));
+            RefreshGpuHardwareBadge();
         }
         finally
         {
