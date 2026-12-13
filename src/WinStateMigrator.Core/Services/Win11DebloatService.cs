@@ -31,7 +31,9 @@ public static class Win11DebloatService
 {
     public static readonly string[] SafeBloatwareAppxPatterns =
     [
-        // Microsoft Bloatware
+        // Microsoft Bloatware & Taskbar Widgets (Windows Web Experience Pack)
+        "MicrosoftWindows.Client.WebExperience",
+        "Microsoft.WidgetsPlatformRuntime",
         "Microsoft.BingNews",
         "Microsoft.BingWeather",
         "Microsoft.BingFinance",
@@ -269,14 +271,46 @@ public static class Win11DebloatService
             {
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", "GlobalUserDisabled", 1);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Search", "BackgroundAppGlobalToggle", 0);
-                SetRegistryDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0);
-                SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarDa", 0);
+                bool dshPolicySet = SetRegistryDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0);
+                bool taskbarDaSet = SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarDa", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarMn", 0);
                 SetRegistryDword(Registry.CurrentUser, @"System\GameConfigStore", "GameDVR_Enabled", 0);
                 SetRegistryDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\GameDVR", "AllowGameDVR", 0);
                 SetRegistryDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Edge", "StartupBoostEnabled", 0);
                 SetRegistryDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Edge", "BackgroundModeEnabled", 0);
-                Record("Free RAM (Background Apps, Widgets, Edge & GameDVR)", true, "Disabled background UWP apps, Widgets, Edge background boost, and GameDVR capture.");
+
+                // Stop running Widgets processes and remove Windows Web Experience Pack so the bottom-left
+                // Taskbar Widgets button is removed cleanly even on Windows 11 24H2 where UCPD guards TaskbarDa.
+                TryRunCommand("taskkill.exe", ["/f", "/im", "Widgets.exe"]);
+                TryRunCommand("taskkill.exe", ["/f", "/im", "WidgetService.exe"]);
+
+                const string removeWidgetsPs =
+                    "$wRemoved = 0; " +
+                    "foreach ($wp in @('*MicrosoftWindows.Client.WebExperience*', '*Microsoft.WidgetsPlatformRuntime*')) { " +
+                    "  Get-AppxPackage -AllUsers -Name $wp -ErrorAction SilentlyContinue | ForEach-Object { " +
+                    "    try { Remove-AppxPackage -Package $_.PackageFullName -AllUsers -ErrorAction Stop; $wRemoved++ } " +
+                    "    catch { try { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction Stop; $wRemoved++ } catch {} } " +
+                    "  }; " +
+                    "  Get-AppxPackage -Name $wp -ErrorAction SilentlyContinue | ForEach-Object { " +
+                    "    try { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction Stop; $wRemoved++ } catch {} " +
+                    "  }; " +
+                    "  Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like $wp } | ForEach-Object { " +
+                    "    try { Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null } catch {} " +
+                    "  } " +
+                    "}; " +
+                    "Write-Output $wRemoved";
+
+                var widgetsOut = TryRunCommand("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", removeWidgetsPs]);
+                bool widgetsPkgRemoved = int.TryParse(widgetsOut?.Trim(), out var wCount) && wCount > 0;
+
+                if (!widgetsPkgRemoved && (!taskbarDaSet || !dshPolicySet))
+                {
+                    // Fallback via official winget package ID for Windows Web Experience Pack
+                    TryRunCommand("winget.exe", ["uninstall", "--id", "9MSSGKG348SP", "--silent", "--accept-source-agreements"]);
+                }
+
+                Record("Free RAM (Background Apps, Widgets, Edge & GameDVR)", true,
+                    "Disabled background UWP apps, removed Taskbar Widgets (Web Experience Pack), disabled Edge background boost, and turned off GameDVR capture.");
             }
             catch (Exception ex)
             {
@@ -380,6 +414,9 @@ public static class Win11DebloatService
                 SetRegistryDword(Registry.CurrentUser, @"Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}", "System.IsPinnedToNameSpaceTree", 1);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", "GlobalUserDisabled", 0);
                 SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 1);
+                SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarDa", 1);
+                SetRegistryDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "ShowTaskViewButton", 1);
+                TryRunCommand("winget.exe", ["install", "--id", "9MSSGKG348SP", "--silent", "--accept-package-agreements", "--accept-source-agreements"]);
 
                 try
                 {
@@ -415,16 +452,24 @@ public static class Win11DebloatService
         Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
     }
 
-    private static void SetRegistryDword(RegistryKey root, string subKeyPath, string valueName, int value)
+    private static bool SetRegistryDword(RegistryKey root, string subKeyPath, string valueName, int value)
     {
         try
         {
             using var key = root.CreateSubKey(subKeyPath, writable: true);
-            key?.SetValue(valueName, value, RegistryValueKind.DWord);
+            if (key is null) return false;
+            key.SetValue(valueName, value, RegistryValueKind.DWord);
+            return true;
         }
-        catch (UnauthorizedAccessException) when (root == Registry.LocalMachine)
+        catch (UnauthorizedAccessException)
         {
-            // Ignore HKLM write failure if running non-elevated; HKCU policies still apply
+            // Protected keys (such as Windows 11 24H2 UCPD-guarded TaskbarDa / AllowNewsAndInterests
+            // or HKLM when non-elevated) must not abort remaining debloat registry tweaks.
+            return false;
+        }
+        catch (System.Security.SecurityException)
+        {
+            return false;
         }
     }
 

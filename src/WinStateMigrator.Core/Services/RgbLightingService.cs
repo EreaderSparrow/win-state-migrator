@@ -109,6 +109,50 @@ public sealed class RgbLightingService : IDisposable
         File.Move(tmp, path, overwrite: true);
     }
 
+    /// <summary>
+    /// Resolves the RGB profile that should be applied at Windows startup / wake-up:
+    /// matches <see cref="AppSettings.StartupRgbProfileName"/> when set, or automatically falls back
+    /// to the user's primary (most recently saved) profile in <c>rgb_profiles.json</c> when blank.
+    /// </summary>
+    public static RgbLightingProfile? ResolveStartupProfile(
+        AppSettings settings,
+        IReadOnlyList<RgbLightingProfile>? preloadedProfiles = null,
+        bool persistResolvedFallbackToSettings = true)
+    {
+        if (!settings.ApplyStartupRgbProfile)
+        {
+            return null;
+        }
+
+        var profiles = preloadedProfiles ?? LoadProfiles();
+        if (profiles.Count == 0)
+        {
+            return null;
+        }
+
+        RgbLightingProfile? resolved = null;
+        if (!string.IsNullOrWhiteSpace(settings.StartupRgbProfileName))
+        {
+            resolved = profiles.FirstOrDefault(p =>
+                p.Name.Equals(settings.StartupRgbProfileName.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (resolved is null)
+        {
+            resolved = profiles[0];
+            if (persistResolvedFallbackToSettings && string.IsNullOrWhiteSpace(settings.StartupRgbProfileName))
+            {
+                try
+                {
+                    AppSettingsService.Save(settings with { StartupRgbProfileName = resolved.Name });
+                }
+                catch { }
+            }
+        }
+
+        return resolved;
+    }
+
     public static RgbHardwareConfig LoadHardwareConfig(string? customPath = null)
     {
         var path = string.IsNullOrWhiteSpace(customPath) ? GetHardwareConfigFilePath() : customPath;
@@ -448,6 +492,14 @@ public sealed class RgbLightingService : IDisposable
         {
             try { _client.Dispose(); } catch { }
             _client = null;
+        }
+    }
+
+    public int ReapplySavedZoneSizes(string? customConfigPath = null)
+    {
+        lock (_syncLock)
+        {
+            return ApplySavedZoneSizesLocked(customConfigPath);
         }
     }
 
@@ -1222,6 +1274,9 @@ public sealed class RgbLightingService : IDisposable
         if (dev.ActiveModeIndex != targetModeIdx)
         {
             _client.UpdateMode(deviceIndex, targetModeIdx);
+            // Allow motherboard/HID microcontrollers (e.g., Gigabyte IT5701/IT5702 coming out of BIOS rainbow mode)
+            // 60 ms to complete the USB feature-report mode transition before pushing Direct LED buffers.
+            Thread.Sleep(60);
             dev = _client.GetControllerData(deviceIndex);
         }
 
@@ -2315,6 +2370,79 @@ public sealed class RgbLightingService : IDisposable
         }
 
         return (false, "RGB hardware engine started, but is still scanning buses. Click 'Scan & Connect RGB' once more.");
+    }
+
+    /// <summary>
+    /// Cold-boot / Windows Logon connect sequence: stops conflicting vendor RGB services if elevated,
+    /// connects to the integrated OpenRGB server, waits for configured motherboard/SMBus controllers
+    /// (from <c>rgb_config.json</c>) to finish enumerating, and restores all ARGB zone LED counts.
+    /// </summary>
+    public async Task<(bool Ok, string Message)> ConnectAndPrepareForStartupBootAsync(
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            bool isElevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+            if (isElevated)
+            {
+                var conflicts = DetectVendorConflicts();
+                if (conflicts.Any(c => c.Kind is "Service" or "Process"))
+                {
+                    await IsolateVendorConflictsAndReconnectAsync(disableWindowsDynamicLighting: false, cancellationToken);
+                }
+            }
+        }
+        catch { }
+
+        if (!IsConnected)
+        {
+            var (ok, msg) = await EnsureConnectedAsync(null, cancellationToken);
+            if (!ok)
+            {
+                return (false, msg);
+            }
+        }
+
+        var hwCfg = LoadHardwareConfig();
+        SetExcludedDeviceKeys(hwCfg.DisabledDeviceKeys);
+
+        // Wait up to 8 seconds for OpenRGB's background USB HID & PawnIO SMBus scan to finish enumerating
+        // all known configured motherboard/ARGB devices (e.g. Gigabyte Z790 IT5701) right after Windows boot.
+        int prevCount = -1;
+        int stablePolls = 0;
+
+        for (int poll = 0; poll < 16; poll++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var devices = GetDevices();
+
+            bool allConfiguredPresent = hwCfg.DeviceConfigs.Count == 0 ||
+                hwCfg.DeviceConfigs.All(cfg =>
+                    devices.Any(d =>
+                        d.StableKey.Equals(cfg.StableKey, StringComparison.OrdinalIgnoreCase) ||
+                        (d.Vendor.Equals(cfg.Vendor, StringComparison.OrdinalIgnoreCase) &&
+                         d.Name.Equals(cfg.DeviceName, StringComparison.OrdinalIgnoreCase))));
+
+            if (devices.Count > 0 && allConfiguredPresent)
+            {
+                if (devices.Count == prevCount)
+                {
+                    stablePolls++;
+                    if (stablePolls >= 2) break;
+                }
+                else
+                {
+                    stablePolls = 0;
+                }
+            }
+
+            prevCount = devices.Count;
+            await Task.Delay(500, cancellationToken);
+        }
+
+        ReapplySavedZoneSizes();
+        return (true, "Startup RGB hardware ready.");
     }
 
     public static async Task<bool> TryInstallOpenRgbViaWingetAsync(CancellationToken cancellationToken = default)

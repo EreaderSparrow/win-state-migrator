@@ -58,6 +58,40 @@ public sealed record SpeakerEqProfile(
         BassBoostDb: 0.0,
         ClarityDb: 0.0,
         Bands10Db: new double[10]);
+
+    public bool MatchesEndpointGuid(string? guid) =>
+        !string.IsNullOrWhiteSpace(guid) &&
+        EndpointGuid.Equals(guid, StringComparison.OrdinalIgnoreCase);
+
+    public bool MatchesDeviceNameFallback(string? friendlyName) =>
+        !string.IsNullOrWhiteSpace(friendlyName) &&
+        !string.IsNullOrWhiteSpace(DeviceName) &&
+        DeviceName.Equals(friendlyName, StringComparison.OrdinalIgnoreCase);
+}
+
+public sealed record SavedSpeakerDevicePreset(
+    string Id,
+    string PresetName,
+    string EndpointGuid,
+    string DeviceName,
+    double PreampDb,
+    double BassBoostDb,
+    double ClarityDb,
+    double[] Bands10Db,
+    bool SharedAcrossAllSpeakers = false)
+{
+    public bool MatchesSpeaker(AudioEndpointInfo? speaker)
+    {
+        if (speaker is null) return false;
+        if (SharedAcrossAllSpeakers) return true;
+        if (!string.IsNullOrWhiteSpace(EndpointGuid) &&
+            EndpointGuid.Equals(speaker.EndpointGuid, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return !string.IsNullOrWhiteSpace(DeviceName) &&
+               DeviceName.Equals(speaker.FriendlyName, StringComparison.OrdinalIgnoreCase);
+    }
 }
 
 public sealed record MicTuningProfile(
@@ -83,7 +117,9 @@ public sealed record MicTuningProfile(
     double AiPitchShiftSemitones = 12.0,
     double AiNoiseGateDb = -52.0,
     AiComputeBackend AiComputePreference = AiComputeBackend.AutoGpu,
-    AiVoiceStreamingMethod AiStreamingMethod = AiVoiceStreamingMethod.MethodA_LowLatencySola)
+    AiVoiceStreamingMethod AiStreamingMethod = AiVoiceStreamingMethod.MethodA_LowLatencySola,
+    bool UseSystemWideMicApo = false,
+    string? SavedDevicePresetName = null)
 {
     public static MicTuningProfile CreateDefault(string endpointGuid, string deviceName) => new(
         EndpointGuid: endpointGuid,
@@ -108,7 +144,60 @@ public sealed record MicTuningProfile(
         AiPitchShiftSemitones: 12.0,
         AiNoiseGateDb: -52.0,
         AiComputePreference: AiComputeBackend.AutoGpu,
-        AiStreamingMethod: AiVoiceStreamingMethod.MethodA_LowLatencySola);
+        AiStreamingMethod: AiVoiceStreamingMethod.MethodA_LowLatencySola,
+        UseSystemWideMicApo: false,
+        SavedDevicePresetName: null);
+
+    public bool MatchesEndpointGuid(string? guid) =>
+        !string.IsNullOrWhiteSpace(guid) &&
+        EndpointGuid.Equals(guid, StringComparison.OrdinalIgnoreCase);
+
+    public bool MatchesDeviceNameFallback(string? friendlyName) =>
+        !string.IsNullOrWhiteSpace(friendlyName) &&
+        !string.IsNullOrWhiteSpace(DeviceName) &&
+        DeviceName.Equals(friendlyName, StringComparison.OrdinalIgnoreCase);
+}
+
+public sealed record SavedMicDevicePreset(
+    string Id,
+    string PresetName,
+    string EndpointGuid,
+    string DeviceName,
+    string StudioPresetName,
+    double MicGainDb,
+    bool HighPassRumbleCut,
+    double WarmthDb,
+    double DeMudDb,
+    double PresenceDb,
+    double AirDb,
+    bool UseSystemWideMicApo = false,
+    VoiceEffectPresetKind VoiceEffect = VoiceEffectPresetKind.None,
+    double PitchSemitones = 0.0,
+    double RobotRingModPercent = 0.0,
+    double AlienVibratoPercent = 0.0,
+    double RadioCrushPercent = 0.0,
+    double CaveEchoPercent = 0.0,
+    double AutoTuneSnapPercent = 0.0,
+    bool UseAiVoiceChanger = false,
+    string? SelectedAiVoiceId = null,
+    double AiPitchShiftSemitones = 12.0,
+    double AiNoiseGateDb = -52.0,
+    AiComputeBackend AiComputePreference = AiComputeBackend.AutoGpu,
+    AiVoiceStreamingMethod AiStreamingMethod = AiVoiceStreamingMethod.MethodA_LowLatencySola,
+    bool SharedAcrossAllMics = false)
+{
+    public bool MatchesMic(AudioEndpointInfo? mic)
+    {
+        if (mic is null) return false;
+        if (SharedAcrossAllMics) return true;
+        if (!string.IsNullOrWhiteSpace(EndpointGuid) &&
+            EndpointGuid.Equals(mic.EndpointGuid, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return !string.IsNullOrWhiteSpace(DeviceName) &&
+               DeviceName.Equals(mic.FriendlyName, StringComparison.OrdinalIgnoreCase);
+    }
 }
 
 public sealed record VirtualLoopbackPair(
@@ -119,4 +208,46 @@ public sealed record SavedAudioCustomizerState(
     List<SpeakerEqProfile> SpeakerProfiles,
     List<MicTuningProfile> MicProfiles,
     bool AutoSwitchDefaultMicForDiscord = true,
-    string? SavedRealDefaultMicId = null);
+    string? SavedRealDefaultMicId = null,
+    List<SavedSpeakerDevicePreset>? SavedSpeakerPresets = null,
+    List<SavedMicDevicePreset>? SavedMicPresets = null)
+{
+    public List<SavedSpeakerDevicePreset> SafeSpeakerPresets => SavedSpeakerPresets ?? [];
+    public List<SavedMicDevicePreset> SafeMicPresets => SavedMicPresets ?? [];
+
+    public SavedAudioCustomizerState Normalize()
+    {
+        var speakers = (SpeakerProfiles ?? [])
+            .Select(p => p.Bands10Db is { Length: 10 } ? p : p with { Bands10Db = NormalizeBands(p.Bands10Db) })
+            .ToList();
+
+        var mics = (MicProfiles ?? []).ToList();
+
+        var speakerPresets = (SavedSpeakerPresets ?? [])
+            .Where(p => !string.IsNullOrWhiteSpace(p.PresetName))
+            .Select(p => p.Bands10Db is { Length: 10 } ? p : p with { Bands10Db = NormalizeBands(p.Bands10Db) })
+            .ToList();
+
+        var micPresets = (SavedMicPresets ?? [])
+            .Where(p => !string.IsNullOrWhiteSpace(p.PresetName))
+            .ToList();
+
+        return this with
+        {
+            SpeakerProfiles = speakers,
+            MicProfiles = mics,
+            SavedSpeakerPresets = speakerPresets,
+            SavedMicPresets = micPresets
+        };
+    }
+
+    private static double[] NormalizeBands(double[]? bands)
+    {
+        var result = new double[10];
+        if (bands is not null)
+        {
+            Array.Copy(bands, result, Math.Min(10, bands.Length));
+        }
+        return result;
+    }
+}

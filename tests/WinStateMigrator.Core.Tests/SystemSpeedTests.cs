@@ -54,6 +54,8 @@ public sealed class SystemSpeedTests : IDisposable
     {
         Assert.True(Win11DebloatService.SafeBloatwareAppxPatterns.Length >= 40);
         Assert.Contains("Microsoft.Copilot", Win11DebloatService.SafeBloatwareAppxPatterns);
+        Assert.Contains("MicrosoftWindows.Client.WebExperience", Win11DebloatService.SafeBloatwareAppxPatterns);
+        Assert.Contains("Microsoft.WidgetsPlatformRuntime", Win11DebloatService.SafeBloatwareAppxPatterns);
         Assert.Contains("king.com.CandyCrush", Win11DebloatService.SafeBloatwareAppxPatterns);
         Assert.True(Win11DebloatService.TelemetryScheduledTasks.Length >= 8);
     }

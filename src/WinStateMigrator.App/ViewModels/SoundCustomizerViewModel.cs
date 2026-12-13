@@ -3,10 +3,12 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using WinStateMigrator.App.Infrastructure;
+using WinStateMigrator.App.Views;
 using WinStateMigrator.Core.Models;
 using WinStateMigrator.Core.Services;
 
@@ -49,6 +51,129 @@ public sealed record AiStreamingMethodOption(
     string OptionTitle,
     string Description,
     string TargetLatencyBadge);
+
+public sealed class SpeakerPresetChipViewModel : ObservableObject
+{
+    private bool _isSelected;
+
+    public SpeakerPresetChipViewModel(SpeakerPresetOption option, bool isSelected = false)
+    {
+        Option = option;
+        _isSelected = isSelected;
+    }
+
+    public SpeakerPresetOption Option { get; }
+    public string Name => Option.Name;
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+}
+
+public sealed class SavedSpeakerPresetChipViewModel : ObservableObject
+{
+    private bool _isSelected;
+
+    public SavedSpeakerPresetChipViewModel(SavedSpeakerDevicePreset preset, bool isSelected = false)
+    {
+        Preset = preset;
+        _isSelected = isSelected;
+    }
+
+    public SavedSpeakerDevicePreset Preset { get; }
+    public string Id => Preset.Id;
+    public string PresetName => Preset.PresetName;
+    public bool IsShared => Preset.SharedAcrossAllSpeakers;
+    public string DisplayChipLabel => Preset.SharedAcrossAllSpeakers ? $"★ {Preset.PresetName} (All)" : $"★ {Preset.PresetName}";
+    public string TooltipText => Preset.SharedAcrossAllSpeakers
+        ? $"Saved preset '{Preset.PresetName}' (shared across all speakers)"
+        : $"Saved preset '{Preset.PresetName}' for {Preset.DeviceName}";
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+}
+
+public sealed class MicStudioPresetChipViewModel : ObservableObject
+{
+    private bool _isSelected;
+
+    public MicStudioPresetChipViewModel(MicStudioPresetOption option, bool isSelected = false)
+    {
+        Option = option;
+        _isSelected = isSelected;
+    }
+
+    public MicStudioPresetOption Option { get; }
+    public string Name => Option.Name;
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+}
+
+public sealed class VoiceEffectChipViewModel : ObservableObject
+{
+    private bool _isSelected;
+
+    public VoiceEffectChipViewModel(VoiceEffectCardOption option, bool isSelected = false)
+    {
+        Option = option;
+        _isSelected = isSelected;
+    }
+
+    public VoiceEffectCardOption Option { get; }
+    public string Label => Option.Label;
+    public string Subtitle => Option.Subtitle;
+    public VoiceEffectPresetKind Kind => Option.Kind;
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+}
+
+public sealed class SavedMicPresetChipViewModel : ObservableObject
+{
+    private bool _isSelected;
+
+    public SavedMicPresetChipViewModel(SavedMicDevicePreset preset, bool isSelected = false)
+    {
+        Preset = preset;
+        _isSelected = isSelected;
+    }
+
+    public SavedMicDevicePreset Preset { get; }
+    public string Id => Preset.Id;
+    public string PresetName => Preset.PresetName;
+    public bool IsShared => Preset.SharedAcrossAllMics;
+    public string DisplayChipLabel => Preset.SharedAcrossAllMics ? $"★ {Preset.PresetName} (All)" : $"★ {Preset.PresetName}";
+
+    public string TooltipText
+    {
+        get
+        {
+            var mode = Preset.UseAiVoiceChanger
+                ? $"AI Voice ({Preset.SelectedAiVoiceId ?? "lana"}, {Preset.AiPitchShiftSemitones:+0.0;-0.0;0.0} st)"
+                : $"DSP FX ({Preset.VoiceEffect})";
+            var scope = Preset.SharedAcrossAllMics ? "All Microphones" : Preset.DeviceName;
+            return $"Saved mic preset '{Preset.PresetName}' for {scope} • Studio: {Preset.StudioPresetName} • {mode}";
+        }
+    }
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+}
 
 public sealed class AsyncRelayCommand<T> : ICommand
 {
@@ -218,25 +343,34 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     private SavedAudioCustomizerState _savedState;
     private bool _suppressUpdates;
     private bool _hasInitialized;
+    private bool _isAutoHooking;
 
-    private string _engineStatusBadge = "Audio DSP Engine Ready";
-    private string _statusMessage = "Select any speaker/headphone for per-device 10-band EQ, or use Mic Tuning & Voice Changer for instant Discord & Local AI voice effects.";
+    private string _engineStatusBadge = "WAOM Built-In Audio Engine Ready";
+    private string _statusMessage = "100% Self-Contained Audio Studio: Select any Speaker or Microphone to tune EQ, save custom per-device presets, or stream DSP & Local AI voices.";
     private bool _isApoInstalled;
 
-    // ── Speaker State ─────────────────────────────────────────────────────────────
+    // ── Speaker State & Per-Device Saved Presets ──────────────────────────────────
     private AudioEndpointInfo? _selectedSpeaker;
     private bool _isSpeakerEqEnabled;
     private string _activeSpeakerPresetName = "Flat (Pure)";
     private double _speakerPreampDb;
     private double _speakerBassBoostDb;
     private double _speakerClarityDb;
+    private string _speakerPresetNameInput = string.Empty;
+    private bool _shareSpeakerPresetAcrossDevices;
+    private SavedSpeakerPresetChipViewModel? _selectedSavedSpeakerPreset;
 
-    // ── Microphone & Safe C# Voice Changer State ──────────────────────────────────
+    // ── Microphone, Per-Device Saved Presets & Safe C# Voice Changer State ────────
     private AudioEndpointInfo? _selectedMic;
     private VirtualLoopbackPair? _virtualMicPair;
     private bool _autoSwitchDefaultMicForDiscord = true;
     private bool _isMicTuningEnabled;
+    private bool _useSystemWideMicApo;
     private string _activeMicStudioPresetName = "Natural Clean";
+    private string? _activeSavedMicPresetName;
+    private string _micPresetNameInput = string.Empty;
+    private bool _shareMicPresetAcrossDevices;
+    private SavedMicPresetChipViewModel? _selectedSavedMicPreset;
     private double _micGainDb;
     private bool _micHighPass = true;
     private double _micWarmthDb;
@@ -348,7 +482,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         _main = main;
         _savedState = SoundCustomizerService.LoadState();
         _autoSwitchDefaultMicForDiscord = _savedState.AutoSwitchDefaultMicForDiscord;
-        _isApoInstalled = SoundCustomizerService.IsEqualizerApoInstalled();
+        _isApoInstalled = SoundCustomizerService.IsBuiltInOrSystemApoAvailable();
 
         _idleHardwareSummaryBadge = SafeGetHardwareSummaryBadge();
         _gpuHardwareBadge = _idleHardwareSummaryBadge;
@@ -360,6 +494,17 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         Speakers = [];
         Microphones = [];
         AiVoiceCards = [];
+        CurrentSpeakerSavedPresets = [];
+        CurrentMicSavedPresets = [];
+
+        BuiltInSpeakerPresetChips = new ObservableCollection<SpeakerPresetChipViewModel>(
+            SpeakerPresets.Select(p => new SpeakerPresetChipViewModel(p, p.Name == _activeSpeakerPresetName)));
+
+        BuiltInMicStudioPresetChips = new ObservableCollection<MicStudioPresetChipViewModel>(
+            MicStudioPresets.Select(p => new MicStudioPresetChipViewModel(p, p.Name == _activeMicStudioPresetName)));
+
+        VoiceEffectCards = new ObservableCollection<VoiceEffectChipViewModel>(
+            VoiceEffectPresets.Select(v => new VoiceEffectChipViewModel(v, v.Kind == _activeVoiceEffect)));
 
         string[] labels = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
         EqBands = new ObservableCollection<EqBandViewModel>(
@@ -398,24 +543,59 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         RefreshDevicesCommand = new RelayCommand(RefreshAudioDevices);
         RepairAudioCommand = new AsyncRelayCommand(RepairAudioAsync, () => !_main.IsBusy && !IsDownloadingAiModel, _main.HandleUnhandledError);
         CreateVirtualMicCommand = new AsyncRelayCommand(CreateVirtualMicOnlyAsync, () => !_main.IsBusy && !IsDownloadingAiModel && !IsVirtualMicInstalled, _main.HandleUnhandledError);
-        OpenDeviceSelectorCommand = new RelayCommand(() =>
-        {
-            var (_, msg) = SoundCustomizerService.LaunchOfficialDeviceSelector();
-            StatusMessage = msg;
-        });
+
+        ManageEqDevicesCommand = new AsyncRelayCommand(
+            OpenManageEqDevicesDialogAsync,
+            () => !_main.IsBusy && !IsDownloadingAiModel,
+            _main.HandleUnhandledError);
+        OpenDeviceSelectorCommand = ManageEqDevicesCommand;
+
         ResetSpeakerFlatCommand = new RelayCommand(() => ApplySpeakerPreset(SpeakerPresets[0]));
         ApplySpeakerPresetCommand = new RelayCommand(p =>
         {
-            if (p is SpeakerPresetOption preset) ApplySpeakerPreset(preset);
+            if (p is SpeakerPresetChipViewModel chip) ApplySpeakerPreset(chip.Option);
+            else if (p is SpeakerPresetOption preset) ApplySpeakerPreset(preset);
         });
+
+        SaveSpeakerDevicePresetCommand = new RelayCommand(
+            SaveSpeakerDevicePreset,
+            () => SelectedSpeaker is not null);
+
+        ApplySavedSpeakerPresetCommand = new RelayCommand(p =>
+        {
+            if (p is SavedSpeakerPresetChipViewModel chip) ApplySavedSpeakerPreset(chip.Preset);
+            else if (p is SavedSpeakerDevicePreset preset) ApplySavedSpeakerPreset(preset);
+        });
+
+        DeleteSpeakerDevicePresetCommand = new RelayCommand(
+            p => DeleteSpeakerDevicePreset(p as SavedSpeakerPresetChipViewModel ?? _selectedSavedSpeakerPreset),
+            p => (p as SavedSpeakerPresetChipViewModel ?? _selectedSavedSpeakerPreset) is not null);
+
         ApplyMicStudioPresetCommand = new RelayCommand(p =>
         {
-            if (p is MicStudioPresetOption preset) ApplyMicStudioPreset(preset);
+            if (p is MicStudioPresetChipViewModel chip) ApplyMicStudioPreset(chip.Option);
+            else if (p is MicStudioPresetOption preset) ApplyMicStudioPreset(preset);
         });
+
         ApplyVoiceEffectCommand = new RelayCommand(p =>
         {
-            if (p is VoiceEffectCardOption fx) ApplyVoiceEffectCard(fx);
+            if (p is VoiceEffectChipViewModel chip) ApplyVoiceEffectCard(chip.Option);
+            else if (p is VoiceEffectCardOption fx) ApplyVoiceEffectCard(fx);
         });
+
+        SaveMicDevicePresetCommand = new RelayCommand(
+            SaveMicDevicePreset,
+            () => SelectedMic is not null);
+
+        ApplySavedMicPresetCommand = new RelayCommand(p =>
+        {
+            if (p is SavedMicPresetChipViewModel chip) ApplySavedMicPreset(chip.Preset);
+            else if (p is SavedMicDevicePreset preset) ApplySavedMicPreset(preset);
+        });
+
+        DeleteMicDevicePresetCommand = new RelayCommand(
+            p => DeleteMicDevicePreset(p as SavedMicPresetChipViewModel ?? _selectedSavedMicPreset),
+            p => (p as SavedMicPresetChipViewModel ?? _selectedSavedMicPreset) is not null);
 
         SwitchToDspVoicesCommand = new RelayCommand(() => UseAiVoiceMode = false);
         SwitchToAiVoicesCommand = new RelayCommand(() => UseAiVoiceMode = true);
@@ -486,11 +666,6 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             () => SelectedMic is not null && !_main.IsBusy && !IsDownloadingAiModel,
             _main.HandleUnhandledError);
 
-        OpenEqualizerApoWebsiteCommand = new RelayCommand(() =>
-        {
-            try { Process.Start(new ProcessStartInfo("https://equalizerapo.com/") { UseShellExecute = true }); } catch { }
-        });
-
         RefreshAiVoiceCards("lana");
     }
 
@@ -499,14 +674,27 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     public ObservableCollection<EqBandViewModel> EqBands { get; }
     public ObservableCollection<AiVoiceCardViewModel> AiVoiceCards { get; }
 
+    public ObservableCollection<SpeakerPresetChipViewModel> BuiltInSpeakerPresetChips { get; }
+    public ObservableCollection<SavedSpeakerPresetChipViewModel> CurrentSpeakerSavedPresets { get; }
+    public ObservableCollection<MicStudioPresetChipViewModel> BuiltInMicStudioPresetChips { get; }
+    public ObservableCollection<VoiceEffectChipViewModel> VoiceEffectCards { get; }
+    public ObservableCollection<SavedMicPresetChipViewModel> CurrentMicSavedPresets { get; }
+
     public RelayCommand RefreshDevicesCommand { get; }
     public AsyncRelayCommand RepairAudioCommand { get; }
     public AsyncRelayCommand CreateVirtualMicCommand { get; }
-    public RelayCommand OpenDeviceSelectorCommand { get; }
+    public AsyncRelayCommand ManageEqDevicesCommand { get; }
+    public AsyncRelayCommand OpenDeviceSelectorCommand { get; }
     public RelayCommand ResetSpeakerFlatCommand { get; }
     public RelayCommand ApplySpeakerPresetCommand { get; }
+    public RelayCommand SaveSpeakerDevicePresetCommand { get; }
+    public RelayCommand ApplySavedSpeakerPresetCommand { get; }
+    public RelayCommand DeleteSpeakerDevicePresetCommand { get; }
     public RelayCommand ApplyMicStudioPresetCommand { get; }
     public RelayCommand ApplyVoiceEffectCommand { get; }
+    public RelayCommand SaveMicDevicePresetCommand { get; }
+    public RelayCommand ApplySavedMicPresetCommand { get; }
+    public RelayCommand DeleteMicDevicePresetCommand { get; }
     public RelayCommand SwitchToDspVoicesCommand { get; }
     public RelayCommand SwitchToAiVoicesCommand { get; }
     public RelayCommand SelectAiStreamingMethodCommand { get; }
@@ -517,7 +705,6 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     public RelayCommand OpenAiVoicesFolderCommand { get; }
     public AsyncRelayCommand ToggleMicMonitorCommand { get; }
     public AsyncRelayCommand ToggleDiscordRouteCommand { get; }
-    public RelayCommand OpenEqualizerApoWebsiteCommand { get; }
 
     public bool IsApoInstalled
     {
@@ -537,7 +724,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _statusMessage, value);
     }
 
-    // ── Speaker Bindings ──────────────────────────────────────────────────────────
+    // ── Speaker & Per-Device Saved Preset Bindings ────────────────────────────────
 
     public AudioEndpointInfo? SelectedSpeaker
     {
@@ -547,19 +734,25 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _selectedSpeaker, value))
             {
                 LoadSpeakerProfileIntoUi(value);
+                RefreshCurrentSpeakerSavedPresets();
+                SaveSpeakerDevicePresetCommand?.RaiseCanExecuteChanged();
                 OnPropertyChanged(nameof(SelectedSpeakerHookBadge));
-                OnPropertyChanged(nameof(NeedsSpeakerHook));
+                OnPropertyChanged(nameof(IsSelectedSpeakerHooked));
+                OnPropertyChanged(nameof(SelectedSpeakerNameLabel));
             }
         }
     }
 
-    public bool NeedsSpeakerHook => SelectedSpeaker is { IsApoHooked: false };
+    public string SelectedSpeakerNameLabel => SelectedSpeaker?.FriendlyName ?? "Selected Speaker";
+
+    public bool IsSelectedSpeakerHooked => SelectedSpeaker is { IsApoHooked: true };
 
     public string SelectedSpeakerHookBadge => SelectedSpeaker switch
     {
         null => "No Speaker Selected",
-        { IsApoHooked: true } => "✓ Equalizer APO Ready",
-        _ => "Enable via APO Device Selector →"
+        { IsApoHooked: true } when IsSpeakerEqEnabled => "✓ Built-In EQ Active",
+        { IsApoHooked: true } => "✓ Built-In Engine Ready",
+        _ => "⚡ Auto-Activates on Enable"
     };
 
     public bool IsSpeakerEqEnabled
@@ -567,9 +760,23 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         get => _isSpeakerEqEnabled;
         set
         {
-            if (SetProperty(ref _isSpeakerEqEnabled, value) && !_suppressUpdates)
+            if (SetProperty(ref _isSpeakerEqEnabled, value))
             {
-                ScheduleLiveApply();
+                OnPropertyChanged(nameof(SelectedSpeakerHookBadge));
+                if (!_suppressUpdates)
+                {
+                    SaveAndPushLiveConfig();
+                    if (value && SelectedSpeaker is { IsApoHooked: false } spk)
+                    {
+                        _ = EnsureEndpointHookedAutomaticallyAsync(spk);
+                    }
+                    else
+                    {
+                        StatusMessage = value
+                            ? $"Enabled live EQ ('{ActiveSpeakerPresetName}') on '{SelectedSpeaker?.FriendlyName ?? "Speaker"}'."
+                            : $"Bypassed EQ on '{SelectedSpeaker?.FriendlyName ?? "Speaker"}' (profile preserved).";
+                    }
+                }
             }
         }
     }
@@ -577,28 +784,78 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     public string ActiveSpeakerPresetName
     {
         get => _activeSpeakerPresetName;
-        private set => SetProperty(ref _activeSpeakerPresetName, value);
+        private set
+        {
+            if (SetProperty(ref _activeSpeakerPresetName, value))
+            {
+                UpdateSpeakerPresetChipHighlights();
+            }
+        }
+    }
+
+    public string SpeakerPresetNameInput
+    {
+        get => _speakerPresetNameInput;
+        set => SetProperty(ref _speakerPresetNameInput, value);
+    }
+
+    public bool ShareSpeakerPresetAcrossDevices
+    {
+        get => _shareSpeakerPresetAcrossDevices;
+        set => SetProperty(ref _shareSpeakerPresetAcrossDevices, value);
+    }
+
+    public bool HasCurrentSpeakerSavedPresets => CurrentSpeakerSavedPresets.Count > 0;
+
+    public SavedSpeakerPresetChipViewModel? SelectedSavedSpeakerPreset
+    {
+        get => _selectedSavedSpeakerPreset;
+        private set
+        {
+            if (SetProperty(ref _selectedSavedSpeakerPreset, value))
+            {
+                DeleteSpeakerDevicePresetCommand?.RaiseCanExecuteChanged();
+            }
+        }
     }
 
     public double SpeakerPreampDb
     {
         get => _speakerPreampDb;
-        set { if (SetProperty(ref _speakerPreampDb, Math.Round(value, 1)) && !_suppressUpdates) ScheduleLiveApply(); }
+        set
+        {
+            if (SetProperty(ref _speakerPreampDb, Math.Round(value, 1)) && !_suppressUpdates)
+            {
+                OnSpeakerCurveEdited();
+            }
+        }
     }
 
     public double SpeakerBassBoostDb
     {
         get => _speakerBassBoostDb;
-        set { if (SetProperty(ref _speakerBassBoostDb, Math.Round(value, 1)) && !_suppressUpdates) ScheduleLiveApply(); }
+        set
+        {
+            if (SetProperty(ref _speakerBassBoostDb, Math.Round(value, 1)) && !_suppressUpdates)
+            {
+                OnSpeakerCurveEdited();
+            }
+        }
     }
 
     public double SpeakerClarityDb
     {
         get => _speakerClarityDb;
-        set { if (SetProperty(ref _speakerClarityDb, Math.Round(value, 1)) && !_suppressUpdates) ScheduleLiveApply(); }
+        set
+        {
+            if (SetProperty(ref _speakerClarityDb, Math.Round(value, 1)) && !_suppressUpdates)
+            {
+                OnSpeakerCurveEdited();
+            }
+        }
     }
 
-    // ── Microphone & Safe C# Voice Changer Bindings ───────────────────────────────
+    // ── Microphone, Per-Device Saved Presets & Safe C# Voice Changer Bindings ─────
 
     public AudioEndpointInfo? SelectedMic
     {
@@ -612,8 +869,81 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
                     StopAllVoiceStreaming();
                 }
                 LoadMicProfileIntoUi(value);
+                RefreshCurrentMicSavedPresets();
+                SaveMicDevicePresetCommand?.RaiseCanExecuteChanged();
                 ToggleMicMonitorCommand.RaiseCanExecuteChanged();
                 ToggleDiscordRouteCommand.RaiseCanExecuteChanged();
+                OnPropertyChanged(nameof(SelectedMicNameLabel));
+                OnPropertyChanged(nameof(SelectedMicHookBadge));
+            }
+        }
+    }
+
+    public string SelectedMicNameLabel => SelectedMic?.FriendlyName ?? "Selected Microphone";
+
+    public string SelectedMicHookBadge => SelectedMic switch
+    {
+        null => "No Mic Selected",
+        { IsApoHooked: true } when UseSystemWideMicApo => "✓ 24/7 Hardware Mic EQ Active",
+        { IsApoHooked: true } => "✓ Hardware Hook Ready",
+        _ => "WASAPI Live Studio Mode"
+    };
+
+    public string MicPresetNameInput
+    {
+        get => _micPresetNameInput;
+        set => SetProperty(ref _micPresetNameInput, value);
+    }
+
+    public bool ShareMicPresetAcrossDevices
+    {
+        get => _shareMicPresetAcrossDevices;
+        set => SetProperty(ref _shareMicPresetAcrossDevices, value);
+    }
+
+    public bool HasCurrentMicSavedPresets => CurrentMicSavedPresets.Count > 0;
+
+    public SavedMicPresetChipViewModel? SelectedSavedMicPreset
+    {
+        get => _selectedSavedMicPreset;
+        private set
+        {
+            if (SetProperty(ref _selectedSavedMicPreset, value))
+            {
+                DeleteMicDevicePresetCommand?.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public string ActiveMicPresetSummaryBadge =>
+        !string.IsNullOrWhiteSpace(_activeSavedMicPresetName)
+            ? $"★ {_activeSavedMicPresetName}"
+            : $"{ActiveMicStudioPresetName} • {(UseAiVoiceMode ? (SelectedAiVoiceCard?.DisplayName ?? "AI Voice") : ActiveVoiceEffectLabel)}";
+
+    public bool UseSystemWideMicApo
+    {
+        get => _useSystemWideMicApo;
+        set
+        {
+            if (SetProperty(ref _useSystemWideMicApo, value))
+            {
+                OnPropertyChanged(nameof(SelectedMicHookBadge));
+                if (!_suppressUpdates)
+                {
+                    SaveAndPushLiveConfig();
+                    _service.UpdateLiveVoiceParameters(BuildCurrentMicProfile());
+
+                    if (value && SelectedMic is { IsApoHooked: false } mic)
+                    {
+                        _ = EnsureEndpointHookedAutomaticallyAsync(mic);
+                    }
+                    else
+                    {
+                        StatusMessage = value
+                            ? $"Enabled Always-On System-Wide Studio EQ on '{SelectedMic?.FriendlyName ?? "Microphone"}' across all apps!"
+                            : $"Switched '{SelectedMic?.FriendlyName ?? "Microphone"}' to on-demand Live Stream Studio EQ.";
+                    }
+                }
             }
         }
     }
@@ -664,43 +994,92 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     public string ActiveMicStudioPresetName
     {
         get => _activeMicStudioPresetName;
-        private set => SetProperty(ref _activeMicStudioPresetName, value);
+        private set
+        {
+            if (SetProperty(ref _activeMicStudioPresetName, value))
+            {
+                UpdateMicStudioChipHighlights();
+                OnPropertyChanged(nameof(ActiveMicPresetSummaryBadge));
+            }
+        }
     }
 
     public double MicGainDb
     {
         get => _micGainDb;
-        set { if (SetProperty(ref _micGainDb, Math.Round(value, 1)) && !_suppressUpdates) PushVoiceParamsAndSave(); }
+        set
+        {
+            if (SetProperty(ref _micGainDb, Math.Round(value, 1)) && !_suppressUpdates)
+            {
+                MarkMicEditedManual(studioChanged: true);
+                PushVoiceParamsAndSave();
+            }
+        }
     }
 
     public bool MicHighPass
     {
         get => _micHighPass;
-        set { if (SetProperty(ref _micHighPass, value) && !_suppressUpdates) PushVoiceParamsAndSave(); }
+        set
+        {
+            if (SetProperty(ref _micHighPass, value) && !_suppressUpdates)
+            {
+                MarkMicEditedManual(studioChanged: true);
+                PushVoiceParamsAndSave();
+            }
+        }
     }
 
     public double MicWarmthDb
     {
         get => _micWarmthDb;
-        set { if (SetProperty(ref _micWarmthDb, Math.Round(value, 1)) && !_suppressUpdates) PushVoiceParamsAndSave(); }
+        set
+        {
+            if (SetProperty(ref _micWarmthDb, Math.Round(value, 1)) && !_suppressUpdates)
+            {
+                MarkMicEditedManual(studioChanged: true);
+                PushVoiceParamsAndSave();
+            }
+        }
     }
 
     public double MicDeMudDb
     {
         get => _micDeMudDb;
-        set { if (SetProperty(ref _micDeMudDb, Math.Round(value, 1)) && !_suppressUpdates) PushVoiceParamsAndSave(); }
+        set
+        {
+            if (SetProperty(ref _micDeMudDb, Math.Round(value, 1)) && !_suppressUpdates)
+            {
+                MarkMicEditedManual(studioChanged: true);
+                PushVoiceParamsAndSave();
+            }
+        }
     }
 
     public double MicPresenceDb
     {
         get => _micPresenceDb;
-        set { if (SetProperty(ref _micPresenceDb, Math.Round(value, 1)) && !_suppressUpdates) PushVoiceParamsAndSave(); }
+        set
+        {
+            if (SetProperty(ref _micPresenceDb, Math.Round(value, 1)) && !_suppressUpdates)
+            {
+                MarkMicEditedManual(studioChanged: true);
+                PushVoiceParamsAndSave();
+            }
+        }
     }
 
     public double MicAirDb
     {
         get => _micAirDb;
-        set { if (SetProperty(ref _micAirDb, Math.Round(value, 1)) && !_suppressUpdates) PushVoiceParamsAndSave(); }
+        set
+        {
+            if (SetProperty(ref _micAirDb, Math.Round(value, 1)) && !_suppressUpdates)
+            {
+                MarkMicEditedManual(studioChanged: true);
+                PushVoiceParamsAndSave();
+            }
+        }
     }
 
     public string ActiveVoiceEffectLabel =>
@@ -713,6 +1092,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             _activeVoiceEffect = VoiceEffectPresetKind.Custom;
             OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
         }
+        MarkMicEditedManual(studioChanged: false);
+        UpdateVoiceEffectCardHighlights();
     }
 
     public double VoicePitchSemitones
@@ -800,28 +1181,33 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         get => _useAiVoiceMode;
         set
         {
-            if (SetProperty(ref _useAiVoiceMode, value) && !_suppressUpdates)
+            if (SetProperty(ref _useAiVoiceMode, value))
             {
-                PushVoiceParamsAndSave();
-                RefreshGpuHardwareBadge();
+                OnPropertyChanged(nameof(ActiveMicPresetSummaryBadge));
+                if (!_suppressUpdates)
+                {
+                    MarkMicEditedManual(studioChanged: false);
+                    PushVoiceParamsAndSave();
+                    RefreshGpuHardwareBadge();
 
-                if (value)
-                {
-                    if (SelectedAiVoiceCard is { } card)
+                    if (value)
                     {
-                        bool ready = IsModelAndSharedBaseReadyOnDisk(card.Id);
-                        StatusMessage = ready
-                            ? (IsVoiceEngineRunning
-                                ? $"Switched live stream to Local AI Voice '{card.DisplayName}'!"
-                                : $"Local AI Voice '{card.DisplayName}' ready offline — click 'Hear My Mic' or 'Stream Voice to Discord'!")
-                            : $"Local AI Voice mode selected — click '{card.DisplayName}' (or 'Hear My Mic') to download once ({card.Model.SizeDisplayMb} + shared base) for 100% offline GPU voice conversion.";
+                        if (SelectedAiVoiceCard is { } card)
+                        {
+                            bool ready = IsModelAndSharedBaseReadyOnDisk(card.Id);
+                            StatusMessage = ready
+                                ? (IsVoiceEngineRunning
+                                    ? $"Switched live stream to Local AI Voice '{card.DisplayName}'!"
+                                    : $"Local AI Voice '{card.DisplayName}' ready offline — click 'Hear My Mic' or 'Stream Voice to Discord'!")
+                                : $"Local AI Voice mode selected — click '{card.DisplayName}' (or 'Hear My Mic') to download once ({card.Model.SizeDisplayMb} + shared base) for 100% offline GPU voice conversion.";
+                        }
                     }
-                }
-                else
-                {
-                    StatusMessage = IsVoiceEngineRunning
-                        ? $"Switched live stream to Instant C# DSP ('{ActiveVoiceEffectLabel}')."
-                        : $"Instant C# DSP Voice Effects selected ('{ActiveVoiceEffectLabel}').";
+                    else
+                    {
+                        StatusMessage = IsVoiceEngineRunning
+                            ? $"Switched live stream to Instant C# DSP ('{ActiveVoiceEffectLabel}')."
+                            : $"Instant C# DSP Voice Effects selected ('{ActiveVoiceEffectLabel}').";
+                    }
                 }
             }
         }
@@ -846,6 +1232,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
                 }
 
                 DeleteSelectedAiModelCommand?.RaiseCanExecuteChanged();
+                OnPropertyChanged(nameof(ActiveMicPresetSummaryBadge));
             }
         }
     }
@@ -858,6 +1245,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             var snapped = Math.Round(Math.Clamp(value, -24.0, 24.0) * 2.0, MidpointRounding.AwayFromZero) / 2.0;
             if (SetProperty(ref _aiPitchShiftSemitones, snapped) && !_suppressUpdates)
             {
+                MarkMicEditedManual(studioChanged: false);
                 PushVoiceParamsAndSave();
             }
         }
@@ -871,6 +1259,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             var clamped = Math.Round(Math.Clamp(value, -65.0, -25.0), 1);
             if (SetProperty(ref _aiNoiseGateDb, clamped) && !_suppressUpdates)
             {
+                MarkMicEditedManual(studioChanged: false);
                 PushVoiceParamsAndSave();
             }
         }
@@ -883,6 +1272,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             if (value is not null && SetProperty(ref _selectedComputeBackendOption, value) && !_suppressUpdates)
             {
+                MarkMicEditedManual(studioChanged: false);
                 PushVoiceParamsAndSave();
                 RefreshGpuHardwareBadge();
                 StatusMessage = $"AI Compute Backend set to '{value.Label}'.";
@@ -906,6 +1296,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
                 if (!_suppressUpdates)
                 {
+                    MarkMicEditedManual(studioChanged: false);
                     PushVoiceParamsAndSave();
                     RefreshGpuHardwareBadge();
                     StatusMessage = IsVoiceEngineRunning
@@ -1004,7 +1395,17 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         if (!_hasInitialized)
         {
             _hasInitialized = true;
+            _savedState = SoundCustomizerService.LoadState();
             RefreshAudioDevices();
+
+            if (SelectedSpeaker is { IsApoHooked: false } spk && IsSpeakerEqEnabled)
+            {
+                _ = EnsureEndpointHookedAutomaticallyAsync(spk);
+            }
+            else if (SelectedMic is { IsApoHooked: false } mic && UseSystemWideMicApo)
+            {
+                _ = EnsureEndpointHookedAutomaticallyAsync(mic);
+            }
         }
         UpdateMeterTimerState();
     }
@@ -1013,16 +1414,21 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     {
         RepairAudioCommand.RaiseCanExecuteChanged();
         CreateVirtualMicCommand.RaiseCanExecuteChanged();
+        ManageEqDevicesCommand.RaiseCanExecuteChanged();
         ToggleMicMonitorCommand.RaiseCanExecuteChanged();
         ToggleDiscordRouteCommand.RaiseCanExecuteChanged();
         SelectOrDownloadAiVoiceCommand.RaiseCanExecuteChanged();
         ImportCustomAiModelCommand.RaiseCanExecuteChanged();
         DeleteSelectedAiModelCommand.RaiseCanExecuteChanged();
+        SaveSpeakerDevicePresetCommand.RaiseCanExecuteChanged();
+        DeleteSpeakerDevicePresetCommand.RaiseCanExecuteChanged();
+        SaveMicDevicePresetCommand.RaiseCanExecuteChanged();
+        DeleteMicDevicePresetCommand.RaiseCanExecuteChanged();
     }
 
     public void RefreshAudioDevices()
     {
-        IsApoInstalled = SoundCustomizerService.IsEqualizerApoInstalled();
+        IsApoInstalled = SoundCustomizerService.IsBuiltInOrSystemApoAvailable();
         var prevSpeakerGuid = SelectedSpeaker?.EndpointGuid;
         var prevMicGuid = SelectedMic?.EndpointGuid;
 
@@ -1047,10 +1453,549 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         SelectedMic = Microphones.FirstOrDefault(m => m.EndpointGuid.Equals(prevMicGuid, StringComparison.OrdinalIgnoreCase))
                       ?? Microphones.FirstOrDefault();
 
+        OnPropertyChanged(nameof(SelectedSpeakerHookBadge));
+        OnPropertyChanged(nameof(IsSelectedSpeakerHooked));
+        OnPropertyChanged(nameof(SelectedMicHookBadge));
+
+        int hookedSpeakers = Speakers.Count(s => s.IsApoHooked);
         var virtStatus = _virtualMicPair is not null ? "Virtual Mic Ready" : "1-Click Virtual Mic";
-        EngineStatusBadge = IsApoInstalled
-            ? $"Audio Engine Active • {Speakers.Count} Output(s), {Microphones.Count} Mic(s) • {virtStatus}"
-            : $"Live DSP & Local AI Voice Ready ({virtStatus}) • Speaker EQ requires Equalizer APO";
+        EngineStatusBadge = $"WAOM Self-Contained Audio Engine • {Speakers.Count} Output(s) ({hookedSpeakers} EQ-Hooked), {Microphones.Count} Mic(s) • {virtStatus}";
+    }
+
+    private async Task OpenManageEqDevicesDialogAsync()
+    {
+        RefreshAudioDevices();
+
+        var dlg = new ManageEqDevicesWindow(
+            Speakers.ToList(),
+            Microphones.ToList(),
+            SelectedSpeaker?.EndpointGuid);
+
+        if (Application.Current?.MainWindow is { IsLoaded: true } owner && !ReferenceEquals(owner, dlg))
+        {
+            dlg.Owner = owner;
+        }
+
+        if (dlg.ShowDialog() != true)
+        {
+            return;
+        }
+
+        var toHook = dlg.EndpointsToHook;
+        var toUnhook = dlg.EndpointsToUnhook;
+
+        await _main.ExecuteManagedOperationAsync("Updating WAOM Built-In Native EQ Device Hooks", async ct =>
+        {
+            var (_, msg) = await SoundCustomizerService.ApplyNativeApoHookChangesAsync(toHook, toUnhook, _savedState, ct);
+            StatusMessage = msg;
+        });
+
+        RefreshAudioDevices();
+    }
+
+    private async Task EnsureEndpointHookedAutomaticallyAsync(AudioEndpointInfo endpoint)
+    {
+        if (_isAutoHooking) return;
+        _isAutoHooking = true;
+
+        try
+        {
+            StatusMessage = $"Activating WAOM Built-In EQ Engine on '{endpoint.FriendlyName}'...";
+            var (ok, msg) = await SoundCustomizerService.EnableNativeApoOnEndpointAsync(endpoint, _savedState);
+            RefreshEndpointHookFlagsInPlace();
+            StatusMessage = msg;
+
+            if (ok)
+            {
+                SoundCustomizerService.ApplyLiveApoConfig(_savedState);
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Could not auto-activate EQ hook on '{endpoint.FriendlyName}': {ex.Message}";
+        }
+        finally
+        {
+            _isAutoHooking = false;
+        }
+    }
+
+    private void RefreshEndpointHookFlagsInPlace()
+    {
+        var (spkList, micList, virtPair) = SoundCustomizerService.EnumerateActiveEndpoints();
+        _virtualMicPair = virtPair;
+
+        var curSpkGuid = SelectedSpeaker?.EndpointGuid;
+        var curMicGuid = SelectedMic?.EndpointGuid;
+
+        _suppressUpdates = true;
+        try
+        {
+            for (int i = 0; i < Speakers.Count; i++)
+            {
+                var updated = spkList.FirstOrDefault(s => s.EndpointGuid.Equals(Speakers[i].EndpointGuid, StringComparison.OrdinalIgnoreCase));
+                if (updated is not null && updated.IsApoHooked != Speakers[i].IsApoHooked)
+                {
+                    Speakers[i] = updated;
+                    if (updated.EndpointGuid.Equals(curSpkGuid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _selectedSpeaker = updated;
+                        OnPropertyChanged(nameof(SelectedSpeaker));
+                    }
+                }
+            }
+
+            for (int i = 0; i < Microphones.Count; i++)
+            {
+                var updated = micList.FirstOrDefault(m => m.EndpointGuid.Equals(Microphones[i].EndpointGuid, StringComparison.OrdinalIgnoreCase));
+                if (updated is not null && updated.IsApoHooked != Microphones[i].IsApoHooked)
+                {
+                    Microphones[i] = updated;
+                    if (updated.EndpointGuid.Equals(curMicGuid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _selectedMic = updated;
+                        OnPropertyChanged(nameof(SelectedMic));
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _suppressUpdates = false;
+        }
+
+        OnPropertyChanged(nameof(SelectedSpeakerHookBadge));
+        OnPropertyChanged(nameof(IsSelectedSpeakerHooked));
+        OnPropertyChanged(nameof(SelectedMicHookBadge));
+
+        int hookedSpeakers = Speakers.Count(s => s.IsApoHooked);
+        var virtStatus = _virtualMicPair is not null ? "Virtual Mic Ready" : "1-Click Virtual Mic";
+        EngineStatusBadge = $"WAOM Self-Contained Audio Engine • {Speakers.Count} Output(s) ({hookedSpeakers} EQ-Hooked), {Microphones.Count} Mic(s) • {virtStatus}";
+    }
+
+    // ── Per-Device Saved Presets Management (Speakers & Microphones) ──────────────
+
+    private void RefreshCurrentSpeakerSavedPresets()
+    {
+        CurrentSpeakerSavedPresets.Clear();
+        SelectedSavedSpeakerPreset = null;
+
+        if (SelectedSpeaker is null)
+        {
+            OnPropertyChanged(nameof(HasCurrentSpeakerSavedPresets));
+            return;
+        }
+
+        var matching = _savedState.SafeSpeakerPresets
+            .Where(p => p.MatchesSpeaker(SelectedSpeaker))
+            .OrderBy(p => p.SharedAcrossAllSpeakers ? 1 : 0)
+            .ThenBy(p => p.PresetName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var p in matching)
+        {
+            bool isActive = p.PresetName.Equals(_activeSpeakerPresetName, StringComparison.OrdinalIgnoreCase);
+            var chip = new SavedSpeakerPresetChipViewModel(p, isActive);
+            CurrentSpeakerSavedPresets.Add(chip);
+            if (isActive)
+            {
+                SelectedSavedSpeakerPreset = chip;
+            }
+        }
+
+        SpeakerPresetNameInput = SelectedSavedSpeakerPreset?.PresetName ?? string.Empty;
+        OnPropertyChanged(nameof(HasCurrentSpeakerSavedPresets));
+        DeleteSpeakerDevicePresetCommand?.RaiseCanExecuteChanged();
+    }
+
+    private void UpdateSpeakerPresetChipHighlights()
+    {
+        foreach (var b in BuiltInSpeakerPresetChips)
+        {
+            b.IsSelected = b.Name.Equals(_activeSpeakerPresetName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        SavedSpeakerPresetChipViewModel? matchedCustom = null;
+        foreach (var c in CurrentSpeakerSavedPresets)
+        {
+            bool match = c.PresetName.Equals(_activeSpeakerPresetName, StringComparison.OrdinalIgnoreCase);
+            c.IsSelected = match;
+            if (match) matchedCustom = c;
+        }
+        SelectedSavedSpeakerPreset = matchedCustom;
+    }
+
+    private void SaveSpeakerDevicePreset()
+    {
+        if (SelectedSpeaker is null) return;
+
+        var rawName = (SpeakerPresetNameInput ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(rawName))
+        {
+            int idx = 1;
+            while (CurrentSpeakerSavedPresets.Any(p => p.PresetName.Equals($"Custom EQ {idx}", StringComparison.OrdinalIgnoreCase)))
+            {
+                idx++;
+            }
+            rawName = $"Custom EQ {idx}";
+            SpeakerPresetNameInput = rawName;
+        }
+
+        var list = _savedState.SafeSpeakerPresets.ToList();
+        var existingIdx = list.FindIndex(p =>
+            p.PresetName.Equals(rawName, StringComparison.OrdinalIgnoreCase) &&
+            (p.MatchesSpeaker(SelectedSpeaker) || ShareSpeakerPresetAcrossDevices));
+
+        var bands = EqBands.Select(b => b.GainDb).ToArray();
+        var updatedPreset = new SavedSpeakerDevicePreset(
+            Id: existingIdx >= 0 ? list[existingIdx].Id : Guid.NewGuid().ToString("N"),
+            PresetName: rawName,
+            EndpointGuid: SelectedSpeaker.EndpointGuid,
+            DeviceName: SelectedSpeaker.FriendlyName,
+            PreampDb: SpeakerPreampDb,
+            BassBoostDb: SpeakerBassBoostDb,
+            ClarityDb: SpeakerClarityDb,
+            Bands10Db: bands,
+            SharedAcrossAllSpeakers: ShareSpeakerPresetAcrossDevices);
+
+        if (existingIdx >= 0)
+        {
+            list[existingIdx] = updatedPreset;
+        }
+        else
+        {
+            list.Add(updatedPreset);
+        }
+
+        _savedState = _savedState with { SavedSpeakerPresets = list };
+        ActiveSpeakerPresetName = rawName;
+
+        if (!_isSpeakerEqEnabled)
+        {
+            _suppressUpdates = true;
+            _isSpeakerEqEnabled = true;
+            _suppressUpdates = false;
+            OnPropertyChanged(nameof(IsSpeakerEqEnabled));
+            OnPropertyChanged(nameof(SelectedSpeakerHookBadge));
+        }
+
+        RefreshCurrentSpeakerSavedPresets();
+        SpeakerPresetNameInput = rawName;
+        SaveAndPushLiveConfig();
+
+        if (SelectedSpeaker is { IsApoHooked: false } spk)
+        {
+            _ = EnsureEndpointHookedAutomaticallyAsync(spk);
+        }
+
+        StatusMessage = ShareSpeakerPresetAcrossDevices
+            ? $"Saved speaker preset '{rawName}' (shared across all speakers)."
+            : $"Saved preset '{rawName}' for '{SelectedSpeaker.FriendlyName}'.";
+    }
+
+    private void ApplySavedSpeakerPreset(SavedSpeakerDevicePreset preset)
+    {
+        _suppressUpdates = true;
+        try
+        {
+            _activeSpeakerPresetName = preset.PresetName;
+            _speakerPreampDb = preset.PreampDb;
+            _speakerBassBoostDb = preset.BassBoostDb;
+            _speakerClarityDb = preset.ClarityDb;
+            for (var i = 0; i < 10; i++)
+            {
+                var db = preset.Bands10Db is { Length: 10 } ? preset.Bands10Db[i] : 0.0;
+                EqBands[i].SetGainSilent(db);
+            }
+            _isSpeakerEqEnabled = true;
+            _speakerPresetNameInput = preset.PresetName;
+            _shareSpeakerPresetAcrossDevices = preset.SharedAcrossAllSpeakers;
+
+            OnPropertyChanged(nameof(ActiveSpeakerPresetName));
+            OnPropertyChanged(nameof(SpeakerPreampDb));
+            OnPropertyChanged(nameof(SpeakerBassBoostDb));
+            OnPropertyChanged(nameof(SpeakerClarityDb));
+            OnPropertyChanged(nameof(IsSpeakerEqEnabled));
+            OnPropertyChanged(nameof(SelectedSpeakerHookBadge));
+            OnPropertyChanged(nameof(SpeakerPresetNameInput));
+            OnPropertyChanged(nameof(ShareSpeakerPresetAcrossDevices));
+        }
+        finally
+        {
+            _suppressUpdates = false;
+        }
+
+        UpdateSpeakerPresetChipHighlights();
+        SaveAndPushLiveConfig();
+
+        if (SelectedSpeaker is { IsApoHooked: false } spk)
+        {
+            _ = EnsureEndpointHookedAutomaticallyAsync(spk);
+        }
+        else
+        {
+            StatusMessage = $"Loaded saved preset '{preset.PresetName}' on '{SelectedSpeaker?.FriendlyName ?? "Speaker"}'.";
+        }
+    }
+
+    private void DeleteSpeakerDevicePreset(SavedSpeakerPresetChipViewModel? target)
+    {
+        if (target is null) return;
+
+        var list = _savedState.SafeSpeakerPresets
+            .Where(p => !p.Id.Equals(target.Id, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        _savedState = _savedState with { SavedSpeakerPresets = list };
+        if (_activeSpeakerPresetName.Equals(target.PresetName, StringComparison.OrdinalIgnoreCase))
+        {
+            ActiveSpeakerPresetName = "Custom EQ";
+        }
+        SpeakerPresetNameInput = string.Empty;
+
+        RefreshCurrentSpeakerSavedPresets();
+        UpdateSpeakerPresetChipHighlights();
+        SaveAndPushLiveConfig();
+        StatusMessage = $"Deleted saved speaker preset '{target.PresetName}'.";
+    }
+
+    private void RefreshCurrentMicSavedPresets()
+    {
+        CurrentMicSavedPresets.Clear();
+        SelectedSavedMicPreset = null;
+
+        if (SelectedMic is null)
+        {
+            OnPropertyChanged(nameof(HasCurrentMicSavedPresets));
+            return;
+        }
+
+        var matching = _savedState.SafeMicPresets
+            .Where(p => p.MatchesMic(SelectedMic))
+            .OrderBy(p => p.SharedAcrossAllMics ? 1 : 0)
+            .ThenBy(p => p.PresetName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var p in matching)
+        {
+            bool isActive = !string.IsNullOrWhiteSpace(_activeSavedMicPresetName) &&
+                            p.PresetName.Equals(_activeSavedMicPresetName, StringComparison.OrdinalIgnoreCase);
+            var chip = new SavedMicPresetChipViewModel(p, isActive);
+            CurrentMicSavedPresets.Add(chip);
+            if (isActive)
+            {
+                SelectedSavedMicPreset = chip;
+            }
+        }
+
+        MicPresetNameInput = SelectedSavedMicPreset?.PresetName ?? string.Empty;
+        OnPropertyChanged(nameof(HasCurrentMicSavedPresets));
+        OnPropertyChanged(nameof(ActiveMicPresetSummaryBadge));
+        DeleteMicDevicePresetCommand?.RaiseCanExecuteChanged();
+    }
+
+    private void UpdateMicStudioChipHighlights()
+    {
+        foreach (var chip in BuiltInMicStudioPresetChips)
+        {
+            chip.IsSelected = chip.Name.Equals(_activeMicStudioPresetName, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private void UpdateVoiceEffectCardHighlights()
+    {
+        foreach (var card in VoiceEffectCards)
+        {
+            card.IsSelected = card.Kind == _activeVoiceEffect;
+        }
+    }
+
+    private void UpdateSavedMicChipHighlights()
+    {
+        SavedMicPresetChipViewModel? matched = null;
+        foreach (var c in CurrentMicSavedPresets)
+        {
+            bool match = !string.IsNullOrWhiteSpace(_activeSavedMicPresetName) &&
+                         c.PresetName.Equals(_activeSavedMicPresetName, StringComparison.OrdinalIgnoreCase);
+            c.IsSelected = match;
+            if (match) matched = c;
+        }
+        SelectedSavedMicPreset = matched;
+        OnPropertyChanged(nameof(ActiveMicPresetSummaryBadge));
+    }
+
+    private void MarkMicEditedManual(bool studioChanged)
+    {
+        if (studioChanged && !_activeMicStudioPresetName.Equals("Custom Studio", StringComparison.OrdinalIgnoreCase))
+        {
+            _activeMicStudioPresetName = "Custom Studio";
+            OnPropertyChanged(nameof(ActiveMicStudioPresetName));
+            UpdateMicStudioChipHighlights();
+        }
+
+        if (_activeSavedMicPresetName is not null)
+        {
+            _activeSavedMicPresetName = null;
+            UpdateSavedMicChipHighlights();
+        }
+        else
+        {
+            OnPropertyChanged(nameof(ActiveMicPresetSummaryBadge));
+        }
+    }
+
+    private void SaveMicDevicePreset()
+    {
+        if (SelectedMic is null) return;
+
+        var rawName = (MicPresetNameInput ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(rawName))
+        {
+            int idx = 1;
+            while (CurrentMicSavedPresets.Any(p => p.PresetName.Equals($"Mic Preset {idx}", StringComparison.OrdinalIgnoreCase)))
+            {
+                idx++;
+            }
+            rawName = $"Mic Preset {idx}";
+            MicPresetNameInput = rawName;
+        }
+
+        var list = _savedState.SafeMicPresets.ToList();
+        var existingIdx = list.FindIndex(p =>
+            p.PresetName.Equals(rawName, StringComparison.OrdinalIgnoreCase) &&
+            (p.MatchesMic(SelectedMic) || ShareMicPresetAcrossDevices));
+
+        var updated = new SavedMicDevicePreset(
+            Id: existingIdx >= 0 ? list[existingIdx].Id : Guid.NewGuid().ToString("N"),
+            PresetName: rawName,
+            EndpointGuid: SelectedMic.EndpointGuid,
+            DeviceName: SelectedMic.FriendlyName,
+            StudioPresetName: ActiveMicStudioPresetName,
+            MicGainDb: MicGainDb,
+            HighPassRumbleCut: MicHighPass,
+            WarmthDb: MicWarmthDb,
+            DeMudDb: MicDeMudDb,
+            PresenceDb: MicPresenceDb,
+            AirDb: MicAirDb,
+            UseSystemWideMicApo: UseSystemWideMicApo,
+            VoiceEffect: _activeVoiceEffect,
+            PitchSemitones: VoicePitchSemitones,
+            RobotRingModPercent: VoiceRingModPercent,
+            AlienVibratoPercent: VoiceVibratoPercent,
+            RadioCrushPercent: VoiceCrushPercent,
+            CaveEchoPercent: VoiceEchoPercent,
+            AutoTuneSnapPercent: VoiceAutoTunePercent,
+            UseAiVoiceChanger: UseAiVoiceMode,
+            SelectedAiVoiceId: SelectedAiVoiceCard?.Id ?? "lana",
+            AiPitchShiftSemitones: AiPitchShiftSemitones,
+            AiNoiseGateDb: AiNoiseGateDb,
+            AiComputePreference: SelectedComputeBackendOption.Backend,
+            AiStreamingMethod: SelectedStreamingMethod,
+            SharedAcrossAllMics: ShareMicPresetAcrossDevices);
+
+        if (existingIdx >= 0)
+        {
+            list[existingIdx] = updated;
+        }
+        else
+        {
+            list.Add(updated);
+        }
+
+        _savedState = _savedState with { SavedMicPresets = list };
+        _activeSavedMicPresetName = rawName;
+
+        RefreshCurrentMicSavedPresets();
+        MicPresetNameInput = rawName;
+        SaveAndPushLiveConfig();
+
+        StatusMessage = ShareMicPresetAcrossDevices
+            ? $"Saved mic preset '{rawName}' (shared across all microphones)."
+            : $"Saved preset '{rawName}' for '{SelectedMic.FriendlyName}'.";
+    }
+
+    private void ApplySavedMicPreset(SavedMicDevicePreset preset)
+    {
+        _suppressUpdates = true;
+        try
+        {
+            _activeSavedMicPresetName = preset.PresetName;
+            _micPresetNameInput = preset.PresetName;
+            _shareMicPresetAcrossDevices = preset.SharedAcrossAllMics;
+
+            _activeMicStudioPresetName = string.IsNullOrWhiteSpace(preset.StudioPresetName) ? "Custom Studio" : preset.StudioPresetName;
+            _micGainDb = preset.MicGainDb;
+            _micHighPass = preset.HighPassRumbleCut;
+            _micWarmthDb = preset.WarmthDb;
+            _micDeMudDb = preset.DeMudDb;
+            _micPresenceDb = preset.PresenceDb;
+            _micAirDb = preset.AirDb;
+            _useSystemWideMicApo = preset.UseSystemWideMicApo;
+
+            _activeVoiceEffect = preset.VoiceEffect;
+            _voicePitchSemitones = preset.PitchSemitones;
+            _voiceAutoTunePercent = preset.AutoTuneSnapPercent;
+            _voiceRingModPercent = preset.RobotRingModPercent;
+            _voiceVibratoPercent = preset.AlienVibratoPercent;
+            _voiceCrushPercent = preset.RadioCrushPercent;
+            _voiceEchoPercent = preset.CaveEchoPercent;
+
+            _useAiVoiceMode = preset.UseAiVoiceChanger;
+            _aiPitchShiftSemitones = Math.Round(
+                Math.Clamp(preset.AiPitchShiftSemitones, -24.0, 24.0) * 2.0,
+                MidpointRounding.AwayFromZero) / 2.0;
+            _aiNoiseGateDb = Math.Round(Math.Clamp(preset.AiNoiseGateDb, -65.0, -25.0), 1);
+            _selectedComputeBackendOption = ComputeBackendOptions.FirstOrDefault(o => o.Backend == preset.AiComputePreference)
+                                            ?? ComputeBackendOptions[0];
+            _selectedStreamingMethod = preset.AiStreamingMethod;
+            _selectedStreamingMethodOption = StreamingMethodOptions.FirstOrDefault(o => o.Method == _selectedStreamingMethod)
+                                             ?? StreamingMethodOptions[0];
+
+            var targetAiId = string.IsNullOrWhiteSpace(preset.SelectedAiVoiceId) ? "lana" : preset.SelectedAiVoiceId;
+            SelectedAiVoiceCard = AiVoiceCards.FirstOrDefault(c => c.Id.Equals(targetAiId, StringComparison.OrdinalIgnoreCase))
+                                  ?? AiVoiceCards.FirstOrDefault();
+
+            NotifyAllMicBindingsChanged();
+        }
+        finally
+        {
+            _suppressUpdates = false;
+        }
+
+        UpdateMicStudioChipHighlights();
+        UpdateVoiceEffectCardHighlights();
+        UpdateSavedMicChipHighlights();
+        RefreshGpuHardwareBadge();
+        PushVoiceParamsAndSave();
+
+        if (UseSystemWideMicApo && SelectedMic is { IsApoHooked: false } mic)
+        {
+            _ = EnsureEndpointHookedAutomaticallyAsync(mic);
+        }
+        else
+        {
+            StatusMessage = $"Loaded saved mic preset '{preset.PresetName}' on '{SelectedMic?.FriendlyName ?? "Microphone"}'.";
+        }
+    }
+
+    private void DeleteMicDevicePreset(SavedMicPresetChipViewModel? target)
+    {
+        if (target is null) return;
+
+        var list = _savedState.SafeMicPresets
+            .Where(p => !p.Id.Equals(target.Id, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        _savedState = _savedState with { SavedMicPresets = list };
+        if (string.Equals(_activeSavedMicPresetName, target.PresetName, StringComparison.OrdinalIgnoreCase))
+        {
+            _activeSavedMicPresetName = null;
+        }
+        MicPresetNameInput = string.Empty;
+
+        RefreshCurrentMicSavedPresets();
+        SaveAndPushLiveConfig();
+        StatusMessage = $"Deleted saved mic preset '{target.PresetName}'.";
     }
 
     public void RefreshAiVoiceCards(string? preferredVoiceId = null)
@@ -1234,6 +2179,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         try
         {
             _useAiVoiceMode = true;
+            _activeSavedMicPresetName = null;
             SelectedAiVoiceCard = card;
             if (isDifferentVoice)
             {
@@ -1249,6 +2195,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             _suppressUpdates = false;
         }
 
+        UpdateSavedMicChipHighlights();
         ScheduleLiveApply();
 
         if (!card.IsDownloaded || !IsModelAndSharedBaseReadyOnDisk(card.Id))
@@ -1294,6 +2241,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         try
         {
             _useAiVoiceMode = true;
+            _activeSavedMicPresetName = null;
             RefreshAiVoiceCards(imported.Id);
             _aiPitchShiftSemitones = imported.RecommendedPitchSemitones;
             OnPropertyChanged(nameof(UseAiVoiceMode));
@@ -1304,6 +2252,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             _suppressUpdates = false;
         }
 
+        UpdateSavedMicChipHighlights();
         bool ready = await EnsureAiModelDownloadedIfNeededAsync(imported.Id, imported.DisplayName);
         ScheduleLiveApply();
 
@@ -1369,6 +2318,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             StatusMessage = msg;
         });
 
+        _savedState = SoundCustomizerService.LoadState();
         RefreshAudioDevices();
     }
 
@@ -1389,10 +2339,10 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         _suppressUpdates = true;
         try
         {
-            ActiveSpeakerPresetName = preset.Name;
-            SpeakerPreampDb = preset.PreampDb;
-            SpeakerBassBoostDb = preset.BassBoostDb;
-            SpeakerClarityDb = preset.ClarityDb;
+            _activeSpeakerPresetName = preset.Name;
+            _speakerPreampDb = preset.PreampDb;
+            _speakerBassBoostDb = preset.BassBoostDb;
+            _speakerClarityDb = preset.ClarityDb;
             for (var i = 0; i < 10; i++)
             {
                 EqBands[i].SetGainSilent(preset.Bands10Db[i]);
@@ -1401,17 +2351,29 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             {
                 _isSpeakerEqEnabled = true;
                 OnPropertyChanged(nameof(IsSpeakerEqEnabled));
+                OnPropertyChanged(nameof(SelectedSpeakerHookBadge));
             }
+            OnPropertyChanged(nameof(ActiveSpeakerPresetName));
+            OnPropertyChanged(nameof(SpeakerPreampDb));
+            OnPropertyChanged(nameof(SpeakerBassBoostDb));
+            OnPropertyChanged(nameof(SpeakerClarityDb));
         }
         finally
         {
             _suppressUpdates = false;
         }
 
-        StatusMessage = SelectedSpeaker is { IsApoHooked: false }
-            ? $"Selected '{preset.Name}' — click 'Configure APO Devices' once to enable Equalizer APO safely on '{SelectedSpeaker.FriendlyName}'."
-            : $"Applied '{preset.Name}' EQ to '{SelectedSpeaker?.FriendlyName ?? "Speaker"}'.";
-        ScheduleLiveApply();
+        UpdateSpeakerPresetChipHighlights();
+        SaveAndPushLiveConfig();
+
+        if (_isSpeakerEqEnabled && SelectedSpeaker is { IsApoHooked: false } spk)
+        {
+            _ = EnsureEndpointHookedAutomaticallyAsync(spk);
+        }
+        else
+        {
+            StatusMessage = $"Applied '{preset.Name}' EQ to '{SelectedSpeaker?.FriendlyName ?? "Speaker"}'.";
+        }
     }
 
     private void ApplyMicStudioPreset(MicStudioPresetOption preset)
@@ -1419,20 +2381,31 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         _suppressUpdates = true;
         try
         {
-            ActiveMicStudioPresetName = preset.Name;
-            MicGainDb = preset.GainDb;
-            MicHighPass = preset.HighPass;
-            MicWarmthDb = preset.WarmthDb;
-            MicDeMudDb = preset.DeMudDb;
-            MicPresenceDb = preset.PresenceDb;
-            MicAirDb = preset.AirDb;
+            _activeMicStudioPresetName = preset.Name;
+            _activeSavedMicPresetName = null;
+            _micGainDb = preset.GainDb;
+            _micHighPass = preset.HighPass;
+            _micWarmthDb = preset.WarmthDb;
+            _micDeMudDb = preset.DeMudDb;
+            _micPresenceDb = preset.PresenceDb;
+            _micAirDb = preset.AirDb;
+
+            OnPropertyChanged(nameof(ActiveMicStudioPresetName));
+            OnPropertyChanged(nameof(MicGainDb));
+            OnPropertyChanged(nameof(MicHighPass));
+            OnPropertyChanged(nameof(MicWarmthDb));
+            OnPropertyChanged(nameof(MicDeMudDb));
+            OnPropertyChanged(nameof(MicPresenceDb));
+            OnPropertyChanged(nameof(MicAirDb));
         }
         finally
         {
             _suppressUpdates = false;
         }
 
-        StatusMessage = $"Applied '{preset.Name}' studio tuning.";
+        UpdateMicStudioChipHighlights();
+        UpdateSavedMicChipHighlights();
+        StatusMessage = $"Applied '{preset.Name}' studio tuning on '{SelectedMic?.FriendlyName ?? "Microphone"}'.";
         PushVoiceParamsAndSave();
     }
 
@@ -1442,6 +2415,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         try
         {
             _useAiVoiceMode = false;
+            _activeSavedMicPresetName = null;
             _activeVoiceEffect = fx.Kind;
             _voicePitchSemitones = fx.PitchSemitones;
             _voiceAutoTunePercent = fx.AutoTunePercent;
@@ -1464,6 +2438,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             _suppressUpdates = false;
         }
 
+        UpdateVoiceEffectCardHighlights();
+        UpdateSavedMicChipHighlights();
         PushVoiceParamsAndSave();
         RefreshGpuHardwareBadge();
         StatusMessage = IsMicMonitoring || IsDiscordRoutingActive
@@ -1627,18 +2603,32 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         AiPitchShiftSemitones: AiPitchShiftSemitones,
         AiNoiseGateDb: AiNoiseGateDb,
         AiComputePreference: SelectedComputeBackendOption.Backend,
-        AiStreamingMethod: SelectedStreamingMethod);
+        AiStreamingMethod: SelectedStreamingMethod,
+        UseSystemWideMicApo: UseSystemWideMicApo,
+        SavedDevicePresetName: _activeSavedMicPresetName);
 
     private void OnSpeakerCurveEdited()
     {
         if (_suppressUpdates) return;
         ActiveSpeakerPresetName = "Custom EQ";
+        bool newlyEnabled = false;
         if (!_isSpeakerEqEnabled)
         {
             _isSpeakerEqEnabled = true;
+            newlyEnabled = true;
             OnPropertyChanged(nameof(IsSpeakerEqEnabled));
+            OnPropertyChanged(nameof(SelectedSpeakerHookBadge));
         }
-        ScheduleLiveApply();
+
+        if (newlyEnabled && SelectedSpeaker is { IsApoHooked: false } spk)
+        {
+            SaveAndPushLiveConfig();
+            _ = EnsureEndpointHookedAutomaticallyAsync(spk);
+        }
+        else
+        {
+            ScheduleLiveApply();
+        }
     }
 
     private void LoadSpeakerProfileIntoUi(AudioEndpointInfo? speaker)
@@ -1647,7 +2637,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         try
         {
             var prof = speaker is not null
-                ? _savedState.SpeakerProfiles.FirstOrDefault(p => p.EndpointGuid.Equals(speaker.EndpointGuid, StringComparison.OrdinalIgnoreCase))
+                ? SoundCustomizerService.FindBestMatchingSpeakerProfile(_savedState.SpeakerProfiles, speaker)
                   ?? SpeakerEqProfile.CreateFlat(speaker.EndpointGuid, speaker.FriendlyName)
                 : SpeakerEqProfile.CreateFlat("", "");
 
@@ -1673,6 +2663,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         {
             _suppressUpdates = false;
         }
+
+        UpdateSpeakerPresetChipHighlights();
     }
 
     private void LoadMicProfileIntoUi(AudioEndpointInfo? mic)
@@ -1681,12 +2673,14 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         try
         {
             var prof = mic is not null
-                ? _savedState.MicProfiles.FirstOrDefault(p => p.EndpointGuid.Equals(mic.EndpointGuid, StringComparison.OrdinalIgnoreCase))
+                ? SoundCustomizerService.FindBestMatchingMicProfile(_savedState.MicProfiles, mic)
                   ?? MicTuningProfile.CreateDefault(mic.EndpointGuid, mic.FriendlyName)
                 : MicTuningProfile.CreateDefault("", "");
 
             _isMicTuningEnabled = prof.IsEnabled;
+            _useSystemWideMicApo = prof.UseSystemWideMicApo;
             _activeMicStudioPresetName = prof.StudioPresetName;
+            _activeSavedMicPresetName = prof.SavedDevicePresetName;
             _micGainDb = prof.MicGainDb;
             _micHighPass = prof.HighPassRumbleCut;
             _micWarmthDb = prof.WarmthDb;
@@ -1716,36 +2710,49 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             SelectedAiVoiceCard = AiVoiceCards.FirstOrDefault(c => c.Id.Equals(targetAiId, StringComparison.OrdinalIgnoreCase))
                                   ?? AiVoiceCards.FirstOrDefault();
 
-            OnPropertyChanged(nameof(IsMicTuningEnabled));
-            OnPropertyChanged(nameof(ActiveMicStudioPresetName));
-            OnPropertyChanged(nameof(MicGainDb));
-            OnPropertyChanged(nameof(MicHighPass));
-            OnPropertyChanged(nameof(MicWarmthDb));
-            OnPropertyChanged(nameof(MicDeMudDb));
-            OnPropertyChanged(nameof(MicPresenceDb));
-            OnPropertyChanged(nameof(MicAirDb));
-            OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
-            OnPropertyChanged(nameof(VoicePitchSemitones));
-            OnPropertyChanged(nameof(VoiceAutoTunePercent));
-            OnPropertyChanged(nameof(VoiceRingModPercent));
-            OnPropertyChanged(nameof(VoiceVibratoPercent));
-            OnPropertyChanged(nameof(VoiceCrushPercent));
-            OnPropertyChanged(nameof(VoiceEchoPercent));
-            OnPropertyChanged(nameof(UseAiVoiceMode));
-            OnPropertyChanged(nameof(AiPitchShiftSemitones));
-            OnPropertyChanged(nameof(AiNoiseGateDb));
-            OnPropertyChanged(nameof(SelectedComputeBackendOption));
-            OnPropertyChanged(nameof(SelectedStreamingMethod));
-            OnPropertyChanged(nameof(SelectedStreamingMethodOption));
-            OnPropertyChanged(nameof(IsMethodASelected));
-            OnPropertyChanged(nameof(IsMethodBSelected));
-            OnPropertyChanged(nameof(IsMethodCSelected));
-            RefreshGpuHardwareBadge();
+            NotifyAllMicBindingsChanged();
         }
         finally
         {
             _suppressUpdates = false;
         }
+
+        UpdateMicStudioChipHighlights();
+        UpdateVoiceEffectCardHighlights();
+        RefreshGpuHardwareBadge();
+    }
+
+    private void NotifyAllMicBindingsChanged()
+    {
+        OnPropertyChanged(nameof(IsMicTuningEnabled));
+        OnPropertyChanged(nameof(UseSystemWideMicApo));
+        OnPropertyChanged(nameof(SelectedMicHookBadge));
+        OnPropertyChanged(nameof(ActiveMicStudioPresetName));
+        OnPropertyChanged(nameof(ActiveMicPresetSummaryBadge));
+        OnPropertyChanged(nameof(MicPresetNameInput));
+        OnPropertyChanged(nameof(ShareMicPresetAcrossDevices));
+        OnPropertyChanged(nameof(MicGainDb));
+        OnPropertyChanged(nameof(MicHighPass));
+        OnPropertyChanged(nameof(MicWarmthDb));
+        OnPropertyChanged(nameof(MicDeMudDb));
+        OnPropertyChanged(nameof(MicPresenceDb));
+        OnPropertyChanged(nameof(MicAirDb));
+        OnPropertyChanged(nameof(ActiveVoiceEffectLabel));
+        OnPropertyChanged(nameof(VoicePitchSemitones));
+        OnPropertyChanged(nameof(VoiceAutoTunePercent));
+        OnPropertyChanged(nameof(VoiceRingModPercent));
+        OnPropertyChanged(nameof(VoiceVibratoPercent));
+        OnPropertyChanged(nameof(VoiceCrushPercent));
+        OnPropertyChanged(nameof(VoiceEchoPercent));
+        OnPropertyChanged(nameof(UseAiVoiceMode));
+        OnPropertyChanged(nameof(AiPitchShiftSemitones));
+        OnPropertyChanged(nameof(AiNoiseGateDb));
+        OnPropertyChanged(nameof(SelectedComputeBackendOption));
+        OnPropertyChanged(nameof(SelectedStreamingMethod));
+        OnPropertyChanged(nameof(SelectedStreamingMethodOption));
+        OnPropertyChanged(nameof(IsMethodASelected));
+        OnPropertyChanged(nameof(IsMethodBSelected));
+        OnPropertyChanged(nameof(IsMethodCSelected));
     }
 
     private void ScheduleLiveApply()

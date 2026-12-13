@@ -466,6 +466,11 @@ public sealed class NeuralVoiceStreamEngine : IDisposable
     private float _hist0, _hist1, _hist2, _hist3;
     private double _srcFracPhase;
 
+    // Optional post-RVC 4-stage Studio Tone EQ (Warmth 155Hz, De-Mud 330Hz, Presence 3.2kHz, Air 7.5kHz)
+    private readonly StudioToneBiquad[] _studioToneCoeffs = new StudioToneBiquad[4];
+    private readonly StudioToneState[] _studioToneStates = new StudioToneState[4];
+    private volatile bool _hasStudioToneEq;
+
     private readonly int _hopRvcFrames;
     private readonly int _tailTrimRvcFrames;
     private readonly int _hopSamples16k;
@@ -669,6 +674,18 @@ public sealed class NeuralVoiceStreamEngine : IDisposable
         _noiseGateThresholdLinear = gateDb <= -79.5
             ? 0.0f
             : (float)Math.Pow(10.0, gateDb / 20.0);
+
+        int outSr = Math.Max(16000, _pipeline.OutputSampleRateHz);
+        double warmth = Math.Clamp(profile.WarmthDb, -12.0, 12.0);
+        double deMud = Math.Clamp(profile.DeMudDb, -12.0, 12.0);
+        double presence = Math.Clamp(profile.PresenceDb, -12.0, 12.0);
+        double air = Math.Clamp(profile.AirDb, -12.0, 12.0);
+
+        _studioToneCoeffs[0] = Math.Abs(warmth) > 0.04 ? StudioToneBiquad.Peaking(outSr, 155.0, 0.85, warmth) : StudioToneBiquad.Bypass;
+        _studioToneCoeffs[1] = Math.Abs(deMud) > 0.04 ? StudioToneBiquad.Peaking(outSr, 330.0, 1.20, deMud) : StudioToneBiquad.Bypass;
+        _studioToneCoeffs[2] = Math.Abs(presence) > 0.04 ? StudioToneBiquad.Peaking(outSr, 3200.0, 0.90, presence) : StudioToneBiquad.Bypass;
+        _studioToneCoeffs[3] = Math.Abs(air) > 0.04 ? StudioToneBiquad.HighShelf(outSr, 7500.0, air) : StudioToneBiquad.Bypass;
+        _hasStudioToneEq = Math.Abs(warmth) > 0.04 || Math.Abs(deMud) > 0.04 || Math.Abs(presence) > 0.04 || Math.Abs(air) > 0.04;
     }
 
     public void Start()
@@ -915,13 +932,22 @@ public sealed class NeuralVoiceStreamEngine : IDisposable
             }
         }
 
-        // Interleave mono hop -> stereo float bytes and compute PeakLevel
+        // Interleave mono hop -> stereo float bytes (applying optional Studio Tone EQ) and compute PeakLevel
         var outFloats = MemoryMarshal.Cast<byte, float>(_stereoInterleavedOutBytes.AsSpan());
+        bool applyToneEq = _hasStudioToneEq;
         float hopPeak = 0.0f;
         for (int i = 0; i < _hopSamplesOut; i++)
         {
             float s = _hopMonoOutScratch[i];
             if (!float.IsFinite(s)) s = 0.0f;
+            if (applyToneEq)
+            {
+                for (int stg = 0; stg < 4; stg++)
+                {
+                    s = StudioToneBiquad.Process(s, in _studioToneCoeffs[stg], ref _studioToneStates[stg]);
+                }
+                s = Math.Clamp(s / (1.0f + 0.15f * MathF.Abs(s)), -0.96f, 0.96f);
+            }
             outFloats[i * 2] = s;
             outFloats[i * 2 + 1] = s;
             float abs = MathF.Abs(s);
@@ -1285,6 +1311,68 @@ public sealed class NeuralVoiceStreamEngine : IDisposable
                 return 0f;
             }
             return y;
+        }
+    }
+
+    private struct StudioToneState
+    {
+        public float Z1;
+        public float Z2;
+    }
+
+    private readonly record struct StudioToneBiquad(float B0, float B1, float B2, float A1, float A2)
+    {
+        public static StudioToneBiquad Bypass => new(1f, 0f, 0f, 0f, 0f);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float Process(float x, in StudioToneBiquad c, ref StudioToneState s)
+        {
+            float y = c.B0 * x + s.Z1;
+            s.Z1 = c.B1 * x - c.A1 * y + s.Z2;
+            s.Z2 = c.B2 * x - c.A2 * y;
+            if (!float.IsFinite(y))
+            {
+                s.Z1 = 0f;
+                s.Z2 = 0f;
+                return 0f;
+            }
+            return y;
+        }
+
+        public static StudioToneBiquad Peaking(int sr, double freqHz, double q, double gainDb)
+        {
+            if (Math.Abs(gainDb) < 0.03) return Bypass;
+            double f = Math.Clamp(freqHz, 25.0, sr * 0.45);
+            double a = Math.Pow(10.0, Math.Clamp(gainDb, -15.0, 15.0) / 40.0);
+            double w0 = 2.0 * Math.PI * f / sr;
+            double cosW = Math.Cos(w0);
+            double alpha = Math.Sin(w0) / (2.0 * Math.Max(0.2, q));
+
+            double b0 = 1.0 + alpha * a;
+            double b1 = -2.0 * cosW;
+            double b2 = 1.0 - alpha * a;
+            double a0 = 1.0 + alpha / a;
+            double a1 = -2.0 * cosW;
+            double a2 = 1.0 - alpha / a;
+            return new((float)(b0 / a0), (float)(b1 / a0), (float)(b2 / a0), (float)(a1 / a0), (float)(a2 / a0));
+        }
+
+        public static StudioToneBiquad HighShelf(int sr, double freqHz, double gainDb)
+        {
+            if (Math.Abs(gainDb) < 0.03) return Bypass;
+            double f = Math.Clamp(freqHz, 800.0, sr * 0.45);
+            double a = Math.Pow(10.0, Math.Clamp(gainDb, -15.0, 15.0) / 40.0);
+            double w0 = 2.0 * Math.PI * f / sr;
+            double cosW = Math.Cos(w0);
+            double sqrtA2Alpha = 2.0 * Math.Sqrt(a) * (Math.Sin(w0) / (2.0 * 0.7071));
+
+            double b0 = a * ((a + 1.0) + (a - 1.0) * cosW + sqrtA2Alpha);
+            double b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW);
+            double b2 = a * ((a + 1.0) + (a - 1.0) * cosW - sqrtA2Alpha);
+            double a0 = (a + 1.0) - (a - 1.0) * cosW + sqrtA2Alpha;
+            double a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW);
+            double a2 = (a + 1.0) - (a - 1.0) * cosW - sqrtA2Alpha;
+            return new((float)(b0 / a0), (float)(b1 / a0), (float)(b2 / a0), (float)(a1 / a0), (float)(a2 / a0));
         }
     }
 }

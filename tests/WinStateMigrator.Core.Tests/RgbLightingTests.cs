@@ -767,6 +767,32 @@ public sealed class RgbLightingTests
         Assert.Equal(expectedGrad, batch[2].BgraPixels);
     }
 
+    [Fact]
+    public void ResolveStartupProfile_FallsBackToPrimarySavedProfileWhenStartupNameIsBlank()
+    {
+        var profiles = new List<RgbLightingProfile>
+        {
+            new("p1", "Cyber Blue Setup 20% brightness", RgbEffectKind.Static, 6, 182, 212, 50, DateTimeOffset.UtcNow, 20),
+            new("p2", "Sunset Amber", RgbEffectKind.Breathing, 249, 115, 22, 65, DateTimeOffset.UtcNow, 80)
+        };
+
+        // Case 1: StartupRgbProfileName is blank ("") while ApplyStartupRgbProfile is true -> resolves profiles[0]
+        var blankNameSettings = new AppSettings { ApplyStartupRgbProfile = true, StartupRgbProfileName = "" };
+        var fallbackResolved = RgbLightingService.ResolveStartupProfile(blankNameSettings, profiles, persistResolvedFallbackToSettings: false);
+        Assert.NotNull(fallbackResolved);
+        Assert.Equal("Cyber Blue Setup 20% brightness", fallbackResolved!.Name);
+
+        // Case 2: Explicit StartupRgbProfileName matches "Sunset Amber"
+        var explicitSettings = new AppSettings { ApplyStartupRgbProfile = true, StartupRgbProfileName = "Sunset Amber" };
+        var explicitResolved = RgbLightingService.ResolveStartupProfile(explicitSettings, profiles, persistResolvedFallbackToSettings: false);
+        Assert.NotNull(explicitResolved);
+        Assert.Equal("Sunset Amber", explicitResolved!.Name);
+
+        // Case 3: ApplyStartupRgbProfile is false -> returns null
+        var disabledSettings = new AppSettings { ApplyStartupRgbProfile = false, StartupRgbProfileName = "Sunset Amber" };
+        Assert.Null(RgbLightingService.ResolveStartupProfile(disabledSettings, profiles, persistResolvedFallbackToSettings: false));
+    }
+
     private static byte[] MakeSolidBgra(int width, int height, byte b, byte g, byte r, byte a)
     {
         var buf = new byte[width * height * 4];

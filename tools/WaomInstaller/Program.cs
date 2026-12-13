@@ -3,6 +3,8 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -15,7 +17,7 @@ public static class Program
 {
     private const string UninstallRegKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WAOM";
     private const string AppDisplayName = "WAOM — Windows All-In-One Maintenance";
-    private const string AppVersion = "2.0.0";
+    private const string AppVersion = "2.1.0";
     private const string StartupTaskName = "WinStateMigrator_AutoStart";
 
     [STAThread]
@@ -188,6 +190,8 @@ public static class Program
 
             try { Registry.LocalMachine.DeleteSubKeyTree(UninstallRegKey, throwOnMissingSubKey: false); } catch { }
 
+            CleanupWaomOwnedApoEngineIfPresent(installDir);
+
             var targetExe = Path.Combine(installDir, "WAOM.exe");
             try { if (File.Exists(targetExe)) File.Delete(targetExe); } catch { }
 
@@ -213,6 +217,157 @@ public static class Program
             return 1;
         }
     }
+
+    private static void CleanupWaomOwnedApoEngineIfPresent(string installDir)
+    {
+        const string preClsid = "{EACD2258-FCAC-4FF4-B36D-419E924A6D79}";
+        const string postClsid = "{EC1CC9CE-FAED-4822-828A-82A81A6D79}";
+        const string actualPostClsid = "{EC1CC9CE-FAED-4822-828A-82A81A6F018F}";
+
+        try
+        {
+            string? regDll = null;
+            using (var inproc = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\Classes\CLSID\{preClsid}\InprocServer32", writable: false))
+            {
+                regDll = inproc?.GetValue(null)?.ToString();
+            }
+
+            var fullInstallDir = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            bool ownedByWaom = !string.IsNullOrWhiteSpace(regDll) &&
+                               Path.GetFullPath(regDll).StartsWith(fullInstallDir, StringComparison.OrdinalIgnoreCase);
+            if (!ownedByWaom)
+            {
+                try { Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\WAOM", throwOnMissingSubKey: false); } catch { }
+                return;
+            }
+
+            EnableTakeOwnershipPrivileges();
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+            foreach (var flow in new[] { "Render", "Capture" })
+            {
+                var flowRoot = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flow}";
+                using var rootKey = Registry.LocalMachine.OpenSubKey(flowRoot, writable: false);
+                if (rootKey is null) continue;
+
+                foreach (var guid in rootKey.GetSubKeyNames())
+                {
+                    using var childKey = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\EqualizerAPO\Child APOs\{guid}", writable: false);
+                    var fxPath = $@"{flowRoot}\{guid}\FxProperties";
+
+                    try
+                    {
+                        using (var ownerKey = Registry.LocalMachine.OpenSubKey(fxPath, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.TakeOwnership))
+                        {
+                            if (ownerKey is not null)
+                            {
+                                var sec = new RegistrySecurity();
+                                sec.SetOwner(admins);
+                                ownerKey.SetAccessControl(sec);
+                            }
+                        }
+                        using (var permKey = Registry.LocalMachine.OpenSubKey(fxPath, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.ChangePermissions | RegistryRights.ReadPermissions))
+                        {
+                            if (permKey is not null)
+                            {
+                                var sec = permKey.GetAccessControl();
+                                sec.AddAccessRule(new RegistryAccessRule(admins, RegistryRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                                permKey.SetAccessControl(sec);
+                            }
+                        }
+                        using var fxWrite = Registry.LocalMachine.OpenSubKey(fxPath, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl);
+                        if (fxWrite is null) continue;
+
+                        if (childKey is not null)
+                        {
+                            foreach (var prop in new[] {
+                                "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1",
+                                "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},2",
+                                "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5",
+                                "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6",
+                                "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7" })
+                            {
+                                var saved = childKey.GetValue(prop)?.ToString();
+                                if (string.IsNullOrWhiteSpace(saved) || saved == "!VALUE")
+                                {
+                                    try { fxWrite.DeleteValue(prop, throwOnMissingValue: false); } catch { }
+                                }
+                                else
+                                {
+                                    fxWrite.SetValue(prop, saved, RegistryValueKind.String);
+                                }
+                            }
+                        }
+
+                        foreach (var vn in fxWrite.GetValueNames().ToList())
+                        {
+                            if (fxWrite.GetValue(vn)?.ToString() is string sv &&
+                                (sv.Equals(preClsid, StringComparison.OrdinalIgnoreCase) ||
+                                 sv.Equals(postClsid, StringComparison.OrdinalIgnoreCase) ||
+                                 sv.Equals(actualPostClsid, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                try { fxWrite.DeleteValue(vn, throwOnMissingValue: false); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            try { Registry.LocalMachine.DeleteSubKeyTree($@"SOFTWARE\Classes\CLSID\{preClsid}", throwOnMissingSubKey: false); } catch { }
+            try { Registry.LocalMachine.DeleteSubKeyTree($@"SOFTWARE\Classes\CLSID\{actualPostClsid}", throwOnMissingSubKey: false); } catch { }
+            try { Registry.LocalMachine.DeleteSubKeyTree($@"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{preClsid}", throwOnMissingSubKey: false); } catch { }
+            try { Registry.LocalMachine.DeleteSubKeyTree($@"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{actualPostClsid}", throwOnMissingSubKey: false); } catch { }
+            try { Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\EqualizerAPO", throwOnMissingSubKey: false); } catch { }
+            try { Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\WAOM", throwOnMissingSubKey: false); } catch { }
+
+            using var p = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -Command \"Restart-Service -Name Audiosrv -Force -ErrorAction SilentlyContinue\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            p?.WaitForExit(8000);
+        }
+        catch { }
+    }
+
+    private static void EnableTakeOwnershipPrivileges()
+    {
+        if (!OpenProcessToken(Process.GetCurrentProcess().Handle, 0x0028, out var hToken)) return;
+        try
+        {
+            foreach (var priv in new[] { "SeTakeOwnershipPrivilege", "SeRestorePrivilege" })
+            {
+                if (LookupPrivilegeValue(null, priv, out var luid))
+                {
+                    var tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1, Luid = luid, Attributes = 0x00000002 };
+                    AdjustTokenPrivileges(hToken, false, ref tp, 0, nint.Zero, nint.Zero);
+                }
+            }
+        }
+        finally
+        {
+            CloseHandle(hToken);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LUID { public uint LowPart; public int HighPart; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TOKEN_PRIVILEGES { public uint PrivilegeCount; public LUID Luid; public uint Attributes; }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(nint ProcessHandle, uint DesiredAccess, out nint TokenHandle);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LookupPrivilegeValue(string? lpSystemName, string lpName, out LUID lpLuid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool AdjustTokenPrivileges(nint TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState, uint BufferLength, nint PreviousState, nint ReturnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(nint hObject);
 
     private static void RunSchtasks(string arguments)
     {
@@ -313,7 +468,7 @@ internal sealed class InstallerWindow : Window
 
     public InstallerWindow()
     {
-        Title = "WAOM v2.0 Setup — Windows All-In-One Maintenance";
+        Title = "WAOM v2.1 Setup — Windows All-In-One Maintenance";
         Width = 540;
         Height = 430;
         ResizeMode = ResizeMode.NoResize;
@@ -333,7 +488,7 @@ internal sealed class InstallerWindow : Window
         });
         header.Children.Add(new TextBlock
         {
-            Text = "v2.0.0 • Universal RGB & AIO LCD Studio • Local AI Voice • File Manager • System Maintenance",
+            Text = "v2.1.0 • Self-Contained EQ & Local AI Voice • Universal RGB & AIO LCD Studio • File Manager • System Maintenance",
             FontSize = 11.5,
             Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xC5, 0xFD)),
             Margin = new Thickness(0, 4, 0, 0),
@@ -492,7 +647,7 @@ internal sealed class InstallerWindow : Window
         }
 
         InstallSucceeded = true;
-        _statusText.Text = "WAOM v2.0 installed successfully!";
+        _statusText.Text = "WAOM v2.1 installed successfully!";
         _statusText.Foreground = new SolidColorBrush(Color.FromRgb(0x34, 0xD3, 0x99));
 
         if (launchNow && File.Exists(resultOrErr))

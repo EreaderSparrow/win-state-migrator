@@ -79,41 +79,51 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
 
         bool needsResidentLoop = false;
 
-        // 2. Restore saved OpenRGB zone sizes & apply Startup RGB Profile
+        // 2. Restore saved OpenRGB zone sizes & apply Startup RGB Profile (including motherboard cold-boot settling)
         try
         {
             var hwCfg = RgbLightingService.LoadHardwareConfig();
+            var profiles = RgbLightingService.LoadProfiles();
+            var startupProfile = RgbLightingService.ResolveStartupProfile(settings, profiles);
             bool hasSavedZones = settings.ApplySavedRgbZoneSizesOnLaunch && hwCfg.DeviceConfigs.Count > 0;
-            bool hasRgbProfile = settings.ApplyStartupRgbProfile && !string.IsNullOrWhiteSpace(settings.StartupRgbProfileName);
+            bool hasRgbProfile = startupProfile is not null;
 
             if (hasSavedZones || hasRgbProfile)
             {
-                var (rgbOk, _) = await _rgbService.EnsureConnectedAsync(null, ct);
-                if (rgbOk && hasRgbProfile)
+                var (rgbOk, _) = await _rgbService.ConnectAndPrepareForStartupBootAsync(ct);
+                if (rgbOk && startupProfile is not null)
                 {
-                    var profiles = RgbLightingService.LoadProfiles();
-                    var profile = profiles.FirstOrDefault(p => p.Name.Equals(settings.StartupRgbProfileName, StringComparison.OrdinalIgnoreCase));
-                    if (profile is not null)
+                    var excluded = new HashSet<string>(hwCfg.DisabledDeviceKeys ?? [], StringComparer.OrdinalIgnoreCase);
+
+                    if (startupProfile.Effect is RgbEffectKind.Static or RgbEffectKind.LightsOut)
                     {
-                        if (profile.Effect is RgbEffectKind.Static or RgbEffectKind.LightsOut)
+                        byte r = startupProfile.Effect == RgbEffectKind.LightsOut ? (byte)0 : startupProfile.Red;
+                        byte g = startupProfile.Effect == RgbEffectKind.LightsOut ? (byte)0 : startupProfile.Green;
+                        byte b = startupProfile.Effect == RgbEffectKind.LightsOut ? (byte)0 : startupProfile.Blue;
+                        int bright = startupProfile.Effect == RgbEffectKind.LightsOut ? 100 : startupProfile.BrightnessPercent;
+
+                        await Task.Run(() => _rgbService.ApplyStaticColorToAllDetailed(r, g, b, bright, excluded), ct);
+
+                        // Second confirmation push 1.5s later so late post-logon motherboard USB HID resets never override wake-up color
+                        await Task.Delay(1500, ct);
+                        await Task.Run(() =>
                         {
-                            byte r = profile.Effect == RgbEffectKind.LightsOut ? (byte)0 : profile.Red;
-                            byte g = profile.Effect == RgbEffectKind.LightsOut ? (byte)0 : profile.Green;
-                            byte b = profile.Effect == RgbEffectKind.LightsOut ? (byte)0 : profile.Blue;
-                            await Task.Run(() => _rgbService.ApplyStaticColorToAllDetailed(r, g, b, profile.BrightnessPercent), ct);
-                        }
-                        else
-                        {
-                            needsResidentLoop = true;
-                            _ = Task.Run(() => _rgbService.RunSoftwareEffectLoopAsync(
-                                profile.Effect,
-                                profile.Red,
-                                profile.Green,
-                                profile.Blue,
-                                profile.EffectSpeedPercent,
-                                ct,
-                                profile.BrightnessPercent), ct);
-                        }
+                            _rgbService.ReapplySavedZoneSizes();
+                            _rgbService.ApplyStaticColorToAllDetailed(r, g, b, bright, excluded);
+                        }, ct);
+                    }
+                    else
+                    {
+                        needsResidentLoop = true;
+                        _ = Task.Run(() => _rgbService.RunSoftwareEffectLoopAsync(
+                            startupProfile.Effect,
+                            startupProfile.Red,
+                            startupProfile.Green,
+                            startupProfile.Blue,
+                            startupProfile.EffectSpeedPercent,
+                            ct,
+                            startupProfile.BrightnessPercent,
+                            excluded), ct);
                     }
                 }
             }

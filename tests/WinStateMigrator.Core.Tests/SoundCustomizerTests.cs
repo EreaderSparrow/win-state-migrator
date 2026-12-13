@@ -231,6 +231,219 @@ public sealed class SoundCustomizerTests
         }
     }
 
+    [Fact]
+    public void EmbeddedApoEngineArchive_IsBundledInsideCoreAssemblyWithAllRuntimeDlls()
+    {
+        using var stream = typeof(SoundCustomizerService).Assembly
+            .GetManifestResourceStream(SoundCustomizerService.EmbeddedApoArchiveResourceName);
+        Assert.NotNull(stream);
+
+        using var zip = new System.IO.Compression.ZipArchive(stream!, System.IO.Compression.ZipArchiveMode.Read);
+        var names = zip.Entries.Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        Assert.Contains("EqualizerAPO.dll", names);
+        Assert.Contains("fftw3f.dll", names);
+        Assert.Contains("sndfile.dll", names);
+        Assert.Contains("msvcp140.dll", names);
+        Assert.Contains("vcruntime140.dll", names);
+        Assert.Contains("vcruntime140_1.dll", names);
+        Assert.True(SoundCustomizerService.IsBuiltInOrSystemApoAvailable());
+    }
+
+    [Fact]
+    public void SavedDevicePresets_ScopePerDeviceWithUsbGuidFallbackAndOptionalSharing()
+    {
+        var razerNewPort = new AudioEndpointInfo(
+            "{0.0.0.00000000}.{91c11bf7-4108-49bf-b3ae-5e019d7a8eee}",
+            "{91c11bf7-4108-49bf-b3ae-5e019d7a8eee}",
+            "Speakers (Razer USB Sound Card)",
+            AudioDeviceFlowKind.OutputSpeaker,
+            true,
+            true);
+
+        var alienwareHeadset = new AudioEndpointInfo(
+            "{0.0.0.00000000}.{a1feaf1f-d316-4ef7-90d6-13e44a4261bb}",
+            "{a1feaf1f-d316-4ef7-90d6-13e44a4261bb}",
+            "Headphones (AWPRO H Wireless Game)",
+            AudioDeviceFlowKind.OutputSpeaker,
+            false,
+            false);
+
+        // Preset saved when Razer was plugged into an older USB port GUID
+        var razerPreset = new SavedSpeakerDevicePreset(
+            Id: "p1",
+            PresetName: "Razer V-Shape Bass",
+            EndpointGuid: "{5eeb0953-68fa-4490-9640-45823b208fe0}",
+            DeviceName: "Speakers (Razer USB Sound Card)",
+            PreampDb: -6.0,
+            BassBoostDb: 8.0,
+            ClarityDb: 2.5,
+            Bands10Db: [8, 6, 3, 0, -1, -2, 0, 2, 4, 6],
+            SharedAcrossAllSpeakers: false);
+
+        var sharedSpeakerPreset = razerPreset with
+        {
+            Id = "p2",
+            PresetName = "Universal Late Night",
+            SharedAcrossAllSpeakers = true
+        };
+
+        Assert.True(razerPreset.MatchesSpeaker(razerNewPort));
+        Assert.False(razerPreset.MatchesSpeaker(alienwareHeadset));
+        Assert.True(sharedSpeakerPreset.MatchesSpeaker(alienwareHeadset));
+
+        var minifuseMic = new AudioEndpointInfo(
+            "{0.0.1.00000000}.{87a21676-5c34-4240-a28f-e9d14bc88566}",
+            "{87a21676-5c34-4240-a28f-e9d14bc88566}",
+            "Input 1 (Minifuse 1)",
+            AudioDeviceFlowKind.InputMicrophone,
+            true,
+            false);
+
+        var headsetMic = new AudioEndpointInfo(
+            "{0.0.1.00000000}.{71a2f941-15ef-465f-b8d7-2634ad3773a7}",
+            "{71a2f941-15ef-465f-b8d7-2634ad3773a7}",
+            "Headset Microphone (AWPRO H Wireless Chat)",
+            AudioDeviceFlowKind.InputMicrophone,
+            false,
+            false);
+
+        var xlrPreset = new SavedMicDevicePreset(
+            Id: "m1",
+            PresetName: "XLR Podcast + Rick AI",
+            EndpointGuid: "{87a21676-5c34-4240-a28f-e9d14bc88566}",
+            DeviceName: "Input 1 (Minifuse 1)",
+            StudioPresetName: "Podcast Broadcast",
+            MicGainDb: 3.5,
+            HighPassRumbleCut: true,
+            WarmthDb: 3.0,
+            DeMudDb: -3.5,
+            PresenceDb: 3.5,
+            AirDb: 2.0,
+            UseSystemWideMicApo: true,
+            UseAiVoiceChanger: true,
+            SelectedAiVoiceId: "rick_grimes",
+            AiPitchShiftSemitones: 0.0,
+            SharedAcrossAllMics: false);
+
+        Assert.True(xlrPreset.MatchesMic(minifuseMic));
+        Assert.False(xlrPreset.MatchesMic(headsetMic));
+    }
+
+    [Fact]
+    public void LegacyJsonAndSystemWideMicApoConfig_RoundTripsCleanly()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "WsmAudioLegacy_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var path = Path.Combine(tempDir, "audio_customizer.json");
+
+        try
+        {
+            // Simulate legacy v2.0.0 JSON without savedSpeakerPresets or savedMicPresets
+            const string legacyJson = """
+            {
+              "speakerProfiles": [
+                {
+                  "endpointGuid": "{91c11bf7-4108-49bf-b3ae-5e019d7a8eee}",
+                  "deviceName": "Speakers (Razer USB Sound Card)",
+                  "isEnabled": true,
+                  "presetName": "Custom EQ",
+                  "preampDb": -6.0,
+                  "bassBoostDb": 5.0,
+                  "clarityDb": 1.5,
+                  "bands10Db": [6, 4, 2, 0, -1, -1, 0, 1, 2, 4]
+                }
+              ],
+              "micProfiles": [
+                {
+                  "endpointGuid": "{87a21676-5c34-4240-a28f-e9d14bc88566}",
+                  "deviceName": "Input 1 (Minifuse 1)",
+                  "isEnabled": true,
+                  "studioPresetName": "Podcast Broadcast",
+                  "micGainDb": 4.0,
+                  "highPassRumbleCut": true,
+                  "warmthDb": 3.0,
+                  "deMudDb": -3.5,
+                  "presenceDb": 4.0,
+                  "airDb": 2.5,
+                  "voiceEffect": 0,
+                  "pitchSemitones": 0,
+                  "robotRingModPercent": 0,
+                  "alienVibratoPercent": 0,
+                  "radioCrushPercent": 0,
+                  "caveEchoPercent": 0
+                }
+              ],
+              "autoSwitchDefaultMicForDiscord": true,
+              "savedRealDefaultMicId": null
+            }
+            """;
+
+            File.WriteAllText(path, legacyJson);
+            var loaded = SoundCustomizerService.LoadState(path);
+
+            Assert.NotNull(loaded.SavedSpeakerPresets);
+            Assert.NotNull(loaded.SavedMicPresets);
+            Assert.Empty(loaded.SafeSpeakerPresets);
+            Assert.Empty(loaded.SafeMicPresets);
+            Assert.False(loaded.MicProfiles[0].UseSystemWideMicApo);
+
+            // Enable Always-On System-Wide Mic APO EQ and verify EqualizerAPO filter output
+            var updatedMic = loaded.MicProfiles[0] with { UseSystemWideMicApo = true };
+            var updatedState = loaded with
+            {
+                MicProfiles = [updatedMic],
+                SavedSpeakerPresets =
+                [
+                    new SavedSpeakerDevicePreset(
+                        "sp1",
+                        "FPS Competitive",
+                        "{91c11bf7-4108-49bf-b3ae-5e019d7a8eee}",
+                        "Speakers (Razer USB Sound Card)",
+                        -2.5,
+                        -2.0,
+                        3.0,
+                        [-4, -3, -2, -1, 1, 3, 5, 4.5, 2.5, 1])
+                ],
+                SavedMicPresets =
+                [
+                    new SavedMicDevicePreset(
+                        "mp1",
+                        "Minifuse Broadcast",
+                        "{87a21676-5c34-4240-a28f-e9d14bc88566}",
+                        "Input 1 (Minifuse 1)",
+                        "Podcast Broadcast",
+                        4.0,
+                        true,
+                        3.0,
+                        -3.5,
+                        4.0,
+                        2.5,
+                        UseSystemWideMicApo: true)
+                ]
+            };
+
+            var apoText = SoundCustomizerService.BuildEqualizerApoConfigText(updatedState);
+            Assert.Contains("Device: {91c11bf7-4108-49bf-b3ae-5e019d7a8eee}", apoText);
+            Assert.Contains("Device: {87a21676-5c34-4240-a28f-e9d14bc88566}", apoText);
+            Assert.Contains("Filter: ON HPQ Fc 80 Hz Q 0.71", apoText);
+            Assert.Contains("Filter: ON PK Fc 155 Hz Gain 3.0 dB Q 0.85", apoText);
+            Assert.Contains("Filter: ON PK Fc 3200 Hz Gain 4.0 dB Q 0.90", apoText);
+
+            SoundCustomizerService.SaveState(updatedState, path);
+            var reloaded = SoundCustomizerService.LoadState(path);
+            Assert.Single(reloaded.SafeSpeakerPresets);
+            Assert.Single(reloaded.SafeMicPresets);
+            Assert.Equal("FPS Competitive", reloaded.SafeSpeakerPresets[0].PresetName);
+            Assert.Equal("Minifuse Broadcast", reloaded.SafeMicPresets[0].PresetName);
+            Assert.True(reloaded.MicProfiles[0].UseSystemWideMicApo);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     private sealed class SyntheticSineSampleProvider(int sampleRate, int channels) : ISampleProvider
     {
         private int _sampleIndex;

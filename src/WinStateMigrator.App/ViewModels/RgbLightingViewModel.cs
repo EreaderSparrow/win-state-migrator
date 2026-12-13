@@ -186,6 +186,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
     private RgbModeInfo? _selectedDeviceMode;
     private RgbLightingProfile? _selectedProfile;
     private string _newProfileName = "Cyber Blue Setup";
+    private string _startupRgbProfileBadge = string.Empty;
     private bool _isZoneDrawerExpanded;
 
     public static IReadOnlyList<RgbSwatchPreset> QuickSwatches { get; } =
@@ -262,6 +263,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         });
         SaveProfileCommand = new RelayCommand(SaveCurrentProfile, () => !string.IsNullOrWhiteSpace(NewProfileName));
         ApplyProfileCommand = new AsyncRelayCommand(ApplySelectedProfileAsync, () => SelectedProfile is not null && IsConnected && !_main.IsBusy, _main.HandleUnhandledError);
+        SetStartupProfileCommand = new RelayCommand(SetSelectedAsStartupProfile, () => SelectedProfile is not null);
         DeleteProfileCommand = new RelayCommand(DeleteSelectedProfile, () => SelectedProfile is not null);
 
         // Per-Zone ARGB Hardware Drawer Commands
@@ -298,6 +300,15 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
                 }
             },
             p => p is RgbZoneItemViewModel z && IsConnected && !_main.IsBusy && !_isZoneOperationBusy && (z.CurrentLedCount > 0 || (z.IsResizable && z.EditableLedCount > 0)));
+
+        SelectedProfile = Profiles.FirstOrDefault();
+        RefreshStartupRgbProfileBadge();
+        AppSettingsService.SettingsChanged += OnExternalAppSettingsChanged;
+    }
+
+    private void OnExternalAppSettingsChanged(AppSettings _)
+    {
+        Application.Current?.Dispatcher?.InvokeAsync(RefreshStartupRgbProfileBadge);
     }
 
     public AioLcdStudioViewModel LcdStudio { get; }
@@ -317,6 +328,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
     public RelayCommand SelectSwatchCommand { get; }
     public RelayCommand SaveProfileCommand { get; }
     public AsyncRelayCommand ApplyProfileCommand { get; }
+    public RelayCommand SetStartupProfileCommand { get; }
     public RelayCommand DeleteProfileCommand { get; }
 
     public RelayCommand ToggleZoneDrawerCommand { get; }
@@ -533,6 +545,46 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         }
     }
 
+    public string StartupRgbProfileBadge
+    {
+        get => _startupRgbProfileBadge;
+        private set => SetProperty(ref _startupRgbProfileBadge, value);
+    }
+
+    private void RefreshStartupRgbProfileBadge()
+    {
+        var cfg = AppSettingsService.Load();
+        var resolved = RgbLightingService.ResolveStartupProfile(cfg, Profiles.ToList(), persistResolvedFallbackToSettings: true);
+        StartupRgbProfileBadge = resolved is not null
+            ? $"★ Wake-Up: {resolved.Name}"
+            : (cfg.ApplyStartupRgbProfile ? "Save a profile for PC wake-up" : "Startup RGB Off");
+    }
+
+    private void SyncProfileAsStartupDefaultIfEnabled(string profileName, bool forceEnable = false)
+    {
+        try
+        {
+            var cfg = AppSettingsService.Load();
+            if (forceEnable || cfg.ApplyStartupRgbProfile)
+            {
+                AppSettingsService.Save(cfg with
+                {
+                    ApplyStartupRgbProfile = true,
+                    StartupRgbProfileName = profileName
+                });
+            }
+            RefreshStartupRgbProfileBadge();
+        }
+        catch { }
+    }
+
+    private void SetSelectedAsStartupProfile()
+    {
+        if (SelectedProfile is null) return;
+        SyncProfileAsStartupDefaultIfEnabled(SelectedProfile.Name, forceEnable: true);
+        StatusMessage = $"Set '{SelectedProfile.Name}' as your PC Wake-Up / Startup RGB profile!";
+    }
+
     /// <summary>
     /// Called automatically when the user opens the RGB &amp; Lighting tab.
     /// </summary>
@@ -549,22 +601,21 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
     {
         var settings = AppSettingsService.Load();
         var hwCfg = RgbLightingService.LoadHardwareConfig();
+        var startupProfile = RgbLightingService.ResolveStartupProfile(settings, Profiles.ToList());
 
         var shouldConnectRgb =
             (settings.ApplySavedRgbZoneSizesOnLaunch && hwCfg.DeviceConfigs.Count > 0) ||
-            (settings.ApplyStartupRgbProfile && !string.IsNullOrWhiteSpace(settings.StartupRgbProfileName));
+            startupProfile is not null;
 
         if (shouldConnectRgb)
         {
+            await _service.ConnectAndPrepareForStartupBootAsync();
             await ConnectAndScanAsync();
-            if (IsConnected && settings.ApplyStartupRgbProfile && !string.IsNullOrWhiteSpace(settings.StartupRgbProfileName))
+            if (IsConnected && startupProfile is not null)
             {
-                var match = Profiles.FirstOrDefault(p => p.Name.Equals(settings.StartupRgbProfileName, StringComparison.OrdinalIgnoreCase));
-                if (match is not null)
-                {
-                    SelectedProfile = match;
-                    await ApplySelectedProfileAsync();
-                }
+                SelectedProfile = Profiles.FirstOrDefault(p => p.Name.Equals(startupProfile.Name, StringComparison.OrdinalIgnoreCase))
+                                  ?? startupProfile;
+                await ApplySelectedProfileAsync();
             }
         }
 
@@ -584,19 +635,20 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
 
     public void RefreshCommandStates()
     {
-        ConnectAndScanCommand.RaiseCanExecuteChanged();
-        IsolateVendorConflictsCommand.RaiseCanExecuteChanged();
-        ApplyAllCommand.RaiseCanExecuteChanged();
-        LightsOutCommand.RaiseCanExecuteChanged();
-        ApplySelectedDeviceCommand.RaiseCanExecuteChanged();
-        SaveDeviceModeCommand.RaiseCanExecuteChanged();
-        SaveProfileCommand.RaiseCanExecuteChanged();
-        ApplyProfileCommand.RaiseCanExecuteChanged();
-        DeleteProfileCommand.RaiseCanExecuteChanged();
-        ToggleZoneDrawerCommand.RaiseCanExecuteChanged();
-        ApplyZoneSizeCommand.RaiseCanExecuteChanged();
-        IsolateZoneTestCommand.RaiseCanExecuteChanged();
-        ChaseTestZoneCommand.RaiseCanExecuteChanged();
+        ConnectAndScanCommand?.RaiseCanExecuteChanged();
+        IsolateVendorConflictsCommand?.RaiseCanExecuteChanged();
+        ApplyAllCommand?.RaiseCanExecuteChanged();
+        LightsOutCommand?.RaiseCanExecuteChanged();
+        ApplySelectedDeviceCommand?.RaiseCanExecuteChanged();
+        SaveDeviceModeCommand?.RaiseCanExecuteChanged();
+        SaveProfileCommand?.RaiseCanExecuteChanged();
+        ApplyProfileCommand?.RaiseCanExecuteChanged();
+        SetStartupProfileCommand?.RaiseCanExecuteChanged();
+        DeleteProfileCommand?.RaiseCanExecuteChanged();
+        ToggleZoneDrawerCommand?.RaiseCanExecuteChanged();
+        ApplyZoneSizeCommand?.RaiseCanExecuteChanged();
+        IsolateZoneTestCommand?.RaiseCanExecuteChanged();
+        ChaseTestZoneCommand?.RaiseCanExecuteChanged();
     }
 
     private void SetRgb(byte r, byte g, byte b)
@@ -1190,7 +1242,8 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         Profiles.Insert(0, profile);
         SelectedProfile = profile;
         RgbLightingService.SaveProfiles(Profiles.ToList());
-        StatusMessage = $"Saved RGB profile '{name}' ({profile.ColorHex}, {profile.BrightnessPercent}%, {profile.Effect}).";
+        SyncProfileAsStartupDefaultIfEnabled(name);
+        StatusMessage = $"Saved RGB profile '{name}' ({profile.ColorHex}, {profile.BrightnessPercent}%, {profile.Effect}) — set as active Wake-Up profile.";
     }
 
     private async Task ApplySelectedProfileAsync()
@@ -1210,6 +1263,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
             _suppressLiveDebounce = false;
         }
 
+        SyncProfileAsStartupDefaultIfEnabled(SelectedProfile.Name);
         await ApplyToAllAsync();
     }
 
@@ -1220,6 +1274,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         Profiles.Remove(SelectedProfile);
         SelectedProfile = Profiles.FirstOrDefault();
         RgbLightingService.SaveProfiles(Profiles.ToList());
+        RefreshStartupRgbProfileBadge();
         StatusMessage = $"Deleted RGB profile '{name}'.";
     }
 
@@ -1246,6 +1301,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        AppSettingsService.SettingsChanged -= OnExternalAppSettingsChanged;
         StopActiveEffectLoop();
         LcdStudio.Dispose();
         _service.Dispose();

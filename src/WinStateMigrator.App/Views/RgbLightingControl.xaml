@@ -517,7 +517,24 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
-                            <TextBlock Grid.Row="0" Text="Saved RGB Profiles" FontWeight="SemiBold" FontSize="13" Foreground="#F3F4F6" Margin="0,0,0,8" />
+                            <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                                <Border DockPanel.Dock="Right"
+                                        Background="#112E25"
+                                        BorderBrush="#10B981"
+                                        BorderThickness="1"
+                                        CornerRadius="4"
+                                        Padding="7,2"
+                                        MaxWidth="195"
+                                        VerticalAlignment="Center"
+                                        ToolTip="{Binding StartupRgbProfileBadge}">
+                                    <TextBlock Text="{Binding StartupRgbProfileBadge, Mode=OneWay}"
+                                               FontSize="10.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="#6EE7B7"
+                                               TextTrimming="CharacterEllipsis" />
+                                </Border>
+                                <TextBlock Text="Saved RGB Profiles" FontWeight="SemiBold" FontSize="13" Foreground="#F3F4F6" VerticalAlignment="Center" />
+                            </DockPanel>
 
                             <DockPanel Grid.Row="1" Margin="0,0,0,8">
                                 <Button DockPanel.Dock="Right"
@@ -557,15 +574,24 @@
                                         Command="{Binding DeleteProfileCommand}"
                                         Background="#252C3B"
                                         BorderBrush="#4B5563"
+                                        Padding="10,6"
+                                        Margin="0,0,6,0" />
+                                <Button Content="★ Set Wake-Up"
+                                        Command="{Binding SetStartupProfileCommand}"
+                                        Background="#112E25"
+                                        BorderBrush="#10B981"
+                                        Foreground="#A7F3D0"
+                                        FontWeight="SemiBold"
                                         Padding="11,6"
-                                        Margin="0,0,8,0" />
+                                        Margin="0,0,6,0"
+                                        ToolTip="Sets this profile as the default RGB profile your motherboard, GPU, RAM &amp; fans wake up to when Windows starts" />
                                 <Button Content="Apply Profile"
                                         Command="{Binding ApplyProfileCommand}"
                                         Background="#2563EB"
                                         Foreground="#FFFFFF"
                                         BorderBrush="#60A5FA"
                                         FontWeight="SemiBold"
-                                        Padding="14,6" />
+                                        Padding="13,6" />
                             </StackPanel>
                         </Grid>
                     </Border>

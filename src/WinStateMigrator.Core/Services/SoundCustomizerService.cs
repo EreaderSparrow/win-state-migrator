@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -13,22 +15,59 @@ using WinStateMigrator.Core.Models;
 namespace WinStateMigrator.Core.Services;
 
 /// <summary>
-/// Safe, zero-risk Sound &amp; Microphone Customizer:
-/// 1. Per-device 10-band Speaker EQ via Equalizer APO's pure GraphicEQ/Filter text config (delegating device
-///    registration strictly to Equalizer APO's official DeviceSelector.exe so vendor Child APO chains stay intact).
-/// 2. 100% memory-safe managed C# WASAPI real-time Studio Mic Tuner &amp; Voice Changer with automatic
-///    "WinState Virtual Mic" provisioning, XLR mono-centering, and exact MixFormat adaptation for Discord &amp; Games.
-/// 3. Automatic self-healing RepairBrokenApoEndpoints() + stale Default-Mic restoration on startup.
+/// 100% Self-Sufficient Sound &amp; Microphone Customizer:
+/// 1. Built-in embedded headless x64 Windows APO DSP runtime (auto-provisioned to Program Files\WAOM\AudioEngine
+///    with zero external app installs, zero Qt GUI tools, and zero DeviceSelector.exe dependency).
+/// 2. Safe native C# Child-APO v2 endpoint hooking &amp; typed factory FxProperties backup/restore for both
+///    Speakers/Headphones EQ and optional Always-On System-Wide Microphone Studio EQ.
+/// 3. 100% memory-safe managed C# WASAPI real-time Studio Mic Tuner, YIN Auto-Tune &amp; Local DirectML GPU RVC AI
+///    Voice Changer with automatic signed "WinState Virtual Mic" provisioning and zero double-EQ protection.
 /// </summary>
 public sealed class SoundCustomizerService : IDisposable
 {
-    public const string EqualizerApoDir = @"C:\Program Files\EqualizerAPO";
-    public const string EqualizerApoConfigDir = @"C:\Program Files\EqualizerAPO\config";
-    public const string EqualizerApoVstDir = @"C:\Program Files\EqualizerAPO\VSTPlugins";
+    public const string LegacyEqualizerApoDir = @"C:\Program Files\EqualizerAPO";
+    public const string LegacyEqualizerApoConfigDir = @"C:\Program Files\EqualizerAPO\config";
+    public const string LegacyEqualizerApoVstDir = @"C:\Program Files\EqualizerAPO\VSTPlugins";
     public const string WinStateIncludeFileName = "winstate_audio.txt";
+    public const string EmbeddedApoArchiveResourceName = "WinStateMigrator.Core.WaomApoEngine.zip";
 
+    private const string WaomCleanConfigHeader = "# Managed by WAOM Built-In Audio Engine";
     private const string ApoPreMixClsid = "{EACD2258-FCAC-4FF4-B36D-419E924A6D79}";
     private const string ApoPostMixClsid = "{EC1CC9CE-FAED-4822-828A-82A81A6F018F}";
+    private const string ApoInterfaceGuid = "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}";
+    private const string DefaultSignalProcessingMode = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
+
+    // Windows MMDevice FxProperties property keys (matching DeviceAPOInfo v2 specification)
+    private const string PKeyLfx = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1";
+    private const string PKeyGfx = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},2";
+    private const string PKeySfx = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5";
+    private const string PKeyMfx = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6";
+    private const string PKeyEfx = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7";
+    private const string PKeyCompositeSfx = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13";
+    private const string PKeyCompositeEfx = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},15";
+    private const string PKeySfxModes = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5";
+    private const string PKeyEfxModes = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7";
+    private const string PKeyDisableSysFxLegacy = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},3";
+    private const string PKeyDisableSysFx = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
+    private const string MissingChildSentinel = "!VALUE";
+
+    private const string EqualizerApoRegRoot = @"SOFTWARE\EqualizerAPO";
+    private const string EqualizerApoChildRegRoot = @"SOFTWARE\EqualizerAPO\Child APOs";
+    private const string WaomChildBackupRegRoot = @"SOFTWARE\WAOM\AudioEngine\ChildAPOs";
+
+    private static readonly string[] RequiredEngineFiles =
+    [
+        "EqualizerAPO.dll",
+        "fftw3f.dll",
+        "sndfile.dll",
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll"
+    ];
+
+    private static readonly object _apoInstallLock = new();
 
     private readonly object _voiceEngineLock = new();
     private readonly AiVoiceModelCatalogService _aiCatalog;
@@ -67,34 +106,56 @@ public sealed class SoundCustomizerService : IDisposable
             0f,
             1f);
 
+    public static string GetBuiltInApoEngineDir() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WAOM", "AudioEngine");
+
+    public static string GetBuiltInApoConfigDir() =>
+        Path.Combine(GetBuiltInApoEngineDir(), "config");
+
     public static string GetStateFilePath() =>
         Path.Combine(AppSettingsService.GetAppDataRoot(), "audio_customizer.json");
 
-    public static bool IsEqualizerApoInstalled() =>
-        File.Exists(Path.Combine(EqualizerApoDir, "EqualizerAPO.dll"));
+    /// <summary>
+    /// Returns true whenever either WAOM's embedded APO engine resource is compiled in (always true in WAOM builds)
+    /// or an active APO engine DLL is already deployed on disk.
+    /// </summary>
+    public static bool IsBuiltInOrSystemApoAvailable()
+    {
+        if (File.Exists(Path.Combine(GetBuiltInApoEngineDir(), "EqualizerAPO.dll")) ||
+            File.Exists(Path.Combine(LegacyEqualizerApoDir, "EqualizerAPO.dll")))
+        {
+            return true;
+        }
+
+        using var stream = typeof(SoundCustomizerService).Assembly.GetManifestResourceStream(EmbeddedApoArchiveResourceName);
+        return stream is not null;
+    }
+
+    public static bool IsEqualizerApoInstalled() => IsBuiltInOrSystemApoAvailable();
 
     public static SavedAudioCustomizerState LoadState(string? customPath = null)
     {
         var path = string.IsNullOrWhiteSpace(customPath) ? GetStateFilePath() : customPath;
         if (!File.Exists(path))
         {
-            return new SavedAudioCustomizerState([], []);
+            return new SavedAudioCustomizerState([], []).Normalize();
         }
 
         try
         {
             var json = File.ReadAllText(path, Encoding.UTF8);
-            return JsonSerializer.Deserialize<SavedAudioCustomizerState>(json, BackupManifest.JsonOptions)
-                   ?? new SavedAudioCustomizerState([], []);
+            var parsed = JsonSerializer.Deserialize<SavedAudioCustomizerState>(json, BackupManifest.JsonOptions);
+            return (parsed ?? new SavedAudioCustomizerState([], [])).Normalize();
         }
         catch
         {
-            return new SavedAudioCustomizerState([], []);
+            return new SavedAudioCustomizerState([], []).Normalize();
         }
     }
 
     public static void SaveState(SavedAudioCustomizerState state, string? customPath = null)
     {
+        var normalized = state.Normalize();
         var path = string.IsNullOrWhiteSpace(customPath) ? GetStateFilePath() : customPath;
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrWhiteSpace(dir))
@@ -103,14 +164,135 @@ public sealed class SoundCustomizerService : IDisposable
         }
 
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(state, BackupManifest.JsonOptions), Encoding.UTF8);
+        File.WriteAllText(tmp, JsonSerializer.Serialize(normalized, BackupManifest.JsonOptions), Encoding.UTF8);
         File.Move(tmp, path, overwrite: true);
     }
 
     /// <summary>
-    /// Automatically detects and repairs any audio endpoint whose FxProperties received EqualizerAPO CLSIDs
-    /// without a valid EqualizerAPO\Child APOs chain, and restores the user's real Default Mic if a prior session
-    /// exited while "WinState Virtual Mic" was temporarily set as Default Mic.
+    /// Ensures WAOM's self-contained headless x64 APO DSP runtime is extracted to Program Files\WAOM\AudioEngine,
+    /// readable by NT AUTHORITY\LOCAL SERVICE (audiodg.exe), and registered in Windows COM + AudioEngine if no valid
+    /// APO registration currently exists on disk (e.g. clean Windows PC or after Equalizer APO is uninstalled).
+    /// </summary>
+    public static (bool Ok, bool RegistrationChanged, string EngineDir, string Message) EnsureBuiltInApoEngineReady()
+    {
+        lock (_apoInstallLock)
+        {
+            var builtInDir = GetBuiltInApoEngineDir();
+            var builtInCfgDir = GetBuiltInApoConfigDir();
+            var builtInDll = Path.Combine(builtInDir, "EqualizerAPO.dll");
+            bool registrationChanged = false;
+
+            try
+            {
+                bool anyMissing = RequiredEngineFiles.Any(f => !File.Exists(Path.Combine(builtInDir, f)));
+                if (anyMissing)
+                {
+                    Directory.CreateDirectory(builtInDir);
+                    using var stream = typeof(SoundCustomizerService).Assembly.GetManifestResourceStream(EmbeddedApoArchiveResourceName);
+                    if (stream is not null)
+                    {
+                        using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+                        foreach (var entry in archive.Entries)
+                        {
+                            if (string.IsNullOrWhiteSpace(entry.Name)) continue;
+                            var destFile = Path.Combine(builtInDir, entry.Name);
+                            try
+                            {
+                                if (File.Exists(destFile) && new FileInfo(destFile).Length == entry.Length)
+                                {
+                                    continue;
+                                }
+
+                                using var entryStream = entry.Open();
+                                using var outFs = new FileStream(destFile, FileMode.Create, FileAccess.Write, FileShare.Read);
+                                entryStream.CopyTo(outFs);
+                            }
+                            catch (IOException) when (File.Exists(destFile))
+                            {
+                                // Already loaded in audiodg.exe — safe to keep existing binary
+                            }
+                        }
+                    }
+                }
+
+                Directory.CreateDirectory(builtInCfgDir);
+                EnsureAudioServiceReadPermissions(builtInDir);
+
+                var mainBuiltInCfg = Path.Combine(builtInCfgDir, "config.txt");
+                EnsureCleanWaomMainConfig(mainBuiltInCfg);
+
+                // Inspect active COM registration; if missing or pointing to a deleted DLL, register WAOM's built-in engine
+                string? registeredPreDll = ReadRegisteredInprocServerDll(ApoPreMixClsid);
+                string? registeredPostDll = ReadRegisteredInprocServerDll(ApoPostMixClsid);
+                bool preExists = !string.IsNullOrWhiteSpace(registeredPreDll) && File.Exists(registeredPreDll);
+                bool postExists = !string.IsNullOrWhiteSpace(registeredPostDll) && File.Exists(registeredPostDll);
+                bool preApoMetaOk = HasAudioProcessingObjectRegistration(ApoPreMixClsid);
+                bool postApoMetaOk = HasAudioProcessingObjectRegistration(ApoPostMixClsid);
+
+                string targetDll = (preExists && postExists)
+                    ? registeredPreDll!
+                    : (File.Exists(builtInDll)
+                        ? builtInDll
+                        : Path.Combine(LegacyEqualizerApoDir, "EqualizerAPO.dll"));
+
+                if (!File.Exists(targetDll))
+                {
+                    return (false, false, builtInDir, "Built-in WAOM Audio Engine DLL could not be provisioned (check Administrator rights).");
+                }
+
+                string targetEngineDir = Path.GetDirectoryName(targetDll) ?? builtInDir;
+                string targetConfigDir = Path.Combine(targetEngineDir, "config");
+                Directory.CreateDirectory(targetConfigDir);
+
+                if (!preExists || !postExists || !preApoMetaOk || !postApoMetaOk)
+                {
+                    RegisterApoComClass(ApoPreMixClsid, "EqualizerAPO Pre-Mix Class", targetDll);
+                    RegisterApoComClass(ApoPostMixClsid, "EqualizerAPO Post-Mix Class", targetDll);
+                    registrationChanged = true;
+                }
+
+                using (var apoRoot = Registry.LocalMachine.CreateSubKey(EqualizerApoRegRoot, writable: true))
+                {
+                    var curCfg = apoRoot.GetValue("ConfigPath")?.ToString();
+                    if (string.IsNullOrWhiteSpace(curCfg) || !Directory.Exists(curCfg) || !preExists || !postExists)
+                    {
+                        apoRoot.SetValue("InstallPath", targetEngineDir, RegistryValueKind.String);
+                        apoRoot.SetValue("ConfigPath", targetConfigDir, RegistryValueKind.String);
+                        apoRoot.SetValue("EnableTrace", "false", RegistryValueKind.String);
+                        registrationChanged = true;
+                    }
+                    else if (apoRoot.GetValue("EnableTrace") is null)
+                    {
+                        apoRoot.SetValue("EnableTrace", "false", RegistryValueKind.String);
+                    }
+                }
+
+                using (var childRoot = Registry.LocalMachine.CreateSubKey(EqualizerApoChildRegRoot, writable: true))
+                {
+                    // Restore any WAOM-backed Child APO entries if EqualizerAPO's uninstaller ever wiped Child APOs
+                    RestoreMirroredChildAposIfMissing(childRoot);
+                }
+
+                return (true, registrationChanged, targetEngineDir, $"WAOM Built-In Audio Engine active ({targetEngineDir}).");
+            }
+            catch (Exception ex)
+            {
+                var warn = $"Audio engine provisioning warning: {ex.Message}";
+                LiveTerminalBus.Warn(warn);
+                return (File.Exists(builtInDll) || File.Exists(Path.Combine(LegacyEqualizerApoDir, "EqualizerAPO.dll")),
+                    registrationChanged,
+                    builtInDir,
+                    warn);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Startup &amp; manual Audio Repair:
+    /// - When <paramref name="forceCleanConfig"/> is false (normal startup): repairs broken unchained endpoints,
+    ///   auto-provisions &amp; hooks any active connected device that has EQ enabled in saved state, and applies live EQ.
+    /// - When <paramref name="forceCleanConfig"/> is true ("Repair / Restore Stock Audio" button): cleanly unhooks
+    ///   all APO-hooked endpoints back to 100% stock factory driver FxProperties and restarts Windows Audio.
     /// </summary>
     public static (int RepairedCount, string Message) RepairBrokenApoEndpoints(bool forceCleanConfig = false)
     {
@@ -121,152 +303,315 @@ public sealed class SoundCustomizerService : IDisposable
 
         try
         {
-            var oldVst = Path.Combine(EqualizerApoVstDir, "wsm_voicefx.dll");
+            var oldVst = Path.Combine(LegacyEqualizerApoVstDir, "wsm_voicefx.dll");
             if (File.Exists(oldVst))
             {
                 try { File.Delete(oldVst); } catch { }
             }
 
+            EnableTakeOwnershipPrivilegesInternal();
+
             if (forceCleanConfig)
             {
-                var incPath = Path.Combine(EqualizerApoConfigDir, WinStateIncludeFileName);
-                if (File.Exists(incPath))
+                // Full factory reset requested by user: restore all hooked endpoints to stock driver FxProperties
+                var savedDefaults = CaptureCurrentDefaultEndpoints();
+
+                foreach (var flow in new[] { DataFlow.Render, DataFlow.Capture })
                 {
-                    try { File.WriteAllText(incPath, "# Cleared by Audio Repair" + Environment.NewLine, new UTF8Encoding(false)); } catch { }
-                }
-            }
-            else
-            {
-                var incPath = Path.Combine(EqualizerApoConfigDir, WinStateIncludeFileName);
-                if (File.Exists(incPath))
-                {
-                    try
+                    var flowFolder = flow == DataFlow.Render ? "Render" : "Capture";
+                    var flowRoot = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flowFolder}";
+                    using var rootKey = Registry.LocalMachine.OpenSubKey(flowRoot, writable: false);
+                    if (rootKey is null) continue;
+
+                    foreach (var guid in rootKey.GetSubKeyNames())
                     {
-                        var lines = File.ReadAllLines(incPath, Encoding.UTF8)
-                            .Where(l => !l.TrimStart().StartsWith("VSTPlugin:", StringComparison.OrdinalIgnoreCase))
-                            .ToArray();
-                        File.WriteAllLines(incPath, lines, new UTF8Encoding(false));
+                        bool hasApo = CheckEndpointHasAnyApoClsidInFx(flow, guid);
+                        using var childKey = Registry.LocalMachine.OpenSubKey($@"{EqualizerApoChildRegRoot}\{guid}", writable: false);
+                        if (!hasApo && childKey is null) continue;
+
+                        if (UninstallNativeApoFromEndpointCore(flow, guid))
+                        {
+                            repaired++;
+                            repairedGuids.Add(guid);
+                        }
                     }
-                    catch { }
                 }
+
+                // Clear active winstate_audio.txt files and turn off active EQ flags so user starts from clean stock audio
+                foreach (var cfgDir in GetActiveApoConfigDirectories())
+                {
+                    var incPath = Path.Combine(cfgDir, WinStateIncludeFileName);
+                    if (File.Exists(incPath))
+                    {
+                        try { File.WriteAllText(incPath, "# Cleared by WAOM Stock Audio Restore" + Environment.NewLine, new UTF8Encoding(false)); } catch { }
+                    }
+                }
+
+                try
+                {
+                    var state = LoadState();
+                    var resetSpeakers = state.SpeakerProfiles.Select(s => s with { IsEnabled = false }).ToList();
+                    var resetMics = state.MicProfiles.Select(m => m with { UseSystemWideMicApo = false }).ToList();
+                    SaveState(state with { SpeakerProfiles = resetSpeakers, MicProfiles = resetMics });
+                }
+                catch { }
+
+                LiveTerminalBus.Command("Restart-Service Audiosrv -Force (restoring clean factory headset/speaker audio)");
+                RestartWindowsAudioService();
+                RestoreDefaultEndpoints(savedDefaults);
+
+                var okMsg = repaired > 0
+                    ? $"Restored clean factory driver audio on {repaired} device(s) and restarted Windows Audio."
+                    : "Verified stock audio driver settings and restarted Windows Audio cleanly.";
+                LiveTerminalBus.Success(okMsg);
+                return (repaired, okMsg);
             }
 
-            EnableTakeOwnershipPrivilegesInternal();
-            var backupDir = Path.Combine(AppSettingsService.GetAppDataRoot(), "apo_backups");
+            // Normal startup self-heal: ensure engine is healthy, heal ONLY broken unchained endpoints,
+            // and auto-hook any active connected device whose saved profile has EQ enabled!
+            var (_, regChanged, _, _) = EnsureBuiltInApoEngineReady();
 
-            foreach (var flow in new[] { "Render", "Capture" })
+            foreach (var flow in new[] { DataFlow.Render, DataFlow.Capture })
             {
-                var flowRoot = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flow}";
+                var flowFolder = flow == DataFlow.Render ? "Render" : "Capture";
+                var flowRoot = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flowFolder}";
                 using var rootKey = Registry.LocalMachine.OpenSubKey(flowRoot, writable: false);
                 if (rootKey is null) continue;
 
                 foreach (var guid in rootKey.GetSubKeyNames())
                 {
-                    var fxSubPath = $@"{flowRoot}\{guid}\FxProperties";
-                    bool hasApoInFx = false;
+                    if (!CheckEndpointHasAnyApoClsidInFx(flow, guid)) continue;
 
-                    using (var fxRead = Registry.LocalMachine.OpenSubKey(fxSubPath, writable: false))
-                    {
-                        if (fxRead is null) continue;
-                        foreach (var vn in fxRead.GetValueNames())
-                        {
-                            if (fxRead.GetValue(vn)?.ToString() is string sv &&
-                                (sv.Equals(ApoPreMixClsid, StringComparison.OrdinalIgnoreCase) ||
-                                 sv.Equals(ApoPostMixClsid, StringComparison.OrdinalIgnoreCase)))
-                            {
-                                hasApoInFx = true;
-                                break;
-                            }
-                        }
-                    }
+                    using var childKey = Registry.LocalMachine.OpenSubKey($@"{EqualizerApoChildRegRoot}\{guid}", writable: false);
+                    if (childKey is not null) continue;
 
-                    if (!hasApoInFx) continue;
-
-                    using var childKey = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\EqualizerAPO\Child APOs\{guid}", writable: false);
-                    if (childKey is not null)
+                    // Try restoring Child APOs from WAOM's mirror first before falling back to unhooking
+                    if (TryRestoreSingleMirroredChildApo(guid))
                     {
                         continue;
                     }
 
-                    GrantAdministratorsFullControlOnRegistryKeyInternal(fxSubPath);
-                    using var fxWrite = Registry.LocalMachine.OpenSubKey(fxSubPath, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl);
-                    if (fxWrite is null) continue;
-
-                    Dictionary<string, string>? backupDict = null;
-                    var backupFile = Path.Combine(backupDir, $"{guid.Trim('{', '}')}.json");
-                    if (File.Exists(backupFile))
+                    if (UninstallNativeApoFromEndpointCore(flow, guid))
                     {
-                        try
-                        {
-                            backupDict = JsonSerializer.Deserialize<Dictionary<string, string>>(
-                                File.ReadAllText(backupFile, Encoding.UTF8),
-                                BackupManifest.JsonOptions);
-                        }
-                        catch { }
+                        repaired++;
+                        repairedGuids.Add(guid);
                     }
-
-                    if (backupDict is not null)
-                    {
-                        foreach (var currentValName in fxWrite.GetValueNames().ToList())
-                        {
-                            if (!backupDict.ContainsKey(currentValName))
-                            {
-                                try { fxWrite.DeleteValue(currentValName, throwOnMissingValue: false); } catch { }
-                            }
-                        }
-
-                        foreach (var (k, v) in backupDict)
-                        {
-                            if (v is "System.String[]" or "System.Byte[]") continue;
-
-                            if (k.Equals("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5", StringComparison.OrdinalIgnoreCase) &&
-                                int.TryParse(v, out var dw))
-                            {
-                                fxWrite.SetValue(k, dw, RegistryValueKind.DWord);
-                            }
-                            else
-                            {
-                                fxWrite.SetValue(k, v, RegistryValueKind.String);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        foreach (var vn in fxWrite.GetValueNames().ToList())
-                        {
-                            if (fxWrite.GetValue(vn)?.ToString() is string sv &&
-                                (sv.Equals(ApoPreMixClsid, StringComparison.OrdinalIgnoreCase) ||
-                                 sv.Equals(ApoPostMixClsid, StringComparison.OrdinalIgnoreCase)))
-                            {
-                                try { fxWrite.DeleteValue(vn, throwOnMissingValue: false); } catch { }
-                            }
-                        }
-                    }
-
-                    repaired++;
-                    repairedGuids.Add(guid);
                 }
             }
 
-            if (repaired > 0 || forceCleanConfig)
+            // Check if any currently active Speaker (IsEnabled) or Mic (UseSystemWideMicApo) needs native hooking
+            var savedState = LoadState();
+            var (activeSpeakers, activeMics, _) = EnumerateActiveEndpoints();
+            bool statePromotedGuid = false;
+            int newlyHooked = 0;
+
+            foreach (var spk in activeSpeakers)
             {
-                LiveTerminalBus.Command("Restart-Service Audiosrv -Force (restoring clean factory headset/speaker audio)");
-                RestartWindowsAudioService();
-                var okMsg = repaired > 0
-                    ? $"Restored clean factory driver audio on {repaired} endpoint(s) ({string.Join(", ", repairedGuids)}) and restarted Windows Audio."
-                    : "Reset audio DSP config and restarted Windows Audio service cleanly.";
-                LiveTerminalBus.Success(okMsg);
-                return (repaired, okMsg);
+                var prof = FindBestMatchingSpeakerProfile(savedState.SpeakerProfiles, spk);
+                if (prof is not { IsEnabled: true }) continue;
+
+                if (!prof.EndpointGuid.Equals(spk.EndpointGuid, StringComparison.OrdinalIgnoreCase))
+                {
+                    savedState.SpeakerProfiles.RemoveAll(p => p.EndpointGuid.Equals(spk.EndpointGuid, StringComparison.OrdinalIgnoreCase));
+                    savedState.SpeakerProfiles.Add(prof with { EndpointGuid = spk.EndpointGuid, DeviceName = spk.FriendlyName });
+                    statePromotedGuid = true;
+                }
+
+                if (!spk.IsApoHooked && InstallNativeApoOnEndpointCore(DataFlow.Render, spk.EndpointGuid))
+                {
+                    newlyHooked++;
+                }
             }
 
-            return (0, "All audio endpoints have healthy driver configurations.");
+            foreach (var mic in activeMics)
+            {
+                var prof = FindBestMatchingMicProfile(savedState.MicProfiles, mic);
+                if (prof is not { UseSystemWideMicApo: true }) continue;
+
+                if (!prof.EndpointGuid.Equals(mic.EndpointGuid, StringComparison.OrdinalIgnoreCase))
+                {
+                    savedState.MicProfiles.RemoveAll(p => p.EndpointGuid.Equals(mic.EndpointGuid, StringComparison.OrdinalIgnoreCase));
+                    savedState.MicProfiles.Add(prof with { EndpointGuid = mic.EndpointGuid, DeviceName = mic.FriendlyName });
+                    statePromotedGuid = true;
+                }
+
+                if (!mic.IsApoHooked && InstallNativeApoOnEndpointCore(DataFlow.Capture, mic.EndpointGuid))
+                {
+                    newlyHooked++;
+                }
+            }
+
+            if (statePromotedGuid)
+            {
+                SaveState(savedState);
+            }
+
+            ApplyLiveApoConfig(savedState);
+
+            if (repaired > 0 || newlyHooked > 0 || regChanged)
+            {
+                var defaultsSnap = CaptureCurrentDefaultEndpoints();
+                RestartWindowsAudioService();
+                RestoreDefaultEndpoints(defaultsSnap);
+
+                if (newlyHooked > 0)
+                {
+                    var hookMsg = $"Activated WAOM Built-In EQ Engine on {newlyHooked} enabled audio device(s).";
+                    LiveTerminalBus.Success(hookMsg);
+                    return (repaired + newlyHooked, hookMsg);
+                }
+
+                if (repaired > 0)
+                {
+                    var healMsg = $"Healed {repaired} unchained audio endpoint(s) ({string.Join(", ", repairedGuids)}).";
+                    LiveTerminalBus.Success(healMsg);
+                    return (repaired, healMsg);
+                }
+            }
+
+            return (0, "All audio endpoints and WAOM Built-In EQ Engine are healthy.");
         }
         catch (Exception ex)
         {
-            var err = $"Audio repair note: {ex.Message}";
+            var err = $"Audio engine check note: {ex.Message}";
             LiveTerminalBus.Warn(err);
             return (repaired, err);
         }
+    }
+
+    public static SpeakerEqProfile? FindBestMatchingSpeakerProfile(
+        IReadOnlyList<SpeakerEqProfile> profiles,
+        AudioEndpointInfo speaker)
+    {
+        var exact = profiles.LastOrDefault(p => p.MatchesEndpointGuid(speaker.EndpointGuid));
+        if (exact is not null) return exact;
+
+        return profiles.LastOrDefault(p => p.IsEnabled && p.MatchesDeviceNameFallback(speaker.FriendlyName))
+               ?? profiles.LastOrDefault(p => p.MatchesDeviceNameFallback(speaker.FriendlyName));
+    }
+
+    public static MicTuningProfile? FindBestMatchingMicProfile(
+        IReadOnlyList<MicTuningProfile> profiles,
+        AudioEndpointInfo mic)
+    {
+        var exact = profiles.LastOrDefault(p => p.MatchesEndpointGuid(mic.EndpointGuid));
+        if (exact is not null) return exact;
+
+        return profiles.LastOrDefault(p => p.UseSystemWideMicApo && p.MatchesDeviceNameFallback(mic.FriendlyName))
+               ?? profiles.LastOrDefault(p => p.MatchesDeviceNameFallback(mic.FriendlyName));
+    }
+
+    /// <summary>
+    /// Enables WAOM's 100% built-in native APO hook on a single Speaker or Microphone endpoint
+    /// (preserving vendor Child APOs and typed factory FxProperties backups — zero external apps required).
+    /// </summary>
+    public static Task<(bool Ok, string Message)> EnableNativeApoOnEndpointAsync(
+        AudioEndpointInfo endpoint,
+        SavedAudioCustomizerState currentState,
+        CancellationToken ct = default) =>
+        ApplyNativeApoHookChangesAsync([endpoint], [], currentState, ct);
+
+    /// <summary>
+    /// Applies batch native APO hook installations and unhooks across any combination of Speakers &amp; Microphones,
+    /// restarting Windows Audio at most ONCE when registry hooks actually change.
+    /// </summary>
+    public static async Task<(bool Ok, string Message)> ApplyNativeApoHookChangesAsync(
+        IReadOnlyCollection<AudioEndpointInfo> endpointsToHook,
+        IReadOnlyCollection<AudioEndpointInfo> endpointsToUnhook,
+        SavedAudioCustomizerState currentState,
+        CancellationToken ct = default)
+    {
+        return await Task.Run(() =>
+        {
+            lock (_apoInstallLock)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                var (engineOk, regChanged, _, engineMsg) = EnsureBuiltInApoEngineReady();
+                if (!engineOk && endpointsToHook.Count > 0)
+                {
+                    return (false, engineMsg);
+                }
+
+                EnableTakeOwnershipPrivilegesInternal();
+                ApplyLiveApoConfig(currentState);
+
+                int hookedCount = 0;
+                int unhookedCount = 0;
+                var hookedNames = new List<string>();
+                var unhookedNames = new List<string>();
+
+                foreach (var ep in endpointsToHook)
+                {
+                    var flow = ep.Flow == AudioDeviceFlowKind.OutputSpeaker ? DataFlow.Render : DataFlow.Capture;
+                    if (CheckEndpointProperlyHookedByEqualizerApo(flow, ep.EndpointGuid) &&
+                        !IsEndpointEnhancementsDisabled(flow, ep.EndpointGuid))
+                    {
+                        continue;
+                    }
+
+                    if (InstallNativeApoOnEndpointCore(flow, ep.EndpointGuid))
+                    {
+                        hookedCount++;
+                        hookedNames.Add(ep.FriendlyName);
+                    }
+                }
+
+                foreach (var ep in endpointsToUnhook)
+                {
+                    var flow = ep.Flow == AudioDeviceFlowKind.OutputSpeaker ? DataFlow.Render : DataFlow.Capture;
+                    bool hasApo = CheckEndpointHasAnyApoClsidInFx(flow, ep.EndpointGuid);
+                    using var childKey = Registry.LocalMachine.OpenSubKey($@"{EqualizerApoChildRegRoot}\{ep.EndpointGuid}", writable: false);
+                    if (!hasApo && childKey is null)
+                    {
+                        continue;
+                    }
+
+                    if (UninstallNativeApoFromEndpointCore(flow, ep.EndpointGuid))
+                    {
+                        unhookedCount++;
+                        unhookedNames.Add(ep.FriendlyName);
+                    }
+                }
+
+                ApplyLiveApoConfig(currentState);
+
+                if (hookedCount > 0 || unhookedCount > 0 || regChanged)
+                {
+                    var savedDefaults = CaptureCurrentDefaultEndpoints();
+                    LiveTerminalBus.Command("Restart-Service Audiosrv (activating WAOM Built-In Native EQ Engine)");
+                    RestartWindowsAudioService();
+                    RestoreDefaultEndpoints(savedDefaults);
+                }
+
+                if (hookedCount > 0 && unhookedCount == 0)
+                {
+                    var msg = hookedCount == 1
+                        ? $"Activated WAOM Built-In EQ Engine on '{hookedNames[0]}' — all EQ changes now apply live in <15 ms!"
+                        : $"Activated WAOM Built-In EQ Engine on {hookedCount} devices ({string.Join(", ", hookedNames)}).";
+                    LiveTerminalBus.Success(msg);
+                    return (true, msg);
+                }
+
+                if (unhookedCount > 0 && hookedCount == 0)
+                {
+                    var msg = unhookedCount == 1
+                        ? $"Restored stock driver pipeline on '{unhookedNames[0]}'."
+                        : $"Restored stock driver pipeline on {unhookedCount} devices.";
+                    LiveTerminalBus.Success(msg);
+                    return (true, msg);
+                }
+
+                if (hookedCount > 0 && unhookedCount > 0)
+                {
+                    var msg = $"Updated WAOM Built-In EQ hooks ({hookedCount} enabled, {unhookedCount} restored to stock).";
+                    LiveTerminalBus.Success(msg);
+                    return (true, msg);
+                }
+
+                return (true, "WAOM Built-In EQ Engine is already active on the selected device(s).");
+            }
+        }, ct).ConfigureAwait(false);
     }
 
     public static void RestoreStaleDefaultMicFromDiskIfNeeded()
@@ -314,13 +659,13 @@ public sealed class SoundCustomizerService : IDisposable
                 try
                 {
                     var guid = ExtractEndpointGuid(dev.ID);
-                    // Hide internal loopback cable sinks from the physical Speakers EQ list
                     if (VirtualMicProvisioningService.IsTrueLoopbackEndpoint(DataFlow.Render, guid, dev.FriendlyName))
                     {
                         continue;
                     }
 
-                    var hooked = CheckEndpointProperlyHookedByEqualizerApo(DataFlow.Render, guid);
+                    var hooked = CheckEndpointProperlyHookedByEqualizerApo(DataFlow.Render, guid) &&
+                                 !IsEndpointEnhancementsDisabled(DataFlow.Render, guid);
                     speakers.Add(new AudioEndpointInfo(
                         dev.ID,
                         guid,
@@ -338,13 +683,13 @@ public sealed class SoundCustomizerService : IDisposable
                 try
                 {
                     var guid = ExtractEndpointGuid(dev.ID);
-                    // Exclude the Virtual Mic itself from the physical source Mic dropdown so it can never feedback-loop
                     if (VirtualMicProvisioningService.IsTrueLoopbackEndpoint(DataFlow.Capture, guid, dev.FriendlyName))
                     {
                         continue;
                     }
 
-                    var hooked = CheckEndpointProperlyHookedByEqualizerApo(DataFlow.Capture, guid);
+                    var hooked = CheckEndpointProperlyHookedByEqualizerApo(DataFlow.Capture, guid) &&
+                                 !IsEndpointEnhancementsDisabled(DataFlow.Capture, guid);
                     mics.Add(new AudioEndpointInfo(
                         dev.ID,
                         guid,
@@ -381,71 +726,65 @@ public sealed class SoundCustomizerService : IDisposable
 
         try
         {
-            using var childKey = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\EqualizerAPO\Child APOs\{endpointGuid}", writable: false);
+            // Also verify the registered APO COM DLL actually exists on disk
+            var preDll = ReadRegisteredInprocServerDll(ApoPreMixClsid);
+            if (string.IsNullOrWhiteSpace(preDll) || !File.Exists(preDll))
+            {
+                return false;
+            }
+
+            using var childKey = Registry.LocalMachine.OpenSubKey($@"{EqualizerApoChildRegRoot}\{endpointGuid}", writable: false);
             if (childKey is null) return false;
 
-            var subPath = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{(flow == DataFlow.Render ? "Render" : "Capture")}\{endpointGuid}\FxProperties";
-            using var key = Registry.LocalMachine.OpenSubKey(subPath, writable: false);
-            if (key is null) return false;
-
-            foreach (var valName in key.GetValueNames())
-            {
-                if (key.GetValue(valName)?.ToString() is string s &&
-                    (s.Equals(ApoPreMixClsid, StringComparison.OrdinalIgnoreCase) ||
-                     s.Equals(ApoPostMixClsid, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-            }
+            return CheckEndpointHasAnyApoClsidInFx(flow, endpointGuid);
         }
-        catch { }
-
-        return false;
-    }
-
-    public static (bool Ok, string Message) LaunchOfficialDeviceSelector()
-    {
-        var selectorExe = Path.Combine(EqualizerApoDir, "DeviceSelector.exe");
-        var configuratorExe = Path.Combine(EqualizerApoDir, "Configurator.exe");
-        var target = File.Exists(selectorExe) ? selectorExe : (File.Exists(configuratorExe) ? configuratorExe : null);
-
-        if (target is null)
+        catch
         {
-            return (false, "Equalizer APO DeviceSelector.exe not found in C:\\Program Files\\EqualizerAPO.");
-        }
-
-        try
-        {
-            LiveTerminalBus.Command($"\"{target}\"");
-            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
-            return (true, "Opened Equalizer APO Device Selector — tick your speaker/headset there so vendor Child APOs stay safely chained.");
-        }
-        catch (Exception ex)
-        {
-            return (false, $"Failed to open DeviceSelector.exe: {ex.Message}");
+            return false;
         }
     }
 
     public static (bool Ok, string Message) ApplyLiveApoConfig(SavedAudioCustomizerState state)
     {
-        if (!IsEqualizerApoInstalled())
-        {
-            return (false, "Equalizer APO engine not found at C:\\Program Files\\EqualizerAPO.");
-        }
-
         try
         {
-            Directory.CreateDirectory(EqualizerApoConfigDir);
+            var normalized = state.Normalize();
+            bool hasAnyActiveEq =
+                normalized.SpeakerProfiles.Any(p => p.IsEnabled && !string.IsNullOrWhiteSpace(p.EndpointGuid)) ||
+                normalized.MicProfiles.Any(m => m.UseSystemWideMicApo && !string.IsNullOrWhiteSpace(m.EndpointGuid));
 
-            var mainConfigPath = Path.Combine(EqualizerApoConfigDir, "config.txt");
-            var includeFilePath = Path.Combine(EqualizerApoConfigDir, WinStateIncludeFileName);
+            if (hasAnyActiveEq)
+            {
+                EnsureBuiltInApoEngineReady();
+            }
 
-            EnsureMainConfigIncludesWinState(mainConfigPath);
+            var configDirs = GetActiveApoConfigDirectories();
+            if (configDirs.Count == 0)
+            {
+                var (ok, _, _, msg) = EnsureBuiltInApoEngineReady();
+                if (!ok) return (false, msg);
+                configDirs = GetActiveApoConfigDirectories();
+            }
 
-            var configContent = BuildEqualizerApoConfigText(state);
-            File.WriteAllText(includeFilePath, configContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var configContent = BuildEqualizerApoConfigText(normalized);
+            var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+            int writtenCount = 0;
 
-            return (true, "Live Speaker EQ updated.");
+            foreach (var cfgDir in configDirs)
+            {
+                try
+                {
+                    Directory.CreateDirectory(cfgDir);
+                    EnsureCleanWaomMainConfig(Path.Combine(cfgDir, "config.txt"));
+                    File.WriteAllText(Path.Combine(cfgDir, WinStateIncludeFileName), configContent, utf8NoBom);
+                    writtenCount++;
+                }
+                catch { }
+            }
+
+            return writtenCount > 0
+                ? (true, "Live EQ updated (<15 ms).")
+                : (false, "Could not write live EQ configuration (check Administrator permissions).");
         }
         catch (Exception ex)
         {
@@ -458,10 +797,11 @@ public sealed class SoundCustomizerService : IDisposable
     public static string BuildEqualizerApoConfigText(SavedAudioCustomizerState state, string? _ = null)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# Auto-generated by WinState Migrator Sound Customizer — pure GraphicEQ & Biquad Filters");
+        sb.AppendLine("# Auto-generated by WAOM Self-Contained Audio Engine — pure GraphicEQ & Biquad Filters");
         sb.AppendLine();
 
-        foreach (var spk in state.SpeakerProfiles.Where(p => p.IsEnabled && !string.IsNullOrWhiteSpace(p.EndpointGuid)))
+        // 1. Per-Device Speaker & Headphone 10-Band Equalizer Profiles
+        foreach (var spk in (state.SpeakerProfiles ?? []).Where(p => p.IsEnabled && !string.IsNullOrWhiteSpace(p.EndpointGuid)))
         {
             sb.AppendLine($"# Speaker: {spk.DeviceName} ({spk.PresetName})");
             sb.AppendLine($"Device: {spk.EndpointGuid}");
@@ -494,6 +834,45 @@ public sealed class SoundCustomizerService : IDisposable
             sb.AppendLine();
         }
 
+        // 2. Optional Always-On System-Wide Studio Microphone EQ Profiles (pure Biquad filters, zero VST)
+        foreach (var mic in (state.MicProfiles ?? []).Where(m => m.UseSystemWideMicApo && !string.IsNullOrWhiteSpace(m.EndpointGuid)))
+        {
+            sb.AppendLine($"# Microphone Studio EQ: {mic.DeviceName} ({mic.StudioPresetName})");
+            sb.AppendLine($"Device: {mic.EndpointGuid}");
+
+            if (Math.Abs(mic.MicGainDb) > 0.04)
+            {
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Preamp: {Math.Clamp(mic.MicGainDb, -18, 20):0.0} dB"));
+            }
+
+            if (mic.HighPassRumbleCut)
+            {
+                sb.AppendLine("Filter: ON HPQ Fc 80 Hz Q 0.71");
+            }
+
+            if (Math.Abs(mic.WarmthDb) > 0.04)
+            {
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON PK Fc 155 Hz Gain {Math.Clamp(mic.WarmthDb, -12, 12):0.0} dB Q 0.85"));
+            }
+
+            if (Math.Abs(mic.DeMudDb) > 0.04)
+            {
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON PK Fc 330 Hz Gain {Math.Clamp(mic.DeMudDb, -12, 12):0.0} dB Q 1.20"));
+            }
+
+            if (Math.Abs(mic.PresenceDb) > 0.04)
+            {
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON PK Fc 3200 Hz Gain {Math.Clamp(mic.PresenceDb, -12, 12):0.0} dB Q 0.90"));
+            }
+
+            if (Math.Abs(mic.AirDb) > 0.04)
+            {
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Filter: ON HSC Fc 7500 Hz Gain {Math.Clamp(mic.AirDb, -12, 12):0.0} dB Q 0.71"));
+            }
+
+            sb.AppendLine();
+        }
+
         sb.AppendLine("Device: none");
         return sb.ToString();
     }
@@ -517,6 +896,35 @@ public sealed class SoundCustomizerService : IDisposable
     }
 
     // ── Safe User-Space WASAPI Voice Changer & Virtual Mic Streamer ───────────────────────
+
+    /// <summary>
+    /// Prevents double-applying Gain / Rumble Cut / Studio EQ when Always-On System-Wide Mic APO EQ
+    /// is already actively processing the physical capture stream inside audiodg.exe.
+    /// </summary>
+    private static MicTuningProfile StripHardwareAppliedMicEqIfHooked(MicTuningProfile profile, string? micMmDeviceId)
+    {
+        if (!profile.UseSystemWideMicApo || string.IsNullOrWhiteSpace(micMmDeviceId))
+        {
+            return profile;
+        }
+
+        var guid = ExtractEndpointGuid(micMmDeviceId);
+        if (!CheckEndpointProperlyHookedByEqualizerApo(DataFlow.Capture, guid) ||
+            IsEndpointEnhancementsDisabled(DataFlow.Capture, guid))
+        {
+            return profile;
+        }
+
+        return profile with
+        {
+            MicGainDb = 0.0,
+            HighPassRumbleCut = false,
+            WarmthDb = 0.0,
+            DeMudDb = 0.0,
+            PresenceDb = 0.0,
+            AirDb = 0.0
+        };
+    }
 
     public void UpdateLiveVoiceParameters(MicTuningProfile profile)
     {
@@ -550,9 +958,10 @@ public sealed class SoundCustomizerService : IDisposable
                 return;
             }
 
-            _neuralEngine?.UpdateFromProfile(profile);
-            _monitorDsp?.UpdateFromProfile(profile);
-            _discordDsp?.UpdateFromProfile(profile);
+            var effectiveProfile = StripHardwareAppliedMicEqIfHooked(profile, _lastActiveMicDeviceId);
+            _neuralEngine?.UpdateFromProfile(effectiveProfile);
+            _monitorDsp?.UpdateFromProfile(effectiveProfile);
+            _discordDsp?.UpdateFromProfile(effectiveProfile);
         }
     }
 
@@ -574,13 +983,15 @@ public sealed class SoundCustomizerService : IDisposable
                 return (true, "Voice stream stopped.");
             }
 
+            var effectiveProfile = StripHardwareAppliedMicEqIfHooked(profile, micMmDeviceId);
+
             AiVoiceModelInfo? aiModelInfo = null;
             string contentVecPath = string.Empty;
             string? swiftPitchPath = null;
-            bool useAiPipeline = profile.UseAiVoiceChanger &&
-                                 !string.IsNullOrWhiteSpace(profile.SelectedAiVoiceId) &&
+            bool useAiPipeline = effectiveProfile.UseAiVoiceChanger &&
+                                 !string.IsNullOrWhiteSpace(effectiveProfile.SelectedAiVoiceId) &&
                                  _aiCatalog.TryResolveReadyModelPaths(
-                                     profile.SelectedAiVoiceId,
+                                     effectiveProfile.SelectedAiVoiceId,
                                      out aiModelInfo,
                                      out contentVecPath,
                                      out swiftPitchPath,
@@ -591,7 +1002,7 @@ public sealed class SoundCustomizerService : IDisposable
                 aiModelInfo is not null &&
                 _neuralEngine is not null &&
                 _neuralEngine.VoiceId.Equals(aiModelInfo.Id, StringComparison.OrdinalIgnoreCase) &&
-                _neuralEngine.ComputePreference == profile.AiComputePreference;
+                _neuralEngine.ComputePreference == effectiveProfile.AiComputePreference;
 
             RvcOnnxPipeline? reusablePipeline = StopLiveVoiceEngineInternal(detachPipeline: canReuseWarmPipeline);
 
@@ -607,7 +1018,7 @@ public sealed class SoundCustomizerService : IDisposable
                 catch { }
 
                 (int capturePeriodMs, int outputPeriodMs) = useAiPipeline
-                    ? profile.AiStreamingMethod switch
+                    ? effectiveProfile.AiStreamingMethod switch
                     {
                         AiVoiceStreamingMethod.MethodB_LookaheadContextHd => (12, 16),
                         AiVoiceStreamingMethod.MethodC_HybridConsonantExpander => (10, 14),
@@ -641,30 +1052,30 @@ public sealed class SoundCustomizerService : IDisposable
                     RvcOnnxPipeline pipeline;
                     if (reusablePipeline is not null)
                     {
-                        LiveTerminalBus.Info($"Switching RVC AI Voice '{aiModelInfo.DisplayName}' to {FormatStreamingMethodLabel(profile.AiStreamingMethod)}...");
-                        reusablePipeline.ConfigureStreamingMethod(profile.AiStreamingMethod, runWarmup: true);
+                        LiveTerminalBus.Info($"Switching RVC AI Voice '{aiModelInfo.DisplayName}' to {FormatStreamingMethodLabel(effectiveProfile.AiStreamingMethod)}...");
+                        reusablePipeline.ConfigureStreamingMethod(effectiveProfile.AiStreamingMethod, runWarmup: true);
                         pipeline = reusablePipeline;
                         reusablePipeline = null;
                     }
                     else
                     {
-                        LiveTerminalBus.Info($"Initializing RVC AI Voice '{aiModelInfo.DisplayName}' ({FormatStreamingMethodLabel(profile.AiStreamingMethod)}, warming up ONNX shaders)...");
+                        LiveTerminalBus.Info($"Initializing RVC AI Voice '{aiModelInfo.DisplayName}' ({FormatStreamingMethodLabel(effectiveProfile.AiStreamingMethod)}, warming up ONNX shaders)...");
                         pipeline = RvcOnnxPipeline.Load(
                             contentVecPath,
                             aiModelInfo.LocalFilePath,
                             swiftPitchPath,
-                            profile.AiComputePreference,
-                            profile.AiStreamingMethod);
+                            effectiveProfile.AiComputePreference,
+                            effectiveProfile.AiStreamingMethod);
                     }
 
                     try
                     {
                         _neuralEngine = new NeuralVoiceStreamEngine(
                             aiModelInfo.Id,
-                            profile.AiComputePreference,
+                            effectiveProfile.AiComputePreference,
                             pipeline,
                             captureFmt,
-                            profile,
+                            effectiveProfile,
                             outDevice?.AudioClient.MixFormat,
                             virtOut?.AudioClient.MixFormat);
                     }
@@ -720,7 +1131,7 @@ public sealed class SoundCustomizerService : IDisposable
                     _lastAutoSwitchDefaultMic = autoSwitchDefaultMicForDiscord;
 
                     string accelTag = $"{pipeline.ActiveExecutionProvider}: {pipeline.ActiveDeviceName}";
-                    string methodTag = FormatStreamingMethodLabel(profile.AiStreamingMethod);
+                    string methodTag = FormatStreamingMethodLabel(effectiveProfile.AiStreamingMethod);
                     if (IsDiscordStreamActive && discordVirtualPair is not null)
                     {
                         var virtMicName = discordVirtualPair.CaptureVirtualMicEndpoint.FriendlyName;
@@ -748,7 +1159,7 @@ public sealed class SoundCustomizerService : IDisposable
                         };
                         var centeredMonitor = VoiceDspProcessor.EnsureCenteredStereo(_monitorRawBuffer.ToSampleProvider());
                         _monitorDsp = new VoiceDspProcessor(centeredMonitor);
-                        _monitorDsp.UpdateFromProfile(profile);
+                        _monitorDsp.UpdateFromProfile(effectiveProfile);
 
                         var monitorMixFmt = outDevice.AudioClient.MixFormat;
                         var monitorWaveOut = VoiceDspProcessor.AdaptStereoToWasapiMixFormat(_monitorDsp, monitorMixFmt);
@@ -781,7 +1192,7 @@ public sealed class SoundCustomizerService : IDisposable
                     };
                     var centeredDiscord = VoiceDspProcessor.EnsureCenteredStereo(_discordRawBuffer.ToSampleProvider());
                     _discordDsp = new VoiceDspProcessor(centeredDiscord);
-                    _discordDsp.UpdateFromProfile(profile);
+                    _discordDsp.UpdateFromProfile(effectiveProfile);
 
                     var virtMixFmt = virtOut.AudioClient.MixFormat;
                     var virtWaveOut = VoiceDspProcessor.AdaptStereoToWasapiMixFormat(_discordDsp, virtMixFmt);
@@ -793,7 +1204,6 @@ public sealed class SoundCustomizerService : IDisposable
 
                     if (autoSwitchDefaultMicForDiscord)
                     {
-                        // Save real physical mic so Stop/Close/Startup restores it automatically!
                         _activeRealDefaultMicToRestore = micMmDeviceId;
                         try
                         {
@@ -932,24 +1342,575 @@ public sealed class SoundCustomizerService : IDisposable
         return detached;
     }
 
-    private static string FormatStreamingMethodLabel(AiVoiceStreamingMethod method) => method switch
-    {
-        AiVoiceStreamingMethod.MethodB_LookaheadContextHd => "Method B • HD Lookahead",
-        AiVoiceStreamingMethod.MethodC_HybridConsonantExpander => "Method C • Crisp & Soft-Expander",
-        _ => "Method A • Fast SOLA"
-    };
+    // ── Native APO Registry & Endpoint Chaining Internals ─────────────────────────────────
 
-    private static void EnsureMainConfigIncludesWinState(string mainConfigPath)
+    private sealed record TypedRegistryBackupEntry(
+        RegistryValueKind Kind,
+        string? StringValue = null,
+        string[]? MultiStringValue = null,
+        int? DWordValue = null,
+        long? QWordValue = null,
+        string? Base64BinaryValue = null);
+
+    private static bool CheckEndpointHasAnyApoClsidInFx(DataFlow flow, string endpointGuid)
     {
-        var includeLine = $"Include: {WinStateIncludeFileName}";
+        var flowFolder = flow == DataFlow.Render ? "Render" : "Capture";
+        var subPath = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flowFolder}\{endpointGuid}\FxProperties";
+
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(subPath, writable: false);
+            if (key is null) return false;
+
+            foreach (var valName in key.GetValueNames())
+            {
+                var val = key.GetValue(valName);
+                if (val is string s && IsApoClsid(s))
+                {
+                    return true;
+                }
+                if (val is string[] arr && arr.Any(IsApoClsid))
+                {
+                    return true;
+                }
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
+    private static bool IsEndpointEnhancementsDisabled(DataFlow flow, string endpointGuid)
+    {
+        var flowFolder = flow == DataFlow.Render ? "Render" : "Capture";
+        var subPath = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flowFolder}\{endpointGuid}\FxProperties";
+
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(subPath, writable: false);
+            if (key is null) return false;
+
+            if (key.GetValue(PKeyDisableSysFx) is int d5 && d5 != 0) return true;
+            if (key.GetValue(PKeyDisableSysFxLegacy) is int d3 && d3 != 0) return true;
+        }
+        catch { }
+
+        return false;
+    }
+
+    private static bool IsApoClsid(string? value) =>
+        !string.IsNullOrWhiteSpace(value) &&
+        (value.Equals(ApoPreMixClsid, StringComparison.OrdinalIgnoreCase) ||
+         value.Equals(ApoPostMixClsid, StringComparison.OrdinalIgnoreCase));
+
+    private static bool InstallNativeApoOnEndpointCore(DataFlow flow, string endpointGuid)
+    {
+        if (string.IsNullOrWhiteSpace(endpointGuid)) return false;
+
+        var flowFolder = flow == DataFlow.Render ? "Render" : "Capture";
+        var endpointKeyPath = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flowFolder}\{endpointGuid}";
+        var fxSubPath = $@"{endpointKeyPath}\FxProperties";
+
+        try
+        {
+            using (var epCheck = Registry.LocalMachine.OpenSubKey(endpointKeyPath, writable: false))
+            {
+                if (epCheck is null) return false;
+            }
+
+            GrantAdministratorsFullControlOnRegistryKeyInternal(endpointKeyPath);
+            GrantAdministratorsFullControlOnRegistryKeyInternal(fxSubPath);
+
+            using var fxKey = Registry.LocalMachine.OpenSubKey(fxSubPath, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl)
+                              ?? Registry.LocalMachine.CreateSubKey(fxSubPath, writable: true);
+            if (fxKey is null) return false;
+
+            // 1. Snapshot complete typed factory FxProperties if not already hooked
+            bool currentlyHasApo = CheckEndpointHasAnyApoClsidInFx(flow, endpointGuid);
+            if (!currentlyHasApo)
+            {
+                SaveTypedFxPropertiesBackup(endpointGuid, fxKey);
+            }
+
+            using var existingChild = Registry.LocalMachine.OpenSubKey($@"{EqualizerApoChildRegRoot}\{endpointGuid}", writable: false)
+                                      ?? Registry.LocalMachine.OpenSubKey($@"{WaomChildBackupRegRoot}\{endpointGuid}", writable: false);
+
+            string orig1 = ReadOriginalClsidOrSentinel(fxKey, existingChild, PKeyLfx);
+            string orig2 = ReadOriginalClsidOrSentinel(fxKey, existingChild, PKeyGfx);
+            string orig5 = ReadOriginalClsidOrSentinel(fxKey, existingChild, PKeySfx);
+            string orig6 = ReadOriginalClsidOrSentinel(fxKey, existingChild, PKeyMfx);
+            string orig7 = ReadOriginalClsidOrSentinel(fxKey, existingChild, PKeyEfx);
+
+            string? comp13First = ReadFirstNonApoCompositeClsid(fxKey, PKeyCompositeSfx);
+            string? comp15First = ReadFirstNonApoCompositeClsid(fxKey, PKeyCompositeEfx);
+
+            string preMixChild = orig5 != MissingChildSentinel
+                ? orig5
+                : (!string.IsNullOrWhiteSpace(comp13First)
+                    ? comp13First!
+                    : (orig1 != MissingChildSentinel ? orig1 : string.Empty));
+
+            string postMixChild = string.Empty;
+            if (flow == DataFlow.Render)
+            {
+                postMixChild = orig7 != MissingChildSentinel
+                    ? orig7
+                    : (!string.IsNullOrWhiteSpace(comp15First) ? comp15First! : string.Empty);
+            }
+
+            // 2. Write Child APOs v2 key BEFORE modifying FxProperties (and mirror to WAOM backup key)
+            WriteChildApoSubKey($@"{EqualizerApoChildRegRoot}\{endpointGuid}", orig1, orig2, orig5, orig6, orig7, preMixChild, postMixChild);
+            WriteChildApoSubKey($@"{WaomChildBackupRegRoot}\{endpointGuid}", orig1, orig2, orig5, orig6, orig7, preMixChild, postMixChild);
+
+            // 3. Configure Windows 10/11 SFX/EFX hook in FxProperties while preserving MFX (,6) untouched
+            try { fxKey.DeleteValue(PKeyLfx, throwOnMissingValue: false); } catch { }
+            try { fxKey.DeleteValue(PKeyGfx, throwOnMissingValue: false); } catch { }
+            try { fxKey.DeleteValue(PKeyCompositeSfx, throwOnMissingValue: false); } catch { }
+
+            fxKey.SetValue(PKeySfx, ApoPreMixClsid, RegistryValueKind.String);
+            fxKey.SetValue(PKeySfxModes, new[] { DefaultSignalProcessingMode }, RegistryValueKind.MultiString);
+
+            if (flow == DataFlow.Render)
+            {
+                try { fxKey.DeleteValue(PKeyCompositeEfx, throwOnMissingValue: false); } catch { }
+                fxKey.SetValue(PKeyEfx, ApoPostMixClsid, RegistryValueKind.String);
+                fxKey.SetValue(PKeyEfxModes, new[] { DefaultSignalProcessingMode }, RegistryValueKind.MultiString);
+            }
+
+            // 4. Ensure Windows Audio Enhancements are enabled (0) on this endpoint
+            if (fxKey.GetValue(PKeyDisableSysFx) is int d5 && d5 != 0)
+            {
+                fxKey.SetValue(PKeyDisableSysFx, 0, RegistryValueKind.DWord);
+            }
+            if (fxKey.GetValue(PKeyDisableSysFxLegacy) is int d3 && d3 != 0)
+            {
+                fxKey.SetValue(PKeyDisableSysFxLegacy, 0, RegistryValueKind.DWord);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LiveTerminalBus.Warn($"Native APO hook warning on {endpointGuid}: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool UninstallNativeApoFromEndpointCore(DataFlow flow, string endpointGuid)
+    {
+        if (string.IsNullOrWhiteSpace(endpointGuid)) return false;
+
+        var flowFolder = flow == DataFlow.Render ? "Render" : "Capture";
+        var fxSubPath = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flowFolder}\{endpointGuid}\FxProperties";
+
+        try
+        {
+            GrantAdministratorsFullControlOnRegistryKeyInternal(fxSubPath);
+            using var fxWrite = Registry.LocalMachine.OpenSubKey(fxSubPath, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryRights.FullControl);
+
+            if (fxWrite is not null)
+            {
+                var typedBackupPath = GetTypedBackupFilePath(endpointGuid);
+                bool restoredFromTyped = false;
+
+                if (File.Exists(typedBackupPath))
+                {
+                    try
+                    {
+                        var dict = JsonSerializer.Deserialize<Dictionary<string, TypedRegistryBackupEntry>>(
+                            File.ReadAllText(typedBackupPath, Encoding.UTF8),
+                            BackupManifest.JsonOptions);
+
+                        if (dict is { Count: > 0 })
+                        {
+                            foreach (var curName in fxWrite.GetValueNames().ToList())
+                            {
+                                if (!dict.ContainsKey(curName))
+                                {
+                                    try { fxWrite.DeleteValue(curName, throwOnMissingValue: false); } catch { }
+                                }
+                            }
+
+                            foreach (var (name, entry) in dict)
+                            {
+                                RestoreTypedRegistryValue(fxWrite, name, entry);
+                            }
+
+                            restoredFromTyped = true;
+                        }
+                    }
+                    catch { }
+                }
+
+                if (!restoredFromTyped)
+                {
+                    using var childKey = Registry.LocalMachine.OpenSubKey($@"{EqualizerApoChildRegRoot}\{endpointGuid}", writable: false)
+                                         ?? Registry.LocalMachine.OpenSubKey($@"{WaomChildBackupRegRoot}\{endpointGuid}", writable: false);
+
+                    if (childKey is not null)
+                    {
+                        RestorePropertyFromChildKey(fxWrite, childKey, PKeyLfx);
+                        RestorePropertyFromChildKey(fxWrite, childKey, PKeyGfx);
+                        RestorePropertyFromChildKey(fxWrite, childKey, PKeySfx);
+                        RestorePropertyFromChildKey(fxWrite, childKey, PKeyMfx);
+
+                        var saved7 = childKey.GetValue(PKeyEfx)?.ToString();
+                        RestorePropertyFromChildKey(fxWrite, childKey, PKeyEfx);
+                        if (string.IsNullOrWhiteSpace(saved7) || saved7 == MissingChildSentinel)
+                        {
+                            try { fxWrite.DeleteValue(PKeyEfxModes, throwOnMissingValue: false); } catch { }
+                        }
+                    }
+
+                    // Guarantee no residual EqualizerAPO CLSID remains in FxProperties
+                    foreach (var vn in fxWrite.GetValueNames().ToList())
+                    {
+                        if (fxWrite.GetValue(vn) is string sv && IsApoClsid(sv))
+                        {
+                            try { fxWrite.DeleteValue(vn, throwOnMissingValue: false); } catch { }
+                        }
+                    }
+                }
+            }
+
+            try { Registry.LocalMachine.DeleteSubKeyTree($@"{EqualizerApoChildRegRoot}\{endpointGuid}", throwOnMissingSubKey: false); } catch { }
+            try { Registry.LocalMachine.DeleteSubKeyTree($@"{WaomChildBackupRegRoot}\{endpointGuid}", throwOnMissingSubKey: false); } catch { }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LiveTerminalBus.Warn($"Native APO restore warning on {endpointGuid}: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static string GetTypedBackupFilePath(string endpointGuid)
+    {
+        var backupDir = Path.Combine(AppSettingsService.GetAppDataRoot(), "apo_backups");
+        return Path.Combine(backupDir, $"{endpointGuid.Trim('{', '}')}.typed.json");
+    }
+
+    private static void SaveTypedFxPropertiesBackup(string endpointGuid, RegistryKey fxKey)
+    {
+        try
+        {
+            var path = GetTypedBackupFilePath(endpointGuid);
+            if (File.Exists(path)) return;
+
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+
+            var snapshot = new Dictionary<string, TypedRegistryBackupEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in fxKey.GetValueNames())
+            {
+                var kind = fxKey.GetValueKind(name);
+                var val = fxKey.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                if (val is null) continue;
+
+                snapshot[name] = kind switch
+                {
+                    RegistryValueKind.MultiString when val is string[] arr => new(kind, MultiStringValue: arr),
+                    RegistryValueKind.Binary when val is byte[] bytes => new(kind, Base64BinaryValue: Convert.ToBase64String(bytes)),
+                    RegistryValueKind.DWord when val is int dw => new(kind, DWordValue: dw),
+                    RegistryValueKind.QWord when val is long qw => new(kind, QWordValue: qw),
+                    _ => new(kind, StringValue: val.ToString())
+                };
+            }
+
+            File.WriteAllText(path, JsonSerializer.Serialize(snapshot, BackupManifest.JsonOptions), Encoding.UTF8);
+        }
+        catch { }
+    }
+
+    private static void RestoreTypedRegistryValue(RegistryKey key, string name, TypedRegistryBackupEntry entry)
+    {
+        switch (entry.Kind)
+        {
+            case RegistryValueKind.MultiString when entry.MultiStringValue is not null:
+                key.SetValue(name, entry.MultiStringValue, RegistryValueKind.MultiString);
+                break;
+            case RegistryValueKind.Binary when !string.IsNullOrEmpty(entry.Base64BinaryValue):
+                key.SetValue(name, Convert.FromBase64String(entry.Base64BinaryValue), RegistryValueKind.Binary);
+                break;
+            case RegistryValueKind.DWord when entry.DWordValue.HasValue:
+                key.SetValue(name, entry.DWordValue.Value, RegistryValueKind.DWord);
+                break;
+            case RegistryValueKind.QWord when entry.QWordValue.HasValue:
+                key.SetValue(name, entry.QWordValue.Value, RegistryValueKind.QWord);
+                break;
+            case RegistryValueKind.ExpandString when entry.StringValue is not null:
+                key.SetValue(name, entry.StringValue, RegistryValueKind.ExpandString);
+                break;
+            default:
+                if (entry.StringValue is not null && !IsApoClsid(entry.StringValue))
+                {
+                    key.SetValue(name, entry.StringValue, RegistryValueKind.String);
+                }
+                break;
+        }
+    }
+
+    private static string ReadOriginalClsidOrSentinel(RegistryKey fxKey, RegistryKey? existingChild, string propName)
+    {
+        var raw = fxKey.GetValue(propName)?.ToString();
+        if (!string.IsNullOrWhiteSpace(raw) && !IsApoClsid(raw))
+        {
+            return raw.Trim();
+        }
+
+        if (existingChild?.GetValue(propName)?.ToString() is string saved &&
+            !string.IsNullOrWhiteSpace(saved) &&
+            !IsApoClsid(saved))
+        {
+            return saved.Trim();
+        }
+
+        return MissingChildSentinel;
+    }
+
+    private static string? ReadFirstNonApoCompositeClsid(RegistryKey fxKey, string compositePropName)
+    {
+        if (fxKey.GetValue(compositePropName) is not string[] arr) return null;
+        foreach (var raw in arr)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var cleaned = raw.Trim();
+            if (cleaned.StartsWith("{{", StringComparison.Ordinal) && cleaned.EndsWith("}}", StringComparison.Ordinal))
+            {
+                cleaned = cleaned[1..^1];
+            }
+            if (!IsApoClsid(cleaned))
+            {
+                return cleaned;
+            }
+        }
+        return null;
+    }
+
+    private static void WriteChildApoSubKey(
+        string subKeyPath,
+        string orig1,
+        string orig2,
+        string orig5,
+        string orig6,
+        string orig7,
+        string preMixChild,
+        string postMixChild)
+    {
+        using var child = Registry.LocalMachine.CreateSubKey(subKeyPath, writable: true);
+        child.SetValue(PKeyLfx, orig1, RegistryValueKind.String);
+        child.SetValue(PKeyGfx, orig2, RegistryValueKind.String);
+        child.SetValue(PKeySfx, orig5, RegistryValueKind.String);
+        child.SetValue(PKeyMfx, orig6, RegistryValueKind.String);
+        child.SetValue(PKeyEfx, orig7, RegistryValueKind.String);
+        child.SetValue("PreMixChild", preMixChild, RegistryValueKind.String);
+        child.SetValue("PostMixChild", postMixChild, RegistryValueKind.String);
+        child.SetValue("AllowSilentBufferModification", "false", RegistryValueKind.String);
+        child.SetValue("Version", "2", RegistryValueKind.String);
+    }
+
+    private static void RestorePropertyFromChildKey(RegistryKey fxWrite, RegistryKey childKey, string propName)
+    {
+        var saved = childKey.GetValue(propName)?.ToString();
+        if (string.IsNullOrWhiteSpace(saved) || saved == MissingChildSentinel || IsApoClsid(saved))
+        {
+            try { fxWrite.DeleteValue(propName, throwOnMissingValue: false); } catch { }
+        }
+        else
+        {
+            fxWrite.SetValue(propName, saved, RegistryValueKind.String);
+        }
+    }
+
+    private static void RestoreMirroredChildAposIfMissing(RegistryKey targetChildRoot)
+    {
+        try
+        {
+            using var mirrorRoot = Registry.LocalMachine.OpenSubKey(WaomChildBackupRegRoot, writable: false);
+            if (mirrorRoot is null) return;
+
+            var existing = new HashSet<string>(targetChildRoot.GetSubKeyNames(), StringComparer.OrdinalIgnoreCase);
+            foreach (var guid in mirrorRoot.GetSubKeyNames())
+            {
+                if (existing.Contains(guid)) continue;
+                using var src = mirrorRoot.OpenSubKey(guid, writable: false);
+                if (src is null) continue;
+
+                using var dst = targetChildRoot.CreateSubKey(guid, writable: true);
+                foreach (var vn in src.GetValueNames())
+                {
+                    if (src.GetValue(vn) is { } val)
+                    {
+                        dst.SetValue(vn, val, src.GetValueKind(vn));
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static bool TryRestoreSingleMirroredChildApo(string endpointGuid)
+    {
+        try
+        {
+            using var src = Registry.LocalMachine.OpenSubKey($@"{WaomChildBackupRegRoot}\{endpointGuid}", writable: false);
+            if (src is null) return false;
+
+            using var dst = Registry.LocalMachine.CreateSubKey($@"{EqualizerApoChildRegRoot}\{endpointGuid}", writable: true);
+            foreach (var vn in src.GetValueNames())
+            {
+                if (src.GetValue(vn) is { } val)
+                {
+                    dst.SetValue(vn, val, src.GetValueKind(vn));
+                }
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadRegisteredInprocServerDll(string clsid)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\Classes\CLSID\{clsid}\InprocServer32", writable: false);
+            return key?.GetValue(null)?.ToString();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool HasAudioProcessingObjectRegistration(string clsid)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{clsid}", writable: false);
+            return key?.GetValue("APOInterface0") is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void RegisterApoComClass(string clsid, string classDescription, string dllPath)
+    {
+        using (var clsidKey = Registry.LocalMachine.CreateSubKey($@"SOFTWARE\Classes\CLSID\{clsid}", writable: true))
+        {
+            clsidKey.SetValue(null, classDescription, RegistryValueKind.String);
+            using var inproc = clsidKey.CreateSubKey("InprocServer32", writable: true);
+            inproc.SetValue(null, dllPath, RegistryValueKind.String);
+            inproc.SetValue("ThreadingModel", "Both", RegistryValueKind.String);
+        }
+
+        using (var apoKey = Registry.LocalMachine.CreateSubKey($@"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{clsid}", writable: true))
+        {
+            apoKey.SetValue("FriendlyName", "EqualizerAPO", RegistryValueKind.String);
+            apoKey.SetValue("Copyright", "Copyright (C) 2015", RegistryValueKind.String);
+            apoKey.SetValue("MajorVersion", 1, RegistryValueKind.DWord);
+            apoKey.SetValue("MinorVersion", 0, RegistryValueKind.DWord);
+            apoKey.SetValue("Flags", 13, RegistryValueKind.DWord);
+            apoKey.SetValue("MinInputConnections", 1, RegistryValueKind.DWord);
+            apoKey.SetValue("MaxInputConnections", 1, RegistryValueKind.DWord);
+            apoKey.SetValue("MinOutputConnections", 1, RegistryValueKind.DWord);
+            apoKey.SetValue("MaxOutputConnections", 1, RegistryValueKind.DWord);
+            apoKey.SetValue("MaxInstances", unchecked((int)0xFFFFFFFF), RegistryValueKind.DWord);
+            apoKey.SetValue("NumAPOInterfaces", 1, RegistryValueKind.DWord);
+            apoKey.SetValue("APOInterface0", ApoInterfaceGuid, RegistryValueKind.String);
+        }
+    }
+
+    private static void EnsureAudioServiceReadPermissions(string directoryPath)
+    {
+        try
+        {
+            var dirInfo = new DirectoryInfo(directoryPath);
+            var security = dirInfo.GetAccessControl();
+            var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+
+            var localService = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+
+            security.AddAccessRule(new FileSystemAccessRule(
+                localService,
+                FileSystemRights.ReadAndExecute,
+                inherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+
+            security.AddAccessRule(new FileSystemAccessRule(
+                users,
+                FileSystemRights.ReadAndExecute,
+                inherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+
+            dirInfo.SetAccessControl(security);
+        }
+        catch { }
+    }
+
+    private static List<string> GetActiveApoConfigDirectories()
+    {
+        var dirs = new List<string>();
+
+        void TryAdd(string? dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) return;
+            var full = Path.GetFullPath(dir);
+            if (!dirs.Any(d => d.Equals(full, StringComparison.OrdinalIgnoreCase)))
+            {
+                dirs.Add(full);
+            }
+        }
+
+        try
+        {
+            using var apoRoot = Registry.LocalMachine.OpenSubKey(EqualizerApoRegRoot, writable: false);
+            var regCfg = apoRoot?.GetValue("ConfigPath")?.ToString();
+            if (!string.IsNullOrWhiteSpace(regCfg))
+            {
+                var parent = Path.GetDirectoryName(regCfg);
+                if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
+                {
+                    TryAdd(regCfg);
+                }
+            }
+        }
+        catch { }
+
+        var builtInEngineDll = Path.Combine(GetBuiltInApoEngineDir(), "EqualizerAPO.dll");
+        if (File.Exists(builtInEngineDll))
+        {
+            TryAdd(GetBuiltInApoConfigDir());
+        }
+
+        if (File.Exists(Path.Combine(LegacyEqualizerApoDir, "EqualizerAPO.dll")))
+        {
+            TryAdd(LegacyEqualizerApoConfigDir);
+        }
+
+        return dirs;
+    }
+
+    private static void EnsureCleanWaomMainConfig(string mainConfigPath)
+    {
+        var desired = WaomCleanConfigHeader + Environment.NewLine + $"Include: {WinStateIncludeFileName}" + Environment.NewLine;
+
         if (!File.Exists(mainConfigPath))
         {
-            File.WriteAllText(mainConfigPath, includeLine + Environment.NewLine, new UTF8Encoding(false));
+            File.WriteAllText(mainConfigPath, desired, new UTF8Encoding(false));
             return;
         }
 
         var existing = File.ReadAllText(mainConfigPath, Encoding.UTF8);
-        if (existing.Contains(WinStateIncludeFileName, StringComparison.OrdinalIgnoreCase))
+        if (existing.TrimStart().StartsWith(WaomCleanConfigHeader, StringComparison.OrdinalIgnoreCase) &&
+            existing.Contains(WinStateIncludeFileName, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
@@ -960,8 +1921,57 @@ public sealed class SoundCustomizerService : IDisposable
             try { File.Copy(mainConfigPath, backupPath); } catch { }
         }
 
-        var updated = existing.TrimEnd() + Environment.NewLine + includeLine + Environment.NewLine;
-        File.WriteAllText(mainConfigPath, updated, new UTF8Encoding(false));
+        File.WriteAllText(mainConfigPath, desired, new UTF8Encoding(false));
+    }
+
+    private static string FormatStreamingMethodLabel(AiVoiceStreamingMethod method) => method switch
+    {
+        AiVoiceStreamingMethod.MethodB_LookaheadContextHd => "Method B • HD Lookahead",
+        AiVoiceStreamingMethod.MethodC_HybridConsonantExpander => "Method C • Crisp & Soft-Expander",
+        _ => "Method A • Fast SOLA"
+    };
+
+    private sealed record DefaultEndpointsSnapshot(
+        string? RenderConsole,
+        string? RenderMultimedia,
+        string? RenderComms,
+        string? CaptureConsole,
+        string? CaptureMultimedia,
+        string? CaptureComms);
+
+    private static DefaultEndpointsSnapshot CaptureCurrentDefaultEndpoints()
+    {
+        try
+        {
+            using var e = new MMDeviceEnumerator();
+            return new DefaultEndpointsSnapshot(
+                TryGetDefaultId(e, DataFlow.Render, Role.Console),
+                TryGetDefaultId(e, DataFlow.Render, Role.Multimedia),
+                TryGetDefaultId(e, DataFlow.Render, Role.Communications),
+                TryGetDefaultId(e, DataFlow.Capture, Role.Console),
+                TryGetDefaultId(e, DataFlow.Capture, Role.Multimedia),
+                TryGetDefaultId(e, DataFlow.Capture, Role.Communications));
+        }
+        catch
+        {
+            return new DefaultEndpointsSnapshot(null, null, null, null, null, null);
+        }
+    }
+
+    private static string? TryGetDefaultId(MMDeviceEnumerator e, DataFlow flow, Role role)
+    {
+        try { return e.GetDefaultAudioEndpoint(flow, role).ID; }
+        catch { return null; }
+    }
+
+    private static void RestoreDefaultEndpoints(DefaultEndpointsSnapshot snap)
+    {
+        AudioPolicyConfig.SetDefaultEndpointForRole(snap.RenderConsole, AudioPolicyConfig.ERole.eConsole);
+        AudioPolicyConfig.SetDefaultEndpointForRole(snap.RenderMultimedia, AudioPolicyConfig.ERole.eMultimedia);
+        AudioPolicyConfig.SetDefaultEndpointForRole(snap.RenderComms, AudioPolicyConfig.ERole.eCommunications);
+        AudioPolicyConfig.SetDefaultEndpointForRole(snap.CaptureConsole, AudioPolicyConfig.ERole.eConsole);
+        AudioPolicyConfig.SetDefaultEndpointForRole(snap.CaptureMultimedia, AudioPolicyConfig.ERole.eMultimedia);
+        AudioPolicyConfig.SetDefaultEndpointForRole(snap.CaptureComms, AudioPolicyConfig.ERole.eCommunications);
     }
 
     private static void RestartWindowsAudioService()

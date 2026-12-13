@@ -36,6 +36,114 @@
             </Setter>
         </Style>
 
+        <Style x:Key="BuiltInPresetChipButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#232938" />
+            <Setter Property="BorderBrush" Value="#364055" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="#E5E7EB" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="Margin" Value="0,0,6,4" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#2A3246" />
+                    <Setter Property="BorderBrush" Value="#60A5FA" />
+                </Trigger>
+                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                    <Setter Property="Background" Value="#2563EB" />
+                    <Setter Property="BorderBrush" Value="#93C5FD" />
+                    <Setter Property="Foreground" Value="#FFFFFF" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="SavedDevicePresetChipButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#182A26" />
+            <Setter Property="BorderBrush" Value="#234E44" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="#A7F3D0" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="Margin" Value="0,0,6,4" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#1E3A33" />
+                    <Setter Property="BorderBrush" Value="#34D399" />
+                </Trigger>
+                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                    <Setter Property="Background" Value="#059669" />
+                    <Setter Property="BorderBrush" Value="#6EE7B7" />
+                    <Setter Property="Foreground" Value="#FFFFFF" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="VoiceFxCardButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#222838" />
+            <Setter Property="BorderBrush" Value="#3B455E" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="Foreground" Value="#F9FAFB" />
+            <Setter Property="Padding" Value="11,7" />
+            <Setter Property="Margin" Value="0,0,7,7" />
+            <Setter Property="MinWidth" Value="148" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#2A3246" />
+                    <Setter Property="BorderBrush" Value="#60A5FA" />
+                </Trigger>
+                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                    <Setter Property="Background" Value="#1E2B47" />
+                    <Setter Property="BorderBrush" Value="#3B82F6" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <Style x:Key="AiVoiceCardButtonStyle" TargetType="Button">
             <Setter Property="Background" Value="#232938" />
             <Setter Property="BorderBrush" Value="#364055" />
@@ -83,10 +191,19 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Top Engine Status & One-Click Audio Repair Banner -->
+        <!-- Top Self-Contained Audio Engine Banner -->
         <Border Grid.Row="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="⚙ Built-In EQ Devices"
+                            Command="{Binding ManageEqDevicesCommand}"
+                            Background="#1E2B47"
+                            BorderBrush="#3B82F6"
+                            Foreground="#93C5FD"
+                            FontWeight="SemiBold"
+                            Padding="12,6"
+                            Margin="0,0,8,0"
+                            ToolTip="Manage which Speakers, Headphones, and Microphones have WAOM's 100% built-in native DSP hook active (zero external apps needed)" />
                     <Button Content="🔧 Repair / Restore Stock Audio"
                             Command="{Binding RepairAudioCommand}"
                             Background="#3B1D24"
@@ -96,15 +213,6 @@
                             Padding="13,6"
                             Margin="0,0,8,0"
                             ToolTip="Restores factory audio driver settings on all headsets/speakers and restarts Windows Audio cleanly" />
-                    <Button Content="Get Equalizer APO"
-                            Command="{Binding OpenEqualizerApoWebsiteCommand}"
-                            Visibility="{Binding IsApoInstalled, Converter={StaticResource InverseBoolToVis}}"
-                            Background="#2563EB"
-                            Foreground="#FFFFFF"
-                            BorderBrush="#60A5FA"
-                            FontWeight="SemiBold"
-                            Padding="13,6"
-                            Margin="0,0,8,0" />
                     <Button Content="Refresh Devices"
                             Command="{Binding RefreshDevicesCommand}"
                             Background="#252C3B"
@@ -135,22 +243,44 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <Border Grid.Row="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="0,0,0,10">
+                    <!-- Row 0: Output Device Selector & Built-In Native EQ Toggle -->
+                    <Border Grid.Row="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Border Background="#162336" BorderBrush="#2D4A77" BorderThickness="1" CornerRadius="6" Padding="9,4" Margin="0,0,8,0" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding SelectedSpeakerHookBadge, Mode=OneWay}" FontSize="11.5" Foreground="#93C5FD" FontWeight="SemiBold" />
+                                <Border CornerRadius="6" Padding="9,4" Margin="0,0,8,0" BorderThickness="1" VerticalAlignment="Center">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="#162336" />
+                                            <Setter Property="BorderBrush" Value="#2D4A77" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsSelectedSpeakerHooked}" Value="True">
+                                                    <Setter Property="Background" Value="#112E25" />
+                                                    <Setter Property="BorderBrush" Value="#10B981" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="{Binding SelectedSpeakerHookBadge, Mode=OneWay}" FontSize="11.5" FontWeight="SemiBold">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="#93C5FD" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsSelectedSpeakerHooked}" Value="True">
+                                                        <Setter Property="Foreground" Value="#6EE7B7" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                 </Border>
-                                <Button Content="Configure APO Devices"
-                                        Command="{Binding OpenDeviceSelectorCommand}"
-                                        Visibility="{Binding NeedsSpeakerHook, Converter={StaticResource BoolToVis}}"
-                                        Background="#2563EB"
-                                        Foreground="#FFFFFF"
-                                        BorderBrush="#60A5FA"
-                                        FontWeight="SemiBold"
-                                        Padding="12,6"
-                                        Margin="0,0,10,0"
-                                        ToolTip="Opens Equalizer APO's official Device Selector so Razer/Alienware vendor APOs stay safely chained" />
+                                <Button Content="⚙ EQ Devices"
+                                        Command="{Binding ManageEqDevicesCommand}"
+                                        Background="#252C3B"
+                                        Foreground="#E5E7EB"
+                                        BorderBrush="#4B5563"
+                                        Padding="11,6"
+                                        Margin="0,0,8,0"
+                                        ToolTip="Open WAOM's built-in EQ Device Manager to toggle native DSP hooks on any Speaker or Microphone" />
                                 <Button Content="Reset Flat"
                                         Command="{Binding ResetSpeakerFlatCommand}"
                                         Background="#252C3B"
@@ -160,7 +290,8 @@
                                 <CheckBox Content="Enable EQ on This Device"
                                           IsChecked="{Binding IsSpeakerEqEnabled}"
                                           FontWeight="SemiBold"
-                                          VerticalAlignment="Center" />
+                                          VerticalAlignment="Center"
+                                          ToolTip="Automatically activates WAOM's built-in EQ engine on this speaker/headset and applies your curve live in &lt;15 ms" />
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -168,37 +299,114 @@
                                 <ComboBox ItemsSource="{Binding Speakers}"
                                           SelectedItem="{Binding SelectedSpeaker}"
                                           DisplayMemberPath="DisplayLabel"
-                                          MinWidth="340"
+                                          MinWidth="330"
                                           VerticalAlignment="Center" />
                             </StackPanel>
                         </DockPanel>
                     </Border>
 
-                    <Border Grid.Row="1" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="0,0,0,10">
+                    <!-- Row 1: Built-In Presets + Per-Device Saved Presets + Tone Sliders -->
+                    <Border Grid.Row="1" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
                         <StackPanel>
-                            <DockPanel Margin="0,0,0,10">
-                                <TextBlock Text="Presets:" Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
-                                <ItemsControl ItemsSource="{x:Static vm:SoundCustomizerViewModel.SpeakerPresets}">
+                            <!-- Built-In Quick Presets Row -->
+                            <DockPanel Margin="0,0,0,8">
+                                <Border DockPanel.Dock="Right" Background="#172844" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="5" Padding="9,3" Margin="8,0,0,4" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding ActiveSpeakerPresetName, StringFormat='Active: {0}'}" FontSize="11" FontWeight="SemiBold" Foreground="#93C5FD" />
+                                </Border>
+                                <TextBlock Text="Built-In Presets:" Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,4" />
+                                <ItemsControl ItemsSource="{Binding BuiltInSpeakerPresetChips}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
                                             <WrapPanel Orientation="Horizontal" />
                                         </ItemsPanelTemplate>
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
-                                        <DataTemplate DataType="{x:Type vm:SpeakerPresetOption}">
+                                        <DataTemplate DataType="{x:Type vm:SpeakerPresetChipViewModel}">
                                             <Button Content="{Binding Name}"
+                                                    Style="{StaticResource BuiltInPresetChipButtonStyle}"
                                                     Command="{Binding DataContext.ApplySpeakerPresetCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                    CommandParameter="{Binding}"
-                                                    Background="#232938"
-                                                    BorderBrush="#364055"
-                                                    FontSize="12"
-                                                    Padding="11,5"
-                                                    Margin="0,0,6,4" />
+                                                    CommandParameter="{Binding}" />
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
                             </DockPanel>
 
+                            <!-- Per-Device Saved Speaker Presets Row -->
+                            <Border Background="#141924" BorderBrush="#283248" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,6">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBox Text="{Binding SpeakerPresetNameInput, UpdateSourceTrigger=PropertyChanged}"
+                                                     Width="175"
+                                                     Padding="7,3"
+                                                     FontSize="11.5"
+                                                     Background="#0F131C"
+                                                     Foreground="#F9FAFB"
+                                                     BorderBrush="#364055"
+                                                     VerticalContentAlignment="Center"
+                                                     Margin="0,0,8,0"
+                                                     ToolTip="Enter a preset name to save for this speaker (leave blank to auto-name)" />
+                                            <CheckBox Content="All Speakers"
+                                                      IsChecked="{Binding ShareSpeakerPresetAcrossDevices}"
+                                                      FontSize="11"
+                                                      Foreground="#9CA3AF"
+                                                      VerticalAlignment="Center"
+                                                      Margin="0,0,8,0"
+                                                      ToolTip="Leave unchecked to save specifically for this speaker, or check to share across all speakers" />
+                                            <Button Content="💾 Save for Device"
+                                                    Command="{Binding SaveSpeakerDevicePresetCommand}"
+                                                    Background="#059669"
+                                                    BorderBrush="#34D399"
+                                                    Foreground="#FFFFFF"
+                                                    FontWeight="SemiBold"
+                                                    FontSize="11.5"
+                                                    Padding="10,4"
+                                                    Margin="0,0,6,0"
+                                                    ToolTip="Saves (or updates) the current 10-band EQ + Preamp/Bass/Clarity curve for this speaker" />
+                                            <Button Content="🗑 Delete"
+                                                    Command="{Binding DeleteSpeakerDevicePresetCommand}"
+                                                    Background="#3B1D24"
+                                                    BorderBrush="#7F1D1D"
+                                                    Foreground="#FCA5A5"
+                                                    FontSize="11.5"
+                                                    Padding="9,4"
+                                                    ToolTip="Deletes the currently selected saved preset for this speaker" />
+                                        </StackPanel>
+
+                                        <TextBlock VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold" Foreground="#93C5FD" TextTrimming="CharacterEllipsis" Margin="0,0,10,0">
+                                            <Run Text="Saved Presets for " />
+                                            <Run Text="{Binding SelectedSpeakerNameLabel, Mode=OneWay}" Foreground="#F9FAFB" />
+                                            <Run Text=":" />
+                                        </TextBlock>
+                                    </DockPanel>
+
+                                    <ItemsControl ItemsSource="{Binding CurrentSpeakerSavedPresets}"
+                                                  Visibility="{Binding HasCurrentSpeakerSavedPresets, Converter={StaticResource BoolToVis}}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel Orientation="Horizontal" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:SavedSpeakerPresetChipViewModel}">
+                                                <Button Content="{Binding DisplayChipLabel}"
+                                                        ToolTip="{Binding TooltipText}"
+                                                        Style="{StaticResource SavedDevicePresetChipButtonStyle}"
+                                                        Command="{Binding DataContext.ApplySavedSpeakerPresetCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <TextBlock Text="No custom presets saved for this speaker yet — adjust any slider, type a name (optional), and click '💾 Save for Device'. Each speaker remembers its own presets &amp; active EQ automatically."
+                                               Visibility="{Binding HasCurrentSpeakerSavedPresets, Converter={StaticResource InverseBoolToVis}}"
+                                               FontSize="11"
+                                               Foreground="#6B7280"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Preamp / Bass Boost / Clarity Row -->
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -229,6 +437,7 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- Row 2: 10-Band Graphic Equalizer Sliders -->
                     <Border Grid.Row="2" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="18,14">
                         <ItemsControl ItemsSource="{Binding EqBands}">
                             <ItemsControl.ItemsPanel>
@@ -259,7 +468,7 @@
                                                 Maximum="12"
                                                 Value="{Binding GainDb}"
                                                 HorizontalAlignment="Center"
-                                                MinHeight="120" />
+                                                MinHeight="110" />
 
                                         <TextBlock Grid.Row="2"
                                                    Text="{Binding FrequencyLabel}"
@@ -287,7 +496,7 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <!-- Row 0: Real Microphone + Self-Creating WinState Virtual Mic + Live Voice Meter -->
+                    <!-- Row 0: Real Microphone + Per-Mic Saved Presets + Virtual Mic + Live Voice Meter -->
                     <Border Grid.Row="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
                         <StackPanel>
                             <DockPanel>
@@ -341,6 +550,86 @@
                                 </WrapPanel>
                             </DockPanel>
 
+                            <!-- Per-Device Saved Microphone Presets Bar -->
+                            <Border Background="#141924" BorderBrush="#283248" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,8,0,0">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,6">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBox Text="{Binding MicPresetNameInput, UpdateSourceTrigger=PropertyChanged}"
+                                                     Width="170"
+                                                     Padding="7,3"
+                                                     FontSize="11.5"
+                                                     Background="#0F131C"
+                                                     Foreground="#F9FAFB"
+                                                     BorderBrush="#364055"
+                                                     VerticalContentAlignment="Center"
+                                                     Margin="0,0,8,0"
+                                                     ToolTip="Enter a preset name for this microphone (saves Studio Mic EQ + Voice FX / AI Voice settings)" />
+                                            <CheckBox Content="All Mics"
+                                                      IsChecked="{Binding ShareMicPresetAcrossDevices}"
+                                                      FontSize="11"
+                                                      Foreground="#9CA3AF"
+                                                      VerticalAlignment="Center"
+                                                      Margin="0,0,8,0"
+                                                      ToolTip="Leave unchecked to save specifically for this microphone, or check to share across all microphones" />
+                                            <Button Content="💾 Save for Mic"
+                                                    Command="{Binding SaveMicDevicePresetCommand}"
+                                                    Background="#059669"
+                                                    BorderBrush="#34D399"
+                                                    Foreground="#FFFFFF"
+                                                    FontWeight="SemiBold"
+                                                    FontSize="11.5"
+                                                    Padding="10,4"
+                                                    Margin="0,0,6,0"
+                                                    ToolTip="Saves (or updates) your Studio Mic EQ and Voice FX / AI Voice settings as a named preset for this microphone" />
+                                            <Button Content="🗑 Delete"
+                                                    Command="{Binding DeleteMicDevicePresetCommand}"
+                                                    Background="#3B1D24"
+                                                    BorderBrush="#7F1D1D"
+                                                    Foreground="#FCA5A5"
+                                                    FontSize="11.5"
+                                                    Padding="9,4"
+                                                    ToolTip="Deletes the currently selected saved preset for this microphone" />
+                                        </StackPanel>
+
+                                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold" Foreground="#93C5FD" Margin="0,0,8,0">
+                                                <Run Text="Saved Presets for " />
+                                                <Run Text="{Binding SelectedMicNameLabel, Mode=OneWay}" Foreground="#F9FAFB" />
+                                                <Run Text=":" />
+                                            </TextBlock>
+                                            <Border Background="#172844" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="4" Padding="8,2" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding ActiveMicPresetSummaryBadge, Mode=OneWay}" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
+                                            </Border>
+                                        </WrapPanel>
+                                    </DockPanel>
+
+                                    <ItemsControl ItemsSource="{Binding CurrentMicSavedPresets}"
+                                                  Visibility="{Binding HasCurrentMicSavedPresets, Converter={StaticResource BoolToVis}}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel Orientation="Horizontal" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:SavedMicPresetChipViewModel}">
+                                                <Button Content="{Binding DisplayChipLabel}"
+                                                        ToolTip="{Binding TooltipText}"
+                                                        Style="{StaticResource SavedDevicePresetChipButtonStyle}"
+                                                        Command="{Binding DataContext.ApplySavedMicPresetCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <TextBlock Text="No custom presets saved for this microphone yet — tune Studio Mic EQ or select any DSP / AI Voice and click '💾 Save for Mic'. Each microphone remembers its own presets automatically."
+                                               Visibility="{Binding HasCurrentMicSavedPresets, Converter={StaticResource InverseBoolToVis}}"
+                                               FontSize="11"
+                                               Foreground="#6B7280"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
                             <DockPanel Margin="0,8,0,0" Visibility="{Binding IsVoiceEngineRunning, Converter={StaticResource BoolToVis}}">
                                 <TextBlock DockPanel.Dock="Left" Text="Live Voice Output:" FontSize="11.5" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center" Margin="0,0,10,0" />
                                 <ProgressBar Minimum="0" Maximum="100" Value="{Binding LiveVoiceMeterPercent, Mode=OneWay}" Height="8" Foreground="#10B981" Background="#111827" BorderThickness="0" VerticalAlignment="Center" />
@@ -360,24 +649,34 @@
                         <Border Grid.Column="0" Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="8" Padding="14,12">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>
-                                    <TextBlock Text="Studio Microphone Tuning" FontWeight="SemiBold" FontSize="14" Foreground="#F9FAFB" Margin="0,0,0,8" />
+                                    <DockPanel Margin="0,0,0,8">
+                                        <Border DockPanel.Dock="Right" Background="#152438" BorderBrush="#2D4A77" BorderThickness="1" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding SelectedMicHookBadge, Mode=OneWay}" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
+                                        </Border>
+                                        <TextBlock Text="Studio Microphone Tuning" FontWeight="SemiBold" FontSize="14" Foreground="#F9FAFB" VerticalAlignment="Center" />
+                                    </DockPanel>
 
-                                    <ItemsControl ItemsSource="{x:Static vm:SoundCustomizerViewModel.MicStudioPresets}" Margin="0,0,0,12">
+                                    <Border Background="#141924" BorderBrush="#283248" BorderThickness="1" CornerRadius="6" Padding="9,6" Margin="0,0,0,10">
+                                        <CheckBox Content="Always-On System-Wide Mic EQ (All Apps, 24/7)"
+                                                  IsChecked="{Binding UseSystemWideMicApo}"
+                                                  FontSize="11.5"
+                                                  FontWeight="SemiBold"
+                                                  Foreground="#A7F3D0"
+                                                  ToolTip="Applies Studio Mic Gain, Rumble Cut, Warmth, De-Mud, Presence &amp; Air directly on this physical microphone across Discord, Teams, Zoom, OBS &amp; Games via WAOM's built-in DSP engine — even when WAOM is closed!" />
+                                    </Border>
+
+                                    <ItemsControl ItemsSource="{Binding BuiltInMicStudioPresetChips}" Margin="0,0,0,12">
                                         <ItemsControl.ItemsPanel>
                                             <ItemsPanelTemplate>
                                                 <WrapPanel Orientation="Horizontal" />
                                             </ItemsPanelTemplate>
                                         </ItemsControl.ItemsPanel>
                                         <ItemsControl.ItemTemplate>
-                                            <DataTemplate DataType="{x:Type vm:MicStudioPresetOption}">
+                                            <DataTemplate DataType="{x:Type vm:MicStudioPresetChipViewModel}">
                                                 <Button Content="{Binding Name}"
+                                                        Style="{StaticResource BuiltInPresetChipButtonStyle}"
                                                         Command="{Binding DataContext.ApplyMicStudioPresetCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                        CommandParameter="{Binding}"
-                                                        Background="#232938"
-                                                        BorderBrush="#364055"
-                                                        FontSize="11.5"
-                                                        Padding="9,4"
-                                                        Margin="0,0,5,5" />
+                                                        CommandParameter="{Binding}" />
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
@@ -485,22 +784,17 @@
                                             <TextBlock Text="Instant Voice Changer (100% Safe C# DSP)" FontWeight="SemiBold" FontSize="14" Foreground="#F9FAFB" VerticalAlignment="Center" />
                                         </DockPanel>
 
-                                        <ItemsControl ItemsSource="{x:Static vm:SoundCustomizerViewModel.VoiceEffectPresets}" Margin="0,0,0,12">
+                                        <ItemsControl ItemsSource="{Binding VoiceEffectCards}" Margin="0,0,0,12">
                                             <ItemsControl.ItemsPanel>
                                                 <ItemsPanelTemplate>
                                                     <WrapPanel Orientation="Horizontal" />
                                                 </ItemsPanelTemplate>
                                             </ItemsControl.ItemsPanel>
                                             <ItemsControl.ItemTemplate>
-                                                <DataTemplate DataType="{x:Type vm:VoiceEffectCardOption}">
-                                                    <Button Command="{Binding DataContext.ApplyVoiceEffectCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                            CommandParameter="{Binding}"
-                                                            Background="#222838"
-                                                            BorderBrush="#3B455E"
-                                                            Padding="11,7"
-                                                            Margin="0,0,7,7"
-                                                            MinWidth="148"
-                                                            HorizontalContentAlignment="Left">
+                                                <DataTemplate DataType="{x:Type vm:VoiceEffectChipViewModel}">
+                                                    <Button Style="{StaticResource VoiceFxCardButtonStyle}"
+                                                            Command="{Binding DataContext.ApplyVoiceEffectCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                            CommandParameter="{Binding}">
                                                         <StackPanel>
                                                             <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="12" Foreground="#F9FAFB" />
                                                             <TextBlock Text="{Binding Subtitle}" FontSize="10.5" Foreground="#9CA3AF" Margin="0,1,0,0" />
@@ -705,7 +999,7 @@
                                                             CommandParameter="C"
                                                             Padding="8,5"
                                                             FontSize="11"
-                                                            ToolTip="Time-aligned >3.2 kHz consonant clarity + 3:1 soft-knee downward expander into 0% GPU idle">
+                                                            ToolTip="Time-aligned &gt;3.2 kHz consonant clarity + 3:1 soft-knee downward expander into 0% GPU idle">
                                                         <Button.Style>
                                                             <Style TargetType="Button" BasedOn="{StaticResource VoiceModePillButtonStyle}">
                                                                 <Style.Triggers>
@@ -953,7 +1247,7 @@
                     </Grid>
 
                     <Border Grid.Row="2" Background="#161D2B" BorderBrush="#28354E" BorderThickness="1" CornerRadius="6" Padding="12,7" Margin="0,8,0,0">
-                        <TextBlock Text="🎙️ Zero-Setup Discord &amp; Game Voice Changer: Click 'Stream Voice to Discord' to stream either Instant DSP FX or 100% Offline Local AI Voices (NVIDIA/AMD DirectML GPU) into the signed 'WinState Virtual Mic' — automatically restoring your real mic when you press Stop!"
+                        <TextBlock Text="🎙️ 100% Self-Sufficient Audio Studio: Save custom presets per Microphone or Speaker, toggle Always-On System-Wide Mic EQ, or click 'Stream Voice to Discord' for zero-setup DSP &amp; Local DirectML GPU AI Voices!"
                                    FontSize="11.5" Foreground="#93C5FD" TextWrapping="Wrap" />
                     </Border>
                 </Grid>
