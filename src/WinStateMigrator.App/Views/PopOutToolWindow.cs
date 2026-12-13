@@ -14,7 +14,7 @@ public sealed class PopOutToolWindow : Window
     public PopOutToolWindow(string title, UIElement content, object dataContext, Action onReDock, double width = 900, double height = 680)
     {
         _onReDock = onReDock;
-        Title = $"WinState Migrator — {title}";
+        Title = $"WAOM — {title}";
         Width = width;
         Height = height;
         MinWidth = 480;

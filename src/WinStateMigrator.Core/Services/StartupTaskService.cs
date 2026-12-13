@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace WinStateMigrator.Core.Services;
@@ -16,37 +17,41 @@ public static class StartupTaskService
 
     public static bool IsRegistered()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        // Fast path 1 (<1 ms): check System32\Tasks file existence when accessible
         try
         {
-            var psi = new ProcessStartInfo("schtasks.exe")
+            var taskXmlPath = Path.Combine(Environment.SystemDirectory, "Tasks", TaskName);
+            if (File.Exists(taskXmlPath))
             {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            psi.ArgumentList.Add("/Query");
-            psi.ArgumentList.Add("/TN");
-            psi.ArgumentList.Add(TaskName);
-
-            using var proc = Process.Start(psi);
-            if (proc is not null)
-            {
-                proc.WaitForExit(3000);
-                if (proc.ExitCode == 0) return true;
+                return true;
             }
         }
         catch { }
 
+        // Fast path 2 (<5 ms): query Task Scheduler COM directly without spawning schtasks.exe
+        var comResult = TryIsTaskRegisteredViaCom();
+        if (comResult.HasValue)
+        {
+            return comResult.Value || IsRunRegistryRegistered();
+        }
+
+        // Fallback only if Schedule.Service COM was unavailable
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RunRegistryPath, writable: false);
-            return key?.GetValue(RunValueName) is string s && !string.IsNullOrWhiteSpace(s);
+            var (exitCode, _, _) = RunSchtasks(["/Query", "/TN", TaskName], timeoutMs: 3000);
+            if (exitCode == 0)
+            {
+                return true;
+            }
         }
-        catch
-        {
-            return false;
-        }
+        catch { }
+
+        return IsRunRegistryRegistered();
     }
 
     public static (bool Ok, string Message) SetLaunchWithWindows(bool enable, string? exePathOverride = null)
@@ -64,40 +69,20 @@ public static class StartupTaskService
 
             try
             {
-                var psi = new ProcessStartInfo("schtasks.exe")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                psi.ArgumentList.Add("/Create");
-                psi.ArgumentList.Add("/TN");
-                psi.ArgumentList.Add(TaskName);
-                psi.ArgumentList.Add("/TR");
-                psi.ArgumentList.Add(commandLine);
-                psi.ArgumentList.Add("/SC");
-                psi.ArgumentList.Add("ONLOGON");
-                psi.ArgumentList.Add("/RL");
-                psi.ArgumentList.Add("HIGHEST");
-                psi.ArgumentList.Add("/F");
+                var (exitCode, _, err) = RunSchtasks(
+                    ["/Create", "/TN", TaskName, "/TR", commandLine, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"],
+                    timeoutMs: 5000);
 
-                using var proc = Process.Start(psi);
-                if (proc is not null)
+                if (exitCode == 0)
                 {
-                    var err = proc.StandardError.ReadToEnd();
-                    proc.WaitForExit(5000);
-                    if (proc.ExitCode == 0)
-                    {
-                        // Remove any legacy HKCU Run entry so it doesn't double-fire
-                        TryRemoveRunRegistry();
-                        const string okMsg = "Enabled Launch with Windows (Scheduled Task at logon with Admin rights — zero UAC prompt).";
-                        LiveTerminalBus.Success(okMsg);
-                        return (true, okMsg);
-                    }
-
-                    LiveTerminalBus.Warn($"schtasks exit {proc.ExitCode}: {err.Trim()} — falling back to HKCU Run.");
+                    // Remove any legacy HKCU Run entry so it doesn't double-fire
+                    TryRemoveRunRegistry();
+                    const string okMsg = "Enabled Launch with Windows (Scheduled Task at logon with Admin rights — zero UAC prompt).";
+                    LiveTerminalBus.Success(okMsg);
+                    return (true, okMsg);
                 }
+
+                LiveTerminalBus.Warn($"schtasks exit {exitCode}: {err.Trim()} — falling back to HKCU Run.");
             }
             catch (Exception ex)
             {
@@ -123,20 +108,7 @@ public static class StartupTaskService
             LiveTerminalBus.Command($"schtasks.exe /Delete /TN \"{TaskName}\" /F");
             try
             {
-                var psi = new ProcessStartInfo("schtasks.exe")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                psi.ArgumentList.Add("/Delete");
-                psi.ArgumentList.Add("/TN");
-                psi.ArgumentList.Add(TaskName);
-                psi.ArgumentList.Add("/F");
-
-                using var proc = Process.Start(psi);
-                proc?.WaitForExit(4000);
+                RunSchtasks(["/Delete", "/TN", TaskName, "/F"], timeoutMs: 4000);
             }
             catch { }
 
@@ -144,6 +116,111 @@ public static class StartupTaskService
             const string offMsg = "Disabled Launch with Windows.";
             LiveTerminalBus.Info(offMsg);
             return (true, offMsg);
+        }
+    }
+
+    private static bool? TryIsTaskRegisteredViaCom()
+    {
+        dynamic? service = null;
+        dynamic? rootFolder = null;
+        dynamic? task = null;
+        try
+        {
+            var schedType = Type.GetTypeFromProgID("Schedule.Service");
+            if (schedType is null)
+            {
+                return null;
+            }
+
+            service = Activator.CreateInstance(schedType);
+            if (service is null)
+            {
+                return null;
+            }
+
+            service.Connect();
+            rootFolder = service.GetFolder("\\");
+            task = rootFolder.GetTask(TaskName);
+            return task is not null;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (COMException ex) when ((uint)ex.HResult is 0x80070002 or 0x80070003)
+        {
+            return false;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            ReleaseComObjectSafe(task);
+            ReleaseComObjectSafe(rootFolder);
+            ReleaseComObjectSafe(service);
+        }
+    }
+
+    private static bool IsRunRegistryRegistered()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunRegistryPath, writable: false);
+            return key?.GetValue(RunValueName) is string s && !string.IsNullOrWhiteSpace(s);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static (int ExitCode, string StdOut, string StdErr) RunSchtasks(IReadOnlyList<string> args, int timeoutMs)
+    {
+        var psi = new ProcessStartInfo("schtasks.exe")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var arg in args)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        using var proc = Process.Start(psi);
+        if (proc is null)
+        {
+            return (-1, string.Empty, "Failed to start schtasks.exe.");
+        }
+
+        // Drain stdout and stderr concurrently so child pipe buffers can never deadlock
+        var outTask = proc.StandardOutput.ReadToEndAsync();
+        var errTask = proc.StandardError.ReadToEndAsync();
+
+        if (!proc.WaitForExit(timeoutMs))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            return (-1, string.Empty, $"schtasks.exe timed out after {timeoutMs}ms.");
+        }
+
+        Task.WaitAll([outTask, errTask], millisecondsTimeout: 2000);
+        var stdOut = outTask.IsCompletedSuccessfully ? outTask.Result : string.Empty;
+        var stdErr = errTask.IsCompletedSuccessfully ? errTask.Result : string.Empty;
+        return (proc.ExitCode, stdOut, stdErr);
+    }
+
+    private static void ReleaseComObjectSafe(object? comObj)
+    {
+        if (comObj is not null && Marshal.IsComObject(comObj))
+        {
+            try { Marshal.FinalReleaseComObject(comObj); } catch { }
         }
     }
 

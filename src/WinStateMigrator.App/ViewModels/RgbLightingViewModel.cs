@@ -1,9 +1,6 @@
 using System.Collections.ObjectModel;
-using System.IO;
 using System.Windows;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using Microsoft.Win32;
 using WinStateMigrator.App.Infrastructure;
 using WinStateMigrator.Core.Models;
 using WinStateMigrator.Core.Services;
@@ -12,7 +9,147 @@ namespace WinStateMigrator.App.ViewModels;
 
 public sealed record RgbSwatchPreset(string Name, string Hex, byte R, byte G, byte B);
 public sealed record RgbEffectOption(string Label, RgbEffectKind Kind);
-public sealed record AioResolutionOption(string Label, int Width, int Height);
+
+public sealed class RgbDeviceItemViewModel : ObservableObject
+{
+    private readonly Action<RgbDeviceItemViewModel, bool> _onIncludeChanged;
+    private bool _isIncluded;
+
+    public RgbDeviceItemViewModel(
+        RgbDeviceInfo device,
+        bool isIncluded,
+        Action<RgbDeviceItemViewModel, bool> onIncludeChanged)
+    {
+        Device = device;
+        _isIncluded = isIncluded;
+        _onIncludeChanged = onIncludeChanged;
+    }
+
+    public RgbDeviceInfo Device { get; }
+    public int Index => Device.Index;
+    public string Name => Device.Name;
+    public string DeviceType => Device.DeviceType;
+    public string Vendor => Device.Vendor;
+    public int LedCount => Device.LedCount;
+    public int ActiveModeIndex => Device.ActiveModeIndex;
+    public string ActiveModeName => Device.ActiveModeName;
+    public string PrimaryColorHex => Device.PrimaryColorHex;
+    public IReadOnlyList<RgbModeInfo> Modes => Device.Modes;
+    public string Description => Device.Description;
+    public string Serial => Device.Serial;
+    public string Location => Device.Location;
+    public string StableKey => Device.StableKey;
+    public IReadOnlyList<RgbZoneInfo> Zones => Device.Zones;
+    public bool HasResizableZones => Device.HasResizableZones;
+    public bool HasUnconfiguredZones => Device.HasUnconfiguredZones;
+
+    public bool IsIncluded
+    {
+        get => _isIncluded;
+        set
+        {
+            if (SetProperty(ref _isIncluded, value))
+            {
+                _onIncludeChanged(this, value);
+            }
+        }
+    }
+}
+
+public sealed class RgbZoneItemViewModel : ObservableObject
+{
+    private int _currentLedCount;
+    private int _editableLedCount;
+
+    public RgbZoneItemViewModel(RgbZoneInfo zone, int? preservedEditableCount = null)
+    {
+        DeviceIndex = zone.DeviceIndex;
+        ZoneIndex = zone.Index;
+        Name = zone.Name;
+        ZoneType = zone.ZoneType;
+        LedsMin = zone.LedsMin;
+        LedsMax = zone.LedsMax;
+        IsResizable = zone.IsResizable;
+        _currentLedCount = zone.LedCount;
+
+        var maxAllowed = MaxAllowedLedCount;
+        if (preservedEditableCount.HasValue && zone.LedCount == 0 && zone.IsResizable)
+        {
+            _editableLedCount = Math.Clamp(preservedEditableCount.Value, 0, maxAllowed);
+        }
+        else if (zone.LedCount == 0 && zone.IsResizable)
+        {
+            _editableLedCount = Math.Clamp(24, 0, maxAllowed);
+        }
+        else
+        {
+            _editableLedCount = Math.Clamp(zone.LedCount, 0, maxAllowed);
+        }
+
+        SetPresetCountCommand = new RelayCommand(p =>
+        {
+            if (p is int count)
+            {
+                EditableLedCount = count;
+            }
+            else if (p is string text && int.TryParse(text, out var parsed))
+            {
+                EditableLedCount = parsed;
+            }
+        });
+    }
+
+    public int DeviceIndex { get; }
+    public int ZoneIndex { get; }
+    public string Name { get; }
+    public string ZoneType { get; }
+    public int LedsMin { get; }
+    public int LedsMax { get; }
+    public bool IsResizable { get; }
+
+    public int MaxAllowedLedCount => Math.Min(Math.Max(LedsMax, 1), RgbLightingService.MaxSafeZoneLeds);
+
+    public int SliderMaxLedCount => Math.Clamp(Math.Max(120, EditableLedCount), 120, MaxAllowedLedCount);
+
+    public int CurrentLedCount
+    {
+        get => _currentLedCount;
+        set
+        {
+            if (SetProperty(ref _currentLedCount, value))
+            {
+                OnPropertyChanged(nameof(NeedsConfiguration));
+                OnPropertyChanged(nameof(StatusBadgeText));
+                OnPropertyChanged(nameof(StatusColorHex));
+                OnPropertyChanged(nameof(RangeText));
+            }
+        }
+    }
+
+    public int EditableLedCount
+    {
+        get => _editableLedCount;
+        set
+        {
+            var clamped = Math.Clamp(value, 0, MaxAllowedLedCount);
+            if (_editableLedCount == clamped)
+            {
+                return;
+            }
+
+            _editableLedCount = clamped;
+            OnPropertyChanged(nameof(SliderMaxLedCount));
+            OnPropertyChanged();
+        }
+    }
+
+    public bool NeedsConfiguration => IsResizable && CurrentLedCount == 0;
+    public string StatusBadgeText => NeedsConfiguration ? "⚠ 0 LEDs (Set ARGB Count)" : $"{CurrentLedCount} LEDs";
+    public string StatusColorHex => NeedsConfiguration ? "#FBBF24" : "#34D399";
+    public string RangeText => IsResizable ? $"Resizable ({LedsMin}–{Math.Min(LedsMax, RgbLightingService.MaxSafeZoneLeds)})" : $"Fixed ({CurrentLedCount})";
+
+    public RelayCommand SetPresetCountCommand { get; }
+}
 
 public sealed class RgbLightingViewModel : ObservableObject, IDisposable
 {
@@ -22,10 +159,13 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
     private readonly HardwareSensorService _sensorService = new();
 
     private CancellationTokenSource? _effectCts;
-    private CancellationTokenSource? _lcdStreamCts;
-    private CancellationTokenSource? _previewCts;
+    private CancellationTokenSource? _zoneChaseCts;
+    private CancellationTokenSource? _liveStaticDebounceCts;
+    private readonly HashSet<string> _disabledDeviceKeys;
     private bool _syncingColor;
+    private bool _suppressLiveDebounce;
     private bool _hasAutoInitialized;
+    private bool _isZoneOperationBusy;
 
     private int _selectedSubTabIndex;
 
@@ -38,30 +178,15 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
     private byte _green = 99;
     private byte _blue = 235;
     private string _hexColor = "#2563EB";
+    private SolidColorBrush _previewBrush;
+    private int _brightnessPercent = 100;
     private int _effectSpeedPercent = 50;
     private RgbEffectOption _selectedEffect;
-    private RgbDeviceInfo? _selectedDevice;
+    private RgbDeviceItemViewModel? _selectedDevice;
     private RgbModeInfo? _selectedDeviceMode;
     private RgbLightingProfile? _selectedProfile;
     private string _newProfileName = "Cyber Blue Setup";
-
-    // ── AIO Watercooler LCD State ─────────────────────────────────────────────────
-    private bool _isLcdConnected;
-    private bool _isLcdStreaming;
-    private string _lcdStatusBadge = "AIO LCD Not Connected";
-    private string _lcdStatusMessage = "Supports Thermalright / ChiZhu USB LCDs (VID_87AD:70DB) natively over WinUSB — images, GIFs & live CPU/GPU temps.";
-    private string _selectedMediaPath = string.Empty;
-    private string _selectedMediaLabel = "No background image/GIF (OLED dark theme)";
-    private List<(BitmapSource Frame, int DelayMs)> _mediaFrames = [];
-    private BitmapSource? _lcdPreviewImage;
-    private bool _showCpuOverlay = true;
-    private bool _showGpuOverlay = true;
-    private bool _showRamOverlay = true;
-    private bool _showClockOverlay = true;
-    private string _customLcdTitle = string.Empty;
-    private int _lcdRotationDegrees;
-    private AioResolutionOption _selectedLcdResolution;
-    private string _liveTelemetrySummary = "Reading live CPU / GPU sensors...";
+    private bool _isZoneDrawerExpanded;
 
     public static IReadOnlyList<RgbSwatchPreset> QuickSwatches { get; } =
     [
@@ -86,48 +211,52 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         new("Lights Out (Stealth)", RgbEffectKind.LightsOut)
     ];
 
-    public static IReadOnlyList<AioResolutionOption> LcdResolutionOptions { get; } =
-    [
-        new("480 × 480 (Square HD)", 480, 480),
-        new("360 × 360 (Square)", 360, 360),
-        new("320 × 320 (Square)", 320, 320),
-        new("320 × 240 (Landscape)", 320, 240),
-        new("240 × 240 (Compact)", 240, 240),
-        new("640 × 480 (4:3)", 640, 480),
-        new("854 × 480 (Wide)", 854, 480),
-        new("800 × 480 (Wide)", 800, 480),
-        new("960 × 540 (qHD)", 960, 540),
-        new("960 × 320 (Panoramic)", 960, 320),
-        new("1280 × 480 (Panoramic)", 1280, 480),
-        new("1600 × 720 (Panoramic HD)", 1600, 720),
-        new("1920 × 462 (Ultra-Wide)", 1920, 462)
-    ];
-
-    public static IReadOnlyList<int> RotationOptions { get; } = [0, 90, 180, 270];
+    public static IReadOnlyList<int> QuickLedCountPresets { get; } = [12, 16, 24, 36, 48, 60, 90, 120];
 
     public RgbLightingViewModel(MainViewModel main)
     {
         _main = main;
         _selectedEffect = EffectOptions[0];
-        _selectedLcdResolution = LcdResolutionOptions[0];
+        _previewBrush = CreateFrozenBrush(_red, _green, _blue);
+
+        var hwCfg = RgbLightingService.LoadHardwareConfig();
+        _disabledDeviceKeys = new HashSet<string>(hwCfg.DisabledDeviceKeys, StringComparer.OrdinalIgnoreCase);
+        _service.SetExcludedDeviceKeys(_disabledDeviceKeys);
+        _service.UpdateLiveEffectParameters(_red, _green, _blue, _brightnessPercent, _effectSpeedPercent);
 
         Devices = [];
         Profiles = new ObservableCollection<RgbLightingProfile>(RgbLightingService.LoadProfiles());
+        DetectedConflicts = [];
+        SelectedDeviceZones = [];
 
-        // RGB commands
+        LcdStudio = new AioLcdStudioViewModel(_main, _aioLcdService, _sensorService);
+        LcdStudio.SetActiveViewVisibility(_selectedSubTabIndex == 1);
+
+        // RGB & Conflict Commands
         ConnectAndScanCommand = new AsyncRelayCommand(ConnectAndScanAsync, () => !_main.IsBusy, _main.HandleUnhandledError);
-        StopVendorBloatCommand = new AsyncRelayCommand(StopVendorBloatAsync, () => !_main.IsBusy, _main.HandleUnhandledError);
+        IsolateVendorConflictsCommand = new AsyncRelayCommand(IsolateVendorConflictsAsync, () => !_main.IsBusy, _main.HandleUnhandledError);
+        StopVendorBloatCommand = IsolateVendorConflictsCommand;
         ApplyAllCommand = new AsyncRelayCommand(ApplyToAllAsync, () => IsConnected && !_main.IsBusy, _main.HandleUnhandledError);
         LightsOutCommand = new AsyncRelayCommand(ApplyLightsOutAsync, () => IsConnected && !_main.IsBusy, _main.HandleUnhandledError);
         ApplySelectedDeviceCommand = new AsyncRelayCommand(ApplyToSelectedDeviceAsync, () => IsConnected && SelectedDevice is not null && !_main.IsBusy, _main.HandleUnhandledError);
+        SaveDeviceModeCommand = new AsyncRelayCommand(SaveSelectedDeviceModeAsync, () => IsConnected && SelectedDevice is not null && !_main.IsBusy, _main.HandleUnhandledError);
         SelectSwatchCommand = new RelayCommand(p =>
         {
             if (p is RgbSwatchPreset preset)
             {
-                SetRgb(preset.R, preset.G, preset.B);
-                if (IsConnected && SelectedEffect.Kind == RgbEffectKind.Static)
+                _suppressLiveDebounce = true;
+                try
                 {
-                    _ = ApplyToAllAsync();
+                    SetRgb(preset.R, preset.G, preset.B);
+                }
+                finally
+                {
+                    _suppressLiveDebounce = false;
+                }
+
+                if (IsConnected && SelectedEffect.Kind == RgbEffectKind.Static && ApplyAllCommand.CanExecute(null))
+                {
+                    ApplyAllCommand.Execute(null);
                 }
             }
         });
@@ -135,43 +264,78 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         ApplyProfileCommand = new AsyncRelayCommand(ApplySelectedProfileAsync, () => SelectedProfile is not null && IsConnected && !_main.IsBusy, _main.HandleUnhandledError);
         DeleteProfileCommand = new RelayCommand(DeleteSelectedProfile, () => SelectedProfile is not null);
 
-        // AIO LCD commands
-        ConnectLcdCommand = new AsyncRelayCommand(ConnectLcdAsync, () => !_main.IsBusy, _main.HandleUnhandledError);
-        BrowseMediaCommand = new RelayCommand(BrowseMediaFile);
-        ClearMediaCommand = new RelayCommand(ClearMediaFile, () => _mediaFrames.Count > 0);
-        ToggleLcdStreamCommand = new RelayCommand(ToggleLcdStream, () => IsLcdConnected);
-        PushSingleFrameCommand = new AsyncRelayCommand(PushSingleFrameAsync, () => IsLcdConnected && !_main.IsBusy, _main.HandleUnhandledError);
+        // Per-Zone ARGB Hardware Drawer Commands
+        ToggleZoneDrawerCommand = new RelayCommand(
+            () => IsZoneDrawerExpanded = !IsZoneDrawerExpanded,
+            () => SelectedDevice is { Zones.Count: > 0 });
 
-        StartPreviewLoop();
+        ApplyZoneSizeCommand = new RelayCommand(
+            p =>
+            {
+                if (p is RgbZoneItemViewModel zone)
+                {
+                    _ = RunZoneOperationSafeAsync(() => ApplyZoneSizeAsync(zone));
+                }
+            },
+            p => p is RgbZoneItemViewModel z && z.IsResizable && IsConnected && !_main.IsBusy && !_isZoneOperationBusy);
+
+        IsolateZoneTestCommand = new RelayCommand(
+            p =>
+            {
+                if (p is RgbZoneItemViewModel zone)
+                {
+                    _ = RunZoneOperationSafeAsync(() => IsolateZoneTestAsync(zone));
+                }
+            },
+            p => p is RgbZoneItemViewModel z && IsConnected && !_main.IsBusy && !_isZoneOperationBusy && (z.CurrentLedCount > 0 || (z.IsResizable && z.EditableLedCount > 0)));
+
+        ChaseTestZoneCommand = new RelayCommand(
+            p =>
+            {
+                if (p is RgbZoneItemViewModel zone)
+                {
+                    _ = RunZoneOperationSafeAsync(() => ChaseTestZoneAsync(zone));
+                }
+            },
+            p => p is RgbZoneItemViewModel z && IsConnected && !_main.IsBusy && !_isZoneOperationBusy && (z.CurrentLedCount > 0 || (z.IsResizable && z.EditableLedCount > 0)));
     }
 
-    public ObservableCollection<RgbDeviceInfo> Devices { get; }
+    public AioLcdStudioViewModel LcdStudio { get; }
+
+    public ObservableCollection<RgbDeviceItemViewModel> Devices { get; }
     public ObservableCollection<RgbLightingProfile> Profiles { get; }
+    public ObservableCollection<RgbVendorConflict> DetectedConflicts { get; }
+    public ObservableCollection<RgbZoneItemViewModel> SelectedDeviceZones { get; }
 
     public AsyncRelayCommand ConnectAndScanCommand { get; }
+    public AsyncRelayCommand IsolateVendorConflictsCommand { get; }
     public AsyncRelayCommand StopVendorBloatCommand { get; }
     public AsyncRelayCommand ApplyAllCommand { get; }
     public AsyncRelayCommand LightsOutCommand { get; }
     public AsyncRelayCommand ApplySelectedDeviceCommand { get; }
+    public AsyncRelayCommand SaveDeviceModeCommand { get; }
     public RelayCommand SelectSwatchCommand { get; }
     public RelayCommand SaveProfileCommand { get; }
     public AsyncRelayCommand ApplyProfileCommand { get; }
     public RelayCommand DeleteProfileCommand { get; }
 
-    public AsyncRelayCommand ConnectLcdCommand { get; }
-    public RelayCommand BrowseMediaCommand { get; }
-    public RelayCommand ClearMediaCommand { get; }
-    public RelayCommand ToggleLcdStreamCommand { get; }
-    public AsyncRelayCommand PushSingleFrameCommand { get; }
+    public RelayCommand ToggleZoneDrawerCommand { get; }
+    public RelayCommand ApplyZoneSizeCommand { get; }
+    public RelayCommand IsolateZoneTestCommand { get; }
+    public RelayCommand ChaseTestZoneCommand { get; }
 
     public int SelectedSubTabIndex
     {
         get => _selectedSubTabIndex;
         set
         {
-            if (SetProperty(ref _selectedSubTabIndex, value) && value == 1 && !IsLcdConnected && !_main.IsBusy)
+            if (SetProperty(ref _selectedSubTabIndex, value))
             {
-                _ = ConnectLcdAsync();
+                LcdStudio.SetActiveViewVisibility(value == 1);
+                if (value == 1 && !LcdStudio.IsConnected && !_main.IsBusy && LcdStudio.ConnectLcdCommand.CanExecute(null))
+                {
+                    LcdStudio.ConnectLcdCommand.Execute(null);
+                }
             }
         }
     }
@@ -200,6 +364,22 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _statusMessage, value);
     }
 
+    public bool HasVendorConflicts => DetectedConflicts.Count > 0;
+
+    public string ConflictBannerText
+    {
+        get
+        {
+            if (DetectedConflicts.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var items = string.Join(", ", DetectedConflicts.Select(c => $"{c.Name} ({c.Kind})"));
+            return $"HID Conflict Detected: {items} — may lock motherboard ARGB or overwrite colors.";
+        }
+    }
+
     public byte Red
     {
         get => _red;
@@ -208,6 +388,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _red, value))
             {
                 SyncHexFromRgb();
+                OnLiveColorOrBrightnessChanged(triggerStaticPush: true);
             }
         }
     }
@@ -220,6 +401,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _green, value))
             {
                 SyncHexFromRgb();
+                OnLiveColorOrBrightnessChanged(triggerStaticPush: true);
             }
         }
     }
@@ -232,6 +414,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _blue, value))
             {
                 SyncHexFromRgb();
+                OnLiveColorOrBrightnessChanged(triggerStaticPush: true);
             }
         }
     }
@@ -249,22 +432,44 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
                     _red = r;
                     _green = g;
                     _blue = b;
+                    UpdatePreviewBrush();
                     OnPropertyChanged(nameof(Red));
                     OnPropertyChanged(nameof(Green));
                     OnPropertyChanged(nameof(Blue));
-                    OnPropertyChanged(nameof(PreviewBrush));
                     _syncingColor = false;
+
+                    OnLiveColorOrBrightnessChanged(triggerStaticPush: true);
                 }
             }
         }
     }
 
-    public SolidColorBrush PreviewBrush => new(Color.FromRgb(_red, _green, _blue));
+    public SolidColorBrush PreviewBrush => _previewBrush;
+
+    public int BrightnessPercent
+    {
+        get => _brightnessPercent;
+        set
+        {
+            var clamped = Math.Clamp(value, 0, 100);
+            if (SetProperty(ref _brightnessPercent, clamped))
+            {
+                OnLiveColorOrBrightnessChanged(triggerStaticPush: true);
+            }
+        }
+    }
 
     public int EffectSpeedPercent
     {
         get => _effectSpeedPercent;
-        set => SetProperty(ref _effectSpeedPercent, Math.Clamp(value, 10, 100));
+        set
+        {
+            var clamped = Math.Clamp(value, 10, 100);
+            if (SetProperty(ref _effectSpeedPercent, clamped))
+            {
+                OnLiveColorOrBrightnessChanged(triggerStaticPush: false);
+            }
+        }
     }
 
     public RgbEffectOption SelectedEffect
@@ -273,7 +478,7 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _selectedEffect, value);
     }
 
-    public RgbDeviceInfo? SelectedDevice
+    public RgbDeviceItemViewModel? SelectedDevice
     {
         get => _selectedDevice;
         set
@@ -282,9 +487,20 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
             {
                 SelectedDeviceMode = value?.Modes.FirstOrDefault(m => m.Index == value.ActiveModeIndex)
                                      ?? value?.Modes.FirstOrDefault();
+                OnPropertyChanged(nameof(HasSelectedDevice));
+                RebuildSelectedDeviceZones(value?.Device);
+                IsZoneDrawerExpanded = value is { Zones.Count: > 0 };
                 RefreshCommandStates();
             }
         }
+    }
+
+    public bool HasSelectedDevice => SelectedDevice is not null;
+
+    public bool IsZoneDrawerExpanded
+    {
+        get => _isZoneDrawerExpanded;
+        set => SetProperty(ref _isZoneDrawerExpanded, value);
     }
 
     public RgbModeInfo? SelectedDeviceMode
@@ -317,111 +533,12 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         }
     }
 
-    // ── AIO LCD Properties ────────────────────────────────────────────────────────
-
-    public bool IsLcdConnected
-    {
-        get => _isLcdConnected;
-        private set
-        {
-            if (SetProperty(ref _isLcdConnected, value))
-            {
-                RefreshCommandStates();
-            }
-        }
-    }
-
-    public bool IsLcdStreaming
-    {
-        get => _isLcdStreaming;
-        private set
-        {
-            if (SetProperty(ref _isLcdStreaming, value))
-            {
-                OnPropertyChanged(nameof(StreamButtonText));
-            }
-        }
-    }
-
-    public string StreamButtonText => IsLcdStreaming ? "Stop Live Stream" : "Start Live Stream to AIO LCD";
-
-    public string LcdStatusBadge
-    {
-        get => _lcdStatusBadge;
-        private set => SetProperty(ref _lcdStatusBadge, value);
-    }
-
-    public string LcdStatusMessage
-    {
-        get => _lcdStatusMessage;
-        private set => SetProperty(ref _lcdStatusMessage, value);
-    }
-
-    public string SelectedMediaLabel
-    {
-        get => _selectedMediaLabel;
-        private set => SetProperty(ref _selectedMediaLabel, value);
-    }
-
-    public BitmapSource? LcdPreviewImage
-    {
-        get => _lcdPreviewImage;
-        private set => SetProperty(ref _lcdPreviewImage, value);
-    }
-
-    public bool ShowCpuOverlay
-    {
-        get => _showCpuOverlay;
-        set => SetProperty(ref _showCpuOverlay, value);
-    }
-
-    public bool ShowGpuOverlay
-    {
-        get => _showGpuOverlay;
-        set => SetProperty(ref _showGpuOverlay, value);
-    }
-
-    public bool ShowRamOverlay
-    {
-        get => _showRamOverlay;
-        set => SetProperty(ref _showRamOverlay, value);
-    }
-
-    public bool ShowClockOverlay
-    {
-        get => _showClockOverlay;
-        set => SetProperty(ref _showClockOverlay, value);
-    }
-
-    public string CustomLcdTitle
-    {
-        get => _customLcdTitle;
-        set => SetProperty(ref _customLcdTitle, value);
-    }
-
-    public int LcdRotationDegrees
-    {
-        get => _lcdRotationDegrees;
-        set => SetProperty(ref _lcdRotationDegrees, value);
-    }
-
-    public AioResolutionOption SelectedLcdResolution
-    {
-        get => _selectedLcdResolution;
-        set => SetProperty(ref _selectedLcdResolution, value);
-    }
-
-    public string LiveTelemetrySummary
-    {
-        get => _liveTelemetrySummary;
-        private set => SetProperty(ref _liveTelemetrySummary, value);
-    }
-
     /// <summary>
-    /// Called automatically the first time the user opens the RGB &amp; Lighting tab.
+    /// Called automatically when the user opens the RGB &amp; Lighting tab.
     /// </summary>
     public void OnSectionActivated()
     {
+        _ = RefreshVendorConflictsAsync();
         if (_hasAutoInitialized || _main.IsBusy) return;
         if (!AppSettingsService.Load().AutoScanDriversAndRgbOnTabOpen) return;
         _hasAutoInitialized = true;
@@ -431,30 +548,19 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
     public async Task RunStartupHardwareActionsAsync()
     {
         var settings = AppSettingsService.Load();
+        var hwCfg = RgbLightingService.LoadHardwareConfig();
 
-        // Preload default AIO LCD GIF/image if configured
-        if (!string.IsNullOrWhiteSpace(settings.DefaultAioLcdMediaPath) && File.Exists(settings.DefaultAioLcdMediaPath) && _mediaFrames.Count == 0)
-        {
-            try
-            {
-                var frames = AioLcdFrameRenderer.LoadMediaFrames(settings.DefaultAioLcdMediaPath);
-                if (frames.Count > 0)
-                {
-                    _selectedMediaPath = settings.DefaultAioLcdMediaPath;
-                    _mediaFrames = frames;
-                    SelectedMediaLabel = $"{Path.GetFileName(settings.DefaultAioLcdMediaPath)} ({frames.Count} frame(s))";
-                }
-            }
-            catch { }
-        }
+        var shouldConnectRgb =
+            (settings.ApplySavedRgbZoneSizesOnLaunch && hwCfg.DeviceConfigs.Count > 0) ||
+            (settings.ApplyStartupRgbProfile && !string.IsNullOrWhiteSpace(settings.StartupRgbProfileName));
 
-        if (settings.ApplyStartupRgbProfile && !string.IsNullOrWhiteSpace(settings.StartupRgbProfileName))
+        if (shouldConnectRgb)
         {
-            var match = Profiles.FirstOrDefault(p => p.Name.Equals(settings.StartupRgbProfileName, StringComparison.OrdinalIgnoreCase));
-            if (match is not null)
+            await ConnectAndScanAsync();
+            if (IsConnected && settings.ApplyStartupRgbProfile && !string.IsNullOrWhiteSpace(settings.StartupRgbProfileName))
             {
-                await ConnectAndScanAsync();
-                if (IsConnected)
+                var match = Profiles.FirstOrDefault(p => p.Name.Equals(settings.StartupRgbProfileName, StringComparison.OrdinalIgnoreCase));
+                if (match is not null)
                 {
                     SelectedProfile = match;
                     await ApplySelectedProfileAsync();
@@ -464,24 +570,33 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
 
         if (settings.AutoStartAioLcdOnLaunch)
         {
-            await ConnectLcdAsync();
+            if (!string.IsNullOrWhiteSpace(settings.StartupAioLcdPresetId) ||
+                !string.IsNullOrWhiteSpace(settings.StartupAioLcdPresetName))
+            {
+                await LcdStudio.LoadPresetByIdOrNameAsync(
+                    settings.StartupAioLcdPresetId,
+                    settings.StartupAioLcdPresetName);
+            }
+
+            await LcdStudio.AutoConnectAndStartAsync(settings.DefaultAioLcdMediaPath);
         }
     }
 
     public void RefreshCommandStates()
     {
         ConnectAndScanCommand.RaiseCanExecuteChanged();
-        StopVendorBloatCommand.RaiseCanExecuteChanged();
+        IsolateVendorConflictsCommand.RaiseCanExecuteChanged();
         ApplyAllCommand.RaiseCanExecuteChanged();
         LightsOutCommand.RaiseCanExecuteChanged();
         ApplySelectedDeviceCommand.RaiseCanExecuteChanged();
+        SaveDeviceModeCommand.RaiseCanExecuteChanged();
         SaveProfileCommand.RaiseCanExecuteChanged();
         ApplyProfileCommand.RaiseCanExecuteChanged();
         DeleteProfileCommand.RaiseCanExecuteChanged();
-        ConnectLcdCommand.RaiseCanExecuteChanged();
-        ClearMediaCommand.RaiseCanExecuteChanged();
-        ToggleLcdStreamCommand.RaiseCanExecuteChanged();
-        PushSingleFrameCommand.RaiseCanExecuteChanged();
+        ToggleZoneDrawerCommand.RaiseCanExecuteChanged();
+        ApplyZoneSizeCommand.RaiseCanExecuteChanged();
+        IsolateZoneTestCommand.RaiseCanExecuteChanged();
+        ChaseTestZoneCommand.RaiseCanExecuteChanged();
     }
 
     private void SetRgb(byte r, byte g, byte b)
@@ -491,12 +606,14 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         _green = g;
         _blue = b;
         _hexColor = RgbLightingService.ToHex(r, g, b);
+        UpdatePreviewBrush();
         OnPropertyChanged(nameof(Red));
         OnPropertyChanged(nameof(Green));
         OnPropertyChanged(nameof(Blue));
         OnPropertyChanged(nameof(HexColor));
-        OnPropertyChanged(nameof(PreviewBrush));
         _syncingColor = false;
+
+        OnLiveColorOrBrightnessChanged(triggerStaticPush: true);
     }
 
     private void SyncHexFromRgb()
@@ -504,15 +621,210 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         if (_syncingColor) return;
         _syncingColor = true;
         _hexColor = RgbLightingService.ToHex(_red, _green, _blue);
+        UpdatePreviewBrush();
         OnPropertyChanged(nameof(HexColor));
-        OnPropertyChanged(nameof(PreviewBrush));
         _syncingColor = false;
+    }
+
+    private void UpdatePreviewBrush()
+    {
+        _previewBrush = CreateFrozenBrush(_red, _green, _blue);
+        OnPropertyChanged(nameof(PreviewBrush));
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private void OnLiveColorOrBrightnessChanged(bool triggerStaticPush)
+    {
+        _service.UpdateLiveEffectParameters(_red, _green, _blue, _brightnessPercent, _effectSpeedPercent);
+
+        if (triggerStaticPush &&
+            !_suppressLiveDebounce &&
+            IsConnected &&
+            SelectedEffect.Kind == RgbEffectKind.Static &&
+            _effectCts is null &&
+            !_isZoneOperationBusy &&
+            !_main.IsBusy)
+        {
+            ScheduleLiveStaticPush();
+        }
+    }
+
+    private void ScheduleLiveStaticPush()
+    {
+        CancelLiveStaticDebounce();
+        var cts = new CancellationTokenSource();
+        _liveStaticDebounceCts = cts;
+        var ct = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(60, ct);
+                if (ct.IsCancellationRequested || !IsConnected || SelectedEffect.Kind != RgbEffectKind.Static)
+                {
+                    return;
+                }
+
+                var (r, g, b) = (_red, _green, _blue);
+                var bright = _brightnessPercent;
+                HashSet<string> excluded;
+                lock (_disabledDeviceKeys)
+                {
+                    excluded = new HashSet<string>(_disabledDeviceKeys, StringComparer.OrdinalIgnoreCase);
+                }
+
+                _service.ApplyStaticColorToAllDetailed(r, g, b, bright, excluded);
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by newer slider/color-wheel drag event
+            }
+            catch { }
+        }, ct);
+    }
+
+    private void CancelLiveStaticDebounce()
+    {
+        try
+        {
+            _liveStaticDebounceCts?.Cancel();
+            _liveStaticDebounceCts?.Dispose();
+        }
+        catch { }
+        _liveStaticDebounceCts = null;
+    }
+
+    private async Task RefreshVendorConflictsAsync()
+    {
+        try
+        {
+            var conflicts = await Task.Run(RgbLightingService.DetectVendorConflicts);
+            UpdateDetectedConflicts(conflicts);
+        }
+        catch
+        {
+            // Best-effort non-blocking conflict check
+        }
+    }
+
+    private void UpdateDetectedConflicts(IReadOnlyList<RgbVendorConflict> conflicts)
+    {
+        DetectedConflicts.Clear();
+        foreach (var conflict in conflicts)
+        {
+            DetectedConflicts.Add(conflict);
+        }
+
+        OnPropertyChanged(nameof(HasVendorConflicts));
+        OnPropertyChanged(nameof(ConflictBannerText));
+    }
+
+    private void RebuildSelectedDeviceZones(RgbDeviceInfo? device)
+    {
+        var previousCounts = SelectedDeviceZones
+            .Where(z => device is not null && z.DeviceIndex == device.Index)
+            .ToDictionary(z => z.ZoneIndex, z => z.EditableLedCount);
+
+        SelectedDeviceZones.Clear();
+        if (device is null)
+        {
+            return;
+        }
+
+        foreach (var zone in device.Zones)
+        {
+            int? preserved = previousCounts.TryGetValue(zone.Index, out var prev) ? prev : null;
+            SelectedDeviceZones.Add(new RgbZoneItemViewModel(zone, preserved));
+        }
+    }
+
+    private void ReplaceDevicesPreservingSelection(
+        IReadOnlyList<RgbDeviceInfo> updatedDevices,
+        string? preferredStableKey = null,
+        int? preferredIndex = null)
+    {
+        var prevKey = preferredStableKey ?? SelectedDevice?.StableKey;
+        var prevIdx = preferredIndex ?? SelectedDevice?.Index;
+
+        Devices.Clear();
+        foreach (var d in updatedDevices)
+        {
+            bool included;
+            lock (_disabledDeviceKeys)
+            {
+                included = !_disabledDeviceKeys.Contains(d.StableKey);
+            }
+
+            Devices.Add(new RgbDeviceItemViewModel(d, included, OnDeviceIncludeChanged));
+        }
+
+        RgbDeviceItemViewModel? match = null;
+        if (!string.IsNullOrWhiteSpace(prevKey))
+        {
+            match = Devices.FirstOrDefault(d => d.StableKey.Equals(prevKey, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (match is null && prevIdx.HasValue)
+        {
+            match = Devices.FirstOrDefault(d => d.Index == prevIdx.Value);
+        }
+
+        match ??= Devices.FirstOrDefault(d => d.HasUnconfiguredZones) ?? Devices.FirstOrDefault();
+
+        if (ReferenceEquals(_selectedDevice, match))
+        {
+            RebuildSelectedDeviceZones(match?.Device);
+            RefreshCommandStates();
+            return;
+        }
+
+        SelectedDevice = match;
+    }
+
+    private void OnDeviceIncludeChanged(RgbDeviceItemViewModel item, bool isIncluded)
+    {
+        List<string> snapshot;
+        lock (_disabledDeviceKeys)
+        {
+            if (isIncluded)
+            {
+                _disabledDeviceKeys.Remove(item.StableKey);
+            }
+            else if (!string.IsNullOrWhiteSpace(item.StableKey))
+            {
+                _disabledDeviceKeys.Add(item.StableKey);
+            }
+
+            snapshot = _disabledDeviceKeys.ToList();
+        }
+
+        _service.SetExcludedDeviceKeys(snapshot);
+        try
+        {
+            var cfg = RgbLightingService.LoadHardwareConfig();
+            RgbLightingService.SaveHardwareConfig(cfg with { DisabledDeviceKeys = snapshot });
+        }
+        catch { }
+
+        StatusMessage = isIncluded
+            ? $"Included '{item.Name}' in Apply to All."
+            : $"Excluded '{item.Name}' from Apply to All.";
     }
 
     private async Task ConnectAndScanAsync()
     {
         await _main.ExecuteManagedOperationAsync("Initializing Integrated RGB Engine", async ct =>
         {
+            var conflicts = await Task.Run(RgbLightingService.DetectVendorConflicts, ct);
+            UpdateDetectedConflicts(conflicts);
+
             var progress = new Progress<string>(msg =>
             {
                 StatusMessage = msg;
@@ -531,36 +843,73 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
             }
 
             var detected = await Task.Run(() => _service.GetDevices(), ct);
-            Devices.Clear();
-            foreach (var d in detected)
-            {
-                Devices.Add(d);
-            }
+            ReplaceDevicesPreservingSelection(detected);
 
             IsConnected = true;
             ConnectionBadge = $"RGB Engine Connected • {Devices.Count} device(s)";
-            StatusMessage = Devices.Count > 0
-                ? $"Detected {Devices.Count} RGB device(s) across motherboard, GPU, RAM, fans & peripherals."
-                : "Connected to RGB engine, but 0 devices reported. Click 'Stop Vendor Bloat (GCC/TRCC/TriXX)' or run as Admin for SMBus access.";
-            SelectedDevice = Devices.FirstOrDefault();
+
+            if (Devices.Count == 0)
+            {
+                StatusMessage = "Connected to RGB engine, but 0 devices reported. Click 'Isolate GCC / Services & Reconnect' or run as Admin for SMBus access.";
+            }
+            else
+            {
+                var unconfiguredDevices = Devices.Where(d => d.HasUnconfiguredZones).ToList();
+                if (unconfiguredDevices.Count > 0)
+                {
+                    var names = string.Join(", ", unconfiguredDevices.Select(d => d.Name));
+                    StatusMessage = $"Detected {Devices.Count} RGB device(s). ⚠ '{names}' reports 0 LEDs on ARGB zones — configure LED count in the Zone Drawer below!";
+                    if (SelectedDevice is null || !SelectedDevice.HasUnconfiguredZones)
+                    {
+                        SelectedDevice = unconfiguredDevices[0];
+                    }
+                    IsZoneDrawerExpanded = true;
+                }
+                else
+                {
+                    StatusMessage = $"Detected {Devices.Count} RGB device(s) across motherboard, GPU, RAM, fans & peripherals.";
+                }
+            }
 
             _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "RGB",
                 $"Connected to integrated RGB engine — {Devices.Count} device(s) detected."));
         });
     }
 
-    private async Task StopVendorBloatAsync()
+    private async Task IsolateVendorConflictsAsync()
     {
-        await _main.ExecuteManagedOperationAsync("Stopping Conflicting Vendor Apps", async ct =>
+        await _main.ExecuteManagedOperationAsync("Isolating Vendor RGB Conflicts & Reconnecting", async ct =>
         {
-            var stopped = await Task.Run(AioLcdService.StopConflictingVendorProcesses, ct);
-            var msg = stopped.Count > 0
-                ? $"Stopped conflicting vendor app(s): {string.Join(", ", stopped)}. Now click Scan & Connect."
-                : "No conflicting vendor RGB/LCD apps (TRCC, GCC, TriXX, iCUE) were running.";
+            StopActiveEffectLoop();
 
-            StatusMessage = msg;
-            LcdStatusMessage = msg;
-            _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Info, "RGB", msg));
+            var lcdStopped = await Task.Run(AioLcdService.StopConflictingVendorProcesses, ct);
+            var (_, summary) = await _service.IsolateVendorConflictsAndReconnectAsync(disableWindowsDynamicLighting: true, ct);
+            var remainingConflicts = await Task.Run(RgbLightingService.DetectVendorConflicts, ct);
+            UpdateDetectedConflicts(remainingConflicts);
+
+            if (_service.IsConnected)
+            {
+                var detected = await Task.Run(() => _service.GetDevices(), ct);
+                ReplaceDevicesPreservingSelection(detected);
+                IsConnected = true;
+                ConnectionBadge = $"RGB Engine Connected • {Devices.Count} device(s)";
+            }
+            else
+            {
+                Devices.Clear();
+                SelectedDevice = null;
+                IsConnected = false;
+                ConnectionBadge = "RGB Engine Offline";
+            }
+
+            var extra = lcdStopped.Count > 0 ? $" Stopped vendor processes: {string.Join(", ", lcdStopped)}." : string.Empty;
+            StatusMessage = string.IsNullOrEmpty(extra) ? summary : $"{summary}{extra}";
+
+            _main.AppendLog(new AuditLogEntry(
+                DateTimeOffset.UtcNow,
+                remainingConflicts.Count == 0 ? AuditSeverity.Success : AuditSeverity.Warning,
+                "RGB",
+                StatusMessage));
         });
     }
 
@@ -574,12 +923,36 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
             return;
         }
 
+        HashSet<string> excludedSnapshot;
+        lock (_disabledDeviceKeys)
+        {
+            excludedSnapshot = new HashSet<string>(_disabledDeviceKeys, StringComparer.OrdinalIgnoreCase);
+        }
+
         if (SelectedEffect.Kind == RgbEffectKind.Static)
         {
             var (r, g, b) = (_red, _green, _blue);
-            var count = await Task.Run(() => _service.ApplyStaticColorToAll(r, g, b));
-            StatusMessage = $"Applied static color {HexColor} to {count} RGB device(s).";
-            _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "RGB", StatusMessage));
+            var bright = _brightnessPercent;
+            var result = await Task.Run(() => _service.ApplyStaticColorToAllDetailed(r, g, b, bright, excludedSnapshot));
+            var refreshed = await Task.Run(() => _service.GetDevices());
+            ReplaceDevicesPreservingSelection(refreshed);
+
+            StatusMessage = result.SummaryMessage;
+            if (result.SkippedUnconfiguredDevices > 0)
+            {
+                var unconfigured = Devices.FirstOrDefault(d => d.HasUnconfiguredZones);
+                if (unconfigured is not null)
+                {
+                    SelectedDevice = unconfigured;
+                    IsZoneDrawerExpanded = true;
+                }
+            }
+
+            _main.AppendLog(new AuditLogEntry(
+                DateTimeOffset.UtcNow,
+                result.SkippedUnconfiguredDevices > 0 ? AuditSeverity.Warning : AuditSeverity.Success,
+                "RGB",
+                StatusMessage));
             return;
         }
 
@@ -588,15 +961,17 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         var effect = SelectedEffect.Kind;
         var (er, eg, eb) = (_red, _green, _blue);
         var speed = EffectSpeedPercent;
+        var brightness = BrightnessPercent;
+        var includedCount = Devices.Count(d => d.IsIncluded);
 
-        StatusMessage = $"Running live '{SelectedEffect.Label}' across {Devices.Count} device(s)...";
+        StatusMessage = $"Running live '{SelectedEffect.Label}' across {includedCount} included device(s) ({brightness}% brightness)...";
         _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Info, "RGB", StatusMessage));
 
         _ = Task.Run(async () =>
         {
             try
             {
-                await _service.RunSoftwareEffectLoopAsync(effect, er, eg, eb, speed, ct);
+                await _service.RunSoftwareEffectLoopAsync(effect, er, eg, eb, speed, ct, brightness, excludedSnapshot);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -609,8 +984,17 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
     private async Task ApplyLightsOutAsync()
     {
         StopActiveEffectLoop();
-        var count = await Task.Run(() => _service.ApplyStaticColorToAll(0, 0, 0));
-        StatusMessage = $"Lights Out applied — turned off LEDs on {count} device(s).";
+        HashSet<string> excludedSnapshot;
+        lock (_disabledDeviceKeys)
+        {
+            excludedSnapshot = new HashSet<string>(_disabledDeviceKeys, StringComparer.OrdinalIgnoreCase);
+        }
+
+        var result = await Task.Run(() => _service.ApplyStaticColorToAllDetailed(0, 0, 0, 100, excludedSnapshot));
+        var refreshed = await Task.Run(() => _service.GetDevices());
+        ReplaceDevicesPreservingSelection(refreshed);
+
+        StatusMessage = $"Lights Out applied — turned off LEDs on {result.UpdatedDevices} device(s).";
         _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "RGB", StatusMessage));
     }
 
@@ -620,14 +1004,165 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         StopActiveEffectLoop();
 
         var devIdx = SelectedDevice.Index;
-        var devName = SelectedDevice.Name;
+        var devKey = SelectedDevice.StableKey;
         var modeIdx = SelectedDeviceMode?.Index;
         var (r, g, b) = (_red, _green, _blue);
+        var bright = _brightnessPercent;
 
-        var ok = await Task.Run(() => _service.ApplyToSingleDevice(devIdx, modeIdx, r, g, b));
+        var (ok, needsZoneResize, msg) = await Task.Run(() => _service.ApplyToSingleDeviceDetailed(devIdx, modeIdx, r, g, b, bright));
+        var refreshed = await Task.Run(() => _service.GetDevices());
+        ReplaceDevicesPreservingSelection(refreshed, preferredStableKey: devKey, preferredIndex: devIdx);
+
+        StatusMessage = msg;
+        if (needsZoneResize)
+        {
+            IsZoneDrawerExpanded = true;
+        }
+
+        _main.AppendLog(new AuditLogEntry(
+            DateTimeOffset.UtcNow,
+            ok ? AuditSeverity.Success : AuditSeverity.Warning,
+            "RGB",
+            msg));
+    }
+
+    private async Task SaveSelectedDeviceModeAsync()
+    {
+        if (SelectedDevice is null) return;
+        var devIdx = SelectedDevice.Index;
+        var modeIdx = SelectedDeviceMode?.Index;
+
+        var (ok, msg) = await Task.Run(() => _service.SaveDeviceMode(devIdx, modeIdx));
+        StatusMessage = msg;
+
+        _main.AppendLog(new AuditLogEntry(
+            DateTimeOffset.UtcNow,
+            ok ? AuditSeverity.Success : AuditSeverity.Warning,
+            "RGB",
+            msg));
+    }
+
+    private async Task RunZoneOperationSafeAsync(Func<Task> operation)
+    {
+        if (_isZoneOperationBusy) return;
+        _isZoneOperationBusy = true;
+        RefreshCommandStates();
+
+        try
+        {
+            await operation();
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled by newer zone chase or shutdown
+        }
+        catch (Exception ex)
+        {
+            _main.HandleUnhandledError(ex);
+        }
+        finally
+        {
+            _isZoneOperationBusy = false;
+            RefreshCommandStates();
+        }
+    }
+
+    private async Task ApplyZoneSizeAsync(RgbZoneItemViewModel zone)
+    {
+        StopActiveEffectLoop();
+        var targetCount = zone.EditableLedCount;
+        var previewColor = RgbLightingService.ScaleRgbByBrightness(_red, _green, _blue, _brightnessPercent);
+        var devIdx = zone.DeviceIndex;
+        var zoneIdx = zone.ZoneIndex;
+        var devKey = SelectedDevice?.StableKey;
+
+        StatusMessage = $"Configuring '{zone.Name}' to {targetCount} LED(s)...";
+        var (ok, updatedDev, msg) = await Task.Run(() =>
+            _service.ResizeDeviceZone(devIdx, zoneIdx, targetCount, previewColor));
+
+        var refreshed = await Task.Run(() => _service.GetDevices());
+        ReplaceDevicesPreservingSelection(refreshed, preferredStableKey: updatedDev?.StableKey ?? devKey, preferredIndex: devIdx);
+
+        StatusMessage = msg;
+        _main.AppendLog(new AuditLogEntry(
+            DateTimeOffset.UtcNow,
+            ok ? AuditSeverity.Success : AuditSeverity.Warning,
+            "RGB",
+            msg));
+    }
+
+    private async Task IsolateZoneTestAsync(RgbZoneItemViewModel zone)
+    {
+        StopActiveEffectLoop();
+        var devIdx = zone.DeviceIndex;
+        var zoneIdx = zone.ZoneIndex;
+        var devKey = SelectedDevice?.StableKey;
+        var (r, g, b) = (_red, _green, _blue);
+        var bright = _brightnessPercent;
+
+        if (zone.CurrentLedCount == 0 && zone.IsResizable && zone.EditableLedCount > 0)
+        {
+            var previewColor = RgbLightingService.ScaleRgbByBrightness(r, g, b, bright);
+            var (resizedOk, _, resizeMsg) = await Task.Run(() =>
+                _service.ResizeDeviceZone(devIdx, zoneIdx, zone.EditableLedCount, previewColor));
+            if (!resizedOk)
+            {
+                var afterFail = await Task.Run(() => _service.GetDevices());
+                ReplaceDevicesPreservingSelection(afterFail, preferredStableKey: devKey, preferredIndex: devIdx);
+                StatusMessage = resizeMsg;
+                _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Warning, "RGB", resizeMsg));
+                return;
+            }
+        }
+
+        var ok = await Task.Run(() => _service.ApplyColorToZone(devIdx, zoneIdx, r, g, b, isolateZone: true, brightnessPercent: bright));
+        var refreshed = await Task.Run(() => _service.GetDevices());
+        ReplaceDevicesPreservingSelection(refreshed, preferredStableKey: devKey, preferredIndex: devIdx);
+
         StatusMessage = ok
-            ? $"Updated '{devName}' to {HexColor}" + (SelectedDeviceMode is not null ? $" ({SelectedDeviceMode.Name})." : ".")
-            : $"Could not update '{devName}'. Reconnect and try again.";
+            ? $"Isolated '{zone.Name}' in {HexColor} ({bright}% brightness, sibling zones blacked out)."
+            : $"Could not isolate '{zone.Name}'. Verify zone LED count and stop conflicting vendor software.";
+        _main.AppendLog(new AuditLogEntry(
+            DateTimeOffset.UtcNow,
+            ok ? AuditSeverity.Success : AuditSeverity.Warning,
+            "RGB",
+            StatusMessage));
+    }
+
+    private async Task ChaseTestZoneAsync(RgbZoneItemViewModel zone)
+    {
+        StopActiveEffectLoop();
+        var devIdx = zone.DeviceIndex;
+        var zoneIdx = zone.ZoneIndex;
+        var devKey = SelectedDevice?.StableKey;
+        var (r, g, b) = (_red, _green, _blue);
+        var bright = _brightnessPercent;
+
+        if (zone.CurrentLedCount == 0 && zone.IsResizable && zone.EditableLedCount > 0)
+        {
+            var (resizedOk, _, resizeMsg) = await Task.Run(() =>
+                _service.ResizeDeviceZone(devIdx, zoneIdx, zone.EditableLedCount));
+            if (!resizedOk)
+            {
+                var afterFail = await Task.Run(() => _service.GetDevices());
+                ReplaceDevicesPreservingSelection(afterFail, preferredStableKey: devKey, preferredIndex: devIdx);
+                StatusMessage = resizeMsg;
+                _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Warning, "RGB", resizeMsg));
+                return;
+            }
+        }
+
+        _zoneChaseCts = new CancellationTokenSource();
+        var ct = _zoneChaseCts.Token;
+
+        StatusMessage = $"Running LED chase & pulse verification on '{zone.Name}'...";
+        await Task.Run(() => _service.FlashTestZoneAsync(devIdx, zoneIdx, r, g, b, ct, bright), ct);
+
+        var refreshed = await Task.Run(() => _service.GetDevices(), ct);
+        ReplaceDevicesPreservingSelection(refreshed, preferredStableKey: devKey, preferredIndex: devIdx);
+
+        StatusMessage = $"Completed LED chase test on '{zone.Name}' ({HexColor}).";
+        _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "RGB", StatusMessage));
     }
 
     private void SaveCurrentProfile()
@@ -643,7 +1178,8 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
             Green: _green,
             Blue: _blue,
             EffectSpeedPercent: EffectSpeedPercent,
-            SavedUtc: DateTimeOffset.UtcNow);
+            SavedUtc: DateTimeOffset.UtcNow,
+            BrightnessPercent: BrightnessPercent);
 
         var existing = Profiles.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (existing is not null)
@@ -654,15 +1190,26 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         Profiles.Insert(0, profile);
         SelectedProfile = profile;
         RgbLightingService.SaveProfiles(Profiles.ToList());
-        StatusMessage = $"Saved RGB profile '{name}' ({profile.ColorHex}, {profile.Effect}).";
+        StatusMessage = $"Saved RGB profile '{name}' ({profile.ColorHex}, {profile.BrightnessPercent}%, {profile.Effect}).";
     }
 
     private async Task ApplySelectedProfileAsync()
     {
         if (SelectedProfile is null) return;
-        SetRgb(SelectedProfile.Red, SelectedProfile.Green, SelectedProfile.Blue);
-        EffectSpeedPercent = SelectedProfile.EffectSpeedPercent;
-        SelectedEffect = EffectOptions.FirstOrDefault(e => e.Kind == SelectedProfile.Effect) ?? EffectOptions[0];
+
+        _suppressLiveDebounce = true;
+        try
+        {
+            SetRgb(SelectedProfile.Red, SelectedProfile.Green, SelectedProfile.Blue);
+            BrightnessPercent = SelectedProfile.BrightnessPercent;
+            EffectSpeedPercent = SelectedProfile.EffectSpeedPercent;
+            SelectedEffect = EffectOptions.FirstOrDefault(e => e.Kind == SelectedProfile.Effect) ?? EffectOptions[0];
+        }
+        finally
+        {
+            _suppressLiveDebounce = false;
+        }
+
         await ApplyToAllAsync();
     }
 
@@ -678,6 +1225,8 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
 
     private void StopActiveEffectLoop()
     {
+        CancelLiveStaticDebounce();
+
         try
         {
             _effectCts?.Cancel();
@@ -685,306 +1234,20 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         }
         catch { }
         _effectCts = null;
-    }
-
-    // ── AIO Watercooler LCD Logic ─────────────────────────────────────────────────
-
-    private async Task ConnectLcdAsync()
-    {
-        await _main.ExecuteManagedOperationAsync("Connecting to AIO Watercooler LCD", async ct =>
-        {
-            var (ok, msg, dev) = await Task.Run(() =>
-            {
-                var connected = _aioLcdService.TryConnect(out var status);
-                return (connected, status, _aioLcdService.ConnectedDevice);
-            }, ct);
-
-            IsLcdConnected = ok;
-            LcdStatusMessage = msg;
-            LcdStatusBadge = ok && dev is not null
-                ? $"Connected: {dev.FriendlyName} ({dev.Width}×{dev.Height} {(dev.UseRgb565 ? "RGB565" : "JPEG")} • PM={dev.PanelMode})"
-                : "AIO LCD Not Connected";
-
-            if (ok && dev is not null)
-            {
-                var match = LcdResolutionOptions.FirstOrDefault(r => r.Width == dev.Width && r.Height == dev.Height);
-                if (match is not null)
-                {
-                    SelectedLcdResolution = match;
-                }
-
-                // Auto-start live keepalive stream immediately (USBLCDNew hardware reverts to logo if idle >2s)
-                if (!IsLcdStreaming)
-                {
-                    StartLcdStreamInternal();
-                }
-            }
-
-            _main.AppendLog(new AuditLogEntry(
-                DateTimeOffset.UtcNow,
-                ok ? AuditSeverity.Success : AuditSeverity.Warning,
-                "AIO LCD",
-                msg));
-        });
-    }
-
-    private void BrowseMediaFile()
-    {
-        var dialog = new OpenFileDialog
-        {
-            Title = "Select Image or Animated GIF for AIO Watercooler LCD",
-            Filter = "Images & Animated GIFs (*.gif;*.png;*.jpg;*.jpeg;*.bmp)|*.gif;*.png;*.jpg;*.jpeg;*.bmp|All Files (*.*)|*.*"
-        };
-
-        if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FileName))
-        {
-            return;
-        }
 
         try
         {
-            var frames = AioLcdFrameRenderer.LoadMediaFrames(dialog.FileName);
-            if (frames.Count == 0)
-            {
-                LcdStatusMessage = "Could not decode any frames from that image/GIF.";
-                return;
-            }
-
-            _selectedMediaPath = dialog.FileName;
-            _mediaFrames = frames;
-            SelectedMediaLabel = $"{Path.GetFileName(dialog.FileName)} ({frames.Count} frame{(frames.Count == 1 ? "" : "s")})";
-            LcdStatusMessage = $"Loaded '{Path.GetFileName(dialog.FileName)}' ({frames.Count} frame(s)).";
-            ClearMediaCommand.RaiseCanExecuteChanged();
-        }
-        catch (Exception ex)
-        {
-            LcdStatusMessage = $"Failed to load media: {ex.Message}";
-        }
-    }
-
-    private void ClearMediaFile()
-    {
-        _selectedMediaPath = string.Empty;
-        _mediaFrames = [];
-        SelectedMediaLabel = "No background image/GIF (OLED dark theme)";
-        ClearMediaCommand.RaiseCanExecuteChanged();
-    }
-
-    private async Task PushSingleFrameAsync()
-    {
-        if (!IsLcdConnected) return;
-
-        var telemetry = await Task.Run(() => _sensorService.Capture());
-        var bg = _mediaFrames.Count > 0 ? _mediaFrames[0].Frame : null;
-        var opts = BuildCurrentLcdOptions();
-
-        var (preview, payload, wireW, wireH) = AioLcdFrameRenderer.RenderFrame(bg, telemetry, opts);
-        LcdPreviewImage = preview;
-
-        var (ok, err) = await Task.Run(() =>
-        {
-            var sent = _aioLcdService.SendFrame(payload, wireW, wireH, opts.UseRgb565, out var e);
-            return (sent, e);
-        });
-
-        var fmt = opts.UseRgb565 ? "RGB565" : "JPEG";
-        LcdStatusMessage = ok
-            ? $"Sent frame ({payload.Length / 1024.0:0.0} KB {fmt}, {wireW}×{wireH}) — note: enable Live Stream so panel keepalive stays active."
-            : $"Send failed: {err}";
-    }
-
-    private void ToggleLcdStream()
-    {
-        if (IsLcdStreaming)
-        {
-            StopLcdStream();
-            LcdStatusMessage = "Stopped live AIO LCD stream (panel may revert to factory logo while idle).";
-            return;
-        }
-
-        if (!IsLcdConnected) return;
-        StartLcdStreamInternal();
-    }
-
-    private void StartLcdStreamInternal()
-    {
-        StopLcdStream();
-        _lcdStreamCts = new CancellationTokenSource();
-        var ct = _lcdStreamCts.Token;
-        IsLcdStreaming = true;
-        LcdStatusMessage = "Streaming live telemetry / GIF frames to AIO LCD (active keepalive)...";
-
-        _ = Task.Run(async () =>
-        {
-            var frameIndex = 0;
-            var lastTelemetryAt = DateTime.MinValue;
-            HardwareTelemetrySnapshot telemetry = _sensorService.Capture();
-
-            while (!ct.IsCancellationRequested)
-            {
-                try
-                {
-                    if ((DateTime.UtcNow - lastTelemetryAt).TotalMilliseconds >= 1000)
-                    {
-                        telemetry = _sensorService.Capture();
-                        lastTelemetryAt = DateTime.UtcNow;
-                    }
-
-                    var frames = _mediaFrames;
-                    BitmapSource? bg = null;
-                    int cfgInterval = Math.Clamp(AppSettingsService.Load().AioLcdRefreshIntervalMs, 150, 900);
-                    int delayMs = cfgInterval;
-
-                    if (frames.Count > 0)
-                    {
-                        var entry = frames[frameIndex % frames.Count];
-                        bg = entry.Frame;
-                        delayMs = frames.Count > 1 ? Math.Clamp(entry.DelayMs, 50, cfgInterval) : cfgInterval;
-                        frameIndex++;
-                    }
-
-                    var opts = BuildCurrentLcdOptions();
-                    byte[]? payload = null;
-                    int wireW = opts.Width;
-                    int wireH = opts.Height;
-                    BitmapSource? preview = null;
-
-                    var dispatcher = Application.Current?.Dispatcher;
-                    if (dispatcher is not null)
-                    {
-                        await dispatcher.InvokeAsync(() =>
-                        {
-                            (preview, payload, wireW, wireH) = AioLcdFrameRenderer.RenderFrame(bg, telemetry, opts);
-                            LcdPreviewImage = preview;
-                            LiveTelemetrySummary = FormatTelemetrySummary(telemetry);
-                        });
-                    }
-
-                    if (payload is not null && !_aioLcdService.SendFrame(payload, wireW, wireH, opts.UseRgb565, out var err))
-                    {
-                        Application.Current?.Dispatcher.Invoke(() =>
-                        {
-                            LcdStatusMessage = $"Stream interrupted: {err}";
-                            IsLcdStreaming = false;
-                        });
-                        break;
-                    }
-
-                    await Task.Delay(delayMs, ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    Application.Current?.Dispatcher.Invoke(() =>
-                    {
-                        LcdStatusMessage = $"Stream error: {ex.Message}";
-                        IsLcdStreaming = false;
-                    });
-                    break;
-                }
-            }
-        }, ct);
-    }
-
-    private void StopLcdStream()
-    {
-        try
-        {
-            _lcdStreamCts?.Cancel();
-            _lcdStreamCts?.Dispose();
+            _zoneChaseCts?.Cancel();
+            _zoneChaseCts?.Dispose();
         }
         catch { }
-        _lcdStreamCts = null;
-        IsLcdStreaming = false;
-    }
-
-    private void StartPreviewLoop()
-    {
-        _previewCts = new CancellationTokenSource();
-        var ct = _previewCts.Token;
-
-        _ = Task.Run(async () =>
-        {
-            var idx = 0;
-            while (!ct.IsCancellationRequested)
-            {
-                try
-                {
-                    if (!IsLcdStreaming && _main.IsRgbLightingView)
-                    {
-                        var telemetry = _sensorService.Capture();
-                        var frames = _mediaFrames;
-                        BitmapSource? bg = frames.Count > 0 ? frames[idx++ % frames.Count].Frame : null;
-                        var opts = BuildCurrentLcdOptions();
-
-                        Application.Current?.Dispatcher.Invoke(() =>
-                        {
-                            var (preview, _, _, _) = AioLcdFrameRenderer.RenderFrame(bg, telemetry, opts);
-                            LcdPreviewImage = preview;
-                            LiveTelemetrySummary = FormatTelemetrySummary(telemetry);
-                        });
-                    }
-
-                    await Task.Delay(_mediaFrames.Count > 1 ? 140 : 1200, ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch
-                {
-                    await Task.Delay(1500, ct);
-                }
-            }
-        }, ct);
-    }
-
-    private AioLcdRenderOptions BuildCurrentLcdOptions()
-    {
-        var dev = _aioLcdService.ConnectedDevice;
-        var w = dev?.Width ?? SelectedLcdResolution.Width;
-        var h = dev?.Height ?? SelectedLcdResolution.Height;
-        var baseRot = dev?.BaseRotationDegrees ?? 0;
-        var totalRot = (baseRot + LcdRotationDegrees) % 360;
-        var useFahrenheit = AppSettingsService.Load().UseFahrenheitTemps;
-
-        return new AioLcdRenderOptions(
-            Width: w,
-            Height: h,
-            RotationDegrees: totalRot,
-            UseRgb565: dev?.UseRgb565 ?? false,
-            BigEndianRgb565: dev?.BigEndianRgb565 ?? false,
-            ShowCpuOverlay: ShowCpuOverlay,
-            ShowGpuOverlay: ShowGpuOverlay,
-            ShowRamOverlay: ShowRamOverlay,
-            ShowClockOverlay: ShowClockOverlay,
-            AccentHex: HexColor,
-            CustomTitle: CustomLcdTitle,
-            UseFahrenheit: useFahrenheit);
-    }
-
-    private static string FormatTelemetrySummary(HardwareTelemetrySnapshot t)
-    {
-        var useF = AppSettingsService.Load().UseFahrenheitTemps;
-        var cpu = AioLcdFrameRenderer.FormatTemp(t.CpuTempC, useF);
-        var gpu = AioLcdFrameRenderer.FormatTemp(t.GpuTempC, useF);
-        var ram = t.RamUsedPercent.HasValue ? $"{t.RamUsedPercent.Value:0}%" : "--%";
-        return $"Live Sensors:  CPU {cpu}  •  GPU {gpu}  •  RAM {ram}";
+        _zoneChaseCts = null;
     }
 
     public void Dispose()
     {
         StopActiveEffectLoop();
-        StopLcdStream();
-        try
-        {
-            _previewCts?.Cancel();
-            _previewCts?.Dispose();
-        }
-        catch { }
+        LcdStudio.Dispose();
         _service.Dispose();
         _aioLcdService.Dispose();
         _sensorService.Dispose();

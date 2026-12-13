@@ -179,7 +179,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
             {
                 if (value && _lockedMasterIconOrder.Count == 0 && !_suppressSettingsSave)
                 {
-                    _ = CaptureLockedIconOrderAsync();
+                    CaptureLockedOrderCommand.Execute(null);
                 }
                 else
                 {
@@ -238,7 +238,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
                 if (DisplayLayoutService.SetStartupAutoApplyEnabled(value))
                 {
                     StatusText = value
-                        ? "Startup Auto-Apply ENABLED: WinState Migrator will silently apply your matching monitor layout every time Windows turns on."
+                        ? "Startup Auto-Apply ENABLED: WAOM will silently apply your matching monitor layout every time Windows turns on."
                         : "Startup Auto-Apply disabled.";
                 }
                 else

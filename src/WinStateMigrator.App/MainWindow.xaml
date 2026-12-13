@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:WinStateMigrator.App.ViewModels"
         xmlns:views="clr-namespace:WinStateMigrator.App.Views"
-        Title="WinState Migrator — Reinstall-Safe Windows User State &amp; Game Save Utility"
+        Title="WAOM — Windows All-In-One Maintenance"
         Icon="pack://application:,,,/Assets/WinStateMigrator.ico"
         Height="840"
         Width="1360"
@@ -102,10 +102,20 @@
                 <DockPanel LastChildFill="True">
                     <!-- Brand Header -->
                     <StackPanel DockPanel.Dock="Top" Margin="2,0,2,18">
-                        <TextBlock Text="WinState Migrator"
-                                   FontSize="19"
-                                   FontWeight="SemiBold"
-                                   Foreground="#F9FAFB" />
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="WAOM"
+                                       FontSize="20"
+                                       FontWeight="Bold"
+                                       Foreground="#F9FAFB" />
+                            <Border Background="#263B82F6" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="v2.0" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Text="Windows All-In-One Maintenance"
+                                   FontSize="11.5"
+                                   FontWeight="Medium"
+                                   Foreground="#93C5FD"
+                                   Margin="0,2,0,2" />
                         <TextBlock Text="{Binding MachineContextBadge}"
                                    FontFamily="Cascadia Mono, Consolas"
                                    FontSize="11.5"
@@ -1575,30 +1585,49 @@
                     </DockPanel>
                 </Border>
 
-                <!-- Terminal Scrollable Monospace Stream -->
-                <ScrollViewer x:Name="TerminalScrollViewer"
-                              Grid.Row="1"
-                              VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Auto"
-                              Padding="14,6">
-                    <ItemsControl ItemsSource="{Binding TerminalLines}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate DataType="{x:Type vm:TerminalLineItemViewModel}">
-                                <TextBlock FontFamily="Cascadia Mono, Consolas"
-                                           FontSize="11.5"
-                                           TextWrapping="Wrap"
-                                           Margin="0,1">
-                                    <Run Text="[" Foreground="#4B5563" />
-                                    <Run Text="{Binding TimeText, Mode=OneWay}" Foreground="#6B7280" />
-                                    <Run Text="] [" Foreground="#4B5563" />
-                                    <Run Text="{Binding Tag, Mode=OneWay}" Foreground="{Binding TagColorHex}" FontWeight="Bold" />
-                                    <Run Text="] " Foreground="#4B5563" />
-                                    <Run Text="{Binding Text, Mode=OneWay}" Foreground="{Binding TextColorHex}" />
-                                </TextBlock>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
+                <!-- Terminal Virtualized Monospace Stream (low RAM footprint) -->
+                <ListBox x:Name="TerminalListBox"
+                         Grid.Row="1"
+                         ItemsSource="{Binding TerminalLines}"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         Padding="10,4"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Padding" Value="4,1" />
+                            <Setter Property="Margin" Value="0" />
+                            <Setter Property="Background" Value="Transparent" />
+                            <Setter Property="BorderThickness" Value="0" />
+                            <Setter Property="Focusable" Value="False" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <ContentPresenter Margin="{TemplateBinding Padding}" />
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate DataType="{x:Type vm:TerminalLineItemViewModel}">
+                            <TextBlock FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="11.5"
+                                       TextWrapping="Wrap">
+                                <Run Text="[" Foreground="#4B5563" />
+                                <Run Text="{Binding TimeText, Mode=OneWay}" Foreground="#6B7280" />
+                                <Run Text="] [" Foreground="#4B5563" />
+                                <Run Text="{Binding Tag, Mode=OneWay}" Foreground="{Binding TagColorHex}" FontWeight="Bold" />
+                                <Run Text="] " Foreground="#4B5563" />
+                                <Run Text="{Binding Text, Mode=OneWay}" Foreground="{Binding TextColorHex}" />
+                            </TextBlock>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
             </Grid>
         </Border>
 

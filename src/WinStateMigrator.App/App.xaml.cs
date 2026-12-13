@@ -90,10 +90,43 @@ public partial class App : Application
         }
 
         var isAutoStart = e.Args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
+        var isExplicitHeadless = e.Args.Any(a => a.Equals("--headless-hardware", StringComparison.OrdinalIgnoreCase));
+
+        // If a headless WAOM tray host is already running in the background and the user clicks WAOM.exe,
+        // signal it to release hardware handles and open the full WAOM Studio window cleanly.
+        if (!isAutoStart && !isExplicitHeadless && Infrastructure.HeadlessHardwareTrayHost.TrySignalRunningHeadlessInstance())
+        {
+            Shutdown(0);
+            return;
+        }
+
         var appSettings = Core.Services.AppSettingsService.Load();
 
+        if (isExplicitHeadless || (isAutoStart && appSettings.RunHeadlessTrayOnStartup))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var headlessHost = new Infrastructure.HeadlessHardwareTrayHost(() =>
+            {
+                ShutdownMode = ShutdownMode.OnMainWindowClose;
+                LaunchFullMainWindow(isAutoStart: false, startMinimized: false);
+            });
+
+            var keepResident = await headlessHost.StartAsync(appSettings);
+            if (!keepResident)
+            {
+                headlessHost.Dispose();
+                Shutdown(0);
+            }
+            return;
+        }
+
+        LaunchFullMainWindow(isAutoStart, appSettings.StartMinimizedOnBoot);
+    }
+
+    private void LaunchFullMainWindow(bool isAutoStart, bool startMinimized)
+    {
         var mainWindow = new MainWindow();
-        if (isAutoStart && appSettings.StartMinimizedOnBoot)
+        if (isAutoStart && startMinimized)
         {
             mainWindow.WindowState = WindowState.Minimized;
         }

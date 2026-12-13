@@ -58,6 +58,72 @@ public sealed class SystemSpeedTests : IDisposable
         Assert.True(Win11DebloatService.TelemetryScheduledTasks.Length >= 8);
     }
 
+    [Fact]
+    public void ExtractExecutablePathFromCommand_ParsesQuotedUnquotedAndEnvVarPaths()
+    {
+        var quoted = SystemSpeedService.ExtractExecutablePathFromCommand(
+            "\"C:\\Program Files\\Tailscale\\tailscale-ipn.exe\" --minimized");
+        Assert.Equal(@"C:\Program Files\Tailscale\tailscale-ipn.exe", quoted, ignoreCase: true);
+
+        var unquoted = SystemSpeedService.ExtractExecutablePathFromCommand(
+            @"C:\Tools\My Utility\agent.exe --tray --silent");
+        Assert.Equal(@"C:\Tools\My Utility\agent.exe", unquoted, ignoreCase: true);
+
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var envVarCmd = SystemSpeedService.ExtractExecutablePathFromCommand(
+            @"%windir%\system32\SecurityHealthSystray.exe");
+        Assert.Equal(Path.Combine(winDir, "system32", "SecurityHealthSystray.exe"), envVarCmd, ignoreCase: true);
+
+        Assert.Null(SystemSpeedService.ExtractExecutablePathFromCommand(null));
+        Assert.Null(SystemSpeedService.ExtractExecutablePathFromCommand("   "));
+    }
+
+    [Fact]
+    public void ResolvePublisherAndFriendlyName_ResolvesMicrosoftSystemBinaries()
+    {
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var explorerPath = Path.Combine(winDir, "explorer.exe");
+        var notepadPath = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+
+        var (expPub, expFriendly) = SystemSpeedService.ResolvePublisherAndFriendlyName(explorerPath);
+        Assert.Contains("Microsoft", expPub, StringComparison.OrdinalIgnoreCase);
+        Assert.False(string.IsNullOrWhiteSpace(expFriendly));
+
+        var (notePub, noteFriendly) = SystemSpeedService.ResolvePublisherAndFriendlyName(notepadPath);
+        Assert.Contains("Microsoft", notePub, StringComparison.OrdinalIgnoreCase);
+        Assert.False(string.IsNullOrWhiteSpace(noteFriendly));
+
+        var missing = SystemSpeedService.ResolvePublisherAndFriendlyName(Path.Combine(_tempRoot, "does_not_exist.exe"));
+        Assert.Equal("Unknown Publisher", missing.Publisher);
+        Assert.Null(missing.FriendlyName);
+    }
+
+    [Fact]
+    public void ListStartupApps_EnumeratesValidBadgesRawNamesAndUniqueIds()
+    {
+        var entries = SystemSpeedService.ListStartupApps();
+
+        Assert.NotNull(entries);
+        Assert.NotEmpty(entries);
+
+        var validBadges = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Registry",
+            "UWP / Store",
+            "Startup Folder",
+            "Scheduled Task"
+        };
+
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(entry.Id));
+            Assert.True(seenIds.Add(entry.Id), $"Duplicate startup entry Id detected: {entry.Id}");
+            Assert.Contains(entry.SourceBadge, validBadges);
+            Assert.False(string.IsNullOrWhiteSpace(entry.RawEntryName));
+        }
+    }
+
     public void Dispose()
     {
         try

@@ -22,7 +22,7 @@ public static class GitHubAutoUpdateService
             return new Version(entryVer.Major, entryVer.Minor, Math.Max(0, entryVer.Build));
         }
 
-        return new Version(1, 7, 1);
+        return new Version(2, 0, 0);
     }
 
     public static string GetCurrentVersionText()
@@ -57,7 +57,7 @@ public static class GitHubAutoUpdateService
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd($"WinStateMigrator/{current.Major}.{current.Minor}.{current.Build}");
+            http.DefaultRequestHeaders.UserAgent.ParseAdd($"WAOM/{current.Major}.{current.Minor}.{current.Build}");
             http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
 
             LiveTerminalBus.Command($"GET {apiUrl}");
@@ -91,20 +91,47 @@ public static class GitHubAutoUpdateService
 
             if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
             {
+                string? fallbackExeUrl = null;
+                long fallbackBytes = 0;
+                string? fallbackSha256 = null;
+
                 foreach (var asset in assetsEl.EnumerateArray())
                 {
                     var assetName = asset.TryGetProperty("name", out var an) ? an.GetString() ?? "" : "";
                     if (!assetName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
 
-                    downloadUrl = asset.TryGetProperty("browser_download_url", out var dl) ? dl.GetString() : null;
-                    assetBytes = asset.TryGetProperty("size", out var sz) && sz.TryGetInt64(out var s) ? s : 0;
+                    var candidateUrl = asset.TryGetProperty("browser_download_url", out var dl) ? dl.GetString() : null;
+                    var candidateBytes = asset.TryGetProperty("size", out var sz) && sz.TryGetInt64(out var s) ? s : 0;
+                    string? candidateSha256 = null;
 
                     if (asset.TryGetProperty("digest", out var digEl) && digEl.GetString() is string dig &&
                         dig.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
                     {
-                        expectedSha256 = dig["sha256:".Length..].Trim();
+                        candidateSha256 = dig["sha256:".Length..].Trim();
                     }
-                    break;
+
+                    bool isInstaller = assetName.Contains("Setup", StringComparison.OrdinalIgnoreCase) ||
+                                       assetName.Contains("Installer", StringComparison.OrdinalIgnoreCase) ||
+                                       assetName.Contains("Uninstall", StringComparison.OrdinalIgnoreCase);
+
+                    if (!isInstaller)
+                    {
+                        downloadUrl = candidateUrl;
+                        assetBytes = candidateBytes;
+                        expectedSha256 = candidateSha256;
+                        break;
+                    }
+
+                    fallbackExeUrl ??= candidateUrl;
+                    if (fallbackBytes == 0) fallbackBytes = candidateBytes;
+                    fallbackSha256 ??= candidateSha256;
+                }
+
+                if (string.IsNullOrWhiteSpace(downloadUrl))
+                {
+                    downloadUrl = fallbackExeUrl;
+                    assetBytes = fallbackBytes;
+                    expectedSha256 = fallbackSha256;
                 }
             }
 
@@ -113,7 +140,7 @@ public static class GitHubAutoUpdateService
 
             var msg = isNewer
                 ? $"New version {latestText} is available on GitHub (installed: {currentText})."
-                : $"WinState Migrator is up to date ({currentText}).";
+                : $"WAOM is up to date ({currentText}).";
 
             LiveTerminalBus.Info($"GitHub Auto-Update: {msg}");
             return new GitHubReleaseCheckResult(

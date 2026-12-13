@@ -130,10 +130,15 @@ public sealed class Win11DebloatViewModel : ObservableObject
 
     private static void OpenLogsFolder()
     {
-        var dir = Win11DebloatService.GetLogsDirectory();
-        Directory.CreateDirectory(dir);
-        var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = true };
-        psi.ArgumentList.Add(dir);
-        Process.Start(psi);
+        try
+        {
+            var dir = Win11DebloatService.GetLogsDirectory();
+            Directory.CreateDirectory(dir);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            LiveTerminalBus.Warn($"Could not open logs folder: {ex.Message}");
+        }
     }
 }

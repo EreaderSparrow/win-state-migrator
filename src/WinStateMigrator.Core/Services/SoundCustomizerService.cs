@@ -536,7 +536,8 @@ public sealed class SoundCustomizerService : IDisposable
             bool needHotSwap = wantsAi != currentlyAi ||
                                (wantsAi && _neuralEngine is not null &&
                                 (!_neuralEngine.VoiceId.Equals(profile.SelectedAiVoiceId, StringComparison.OrdinalIgnoreCase) ||
-                                 _neuralEngine.ComputePreference != profile.AiComputePreference));
+                                 _neuralEngine.ComputePreference != profile.AiComputePreference ||
+                                 _neuralEngine.StreamingMethod != profile.AiStreamingMethod));
 
             if (needHotSwap && !string.IsNullOrWhiteSpace(_lastActiveMicDeviceId))
             {
@@ -564,15 +565,35 @@ public sealed class SoundCustomizerService : IDisposable
     {
         lock (_voiceEngineLock)
         {
-            StopLiveVoiceEngineInternal();
-
             if (!hearInHeadphones && discordVirtualPair is null)
             {
+                StopLiveVoiceEngineInternal();
                 _lastActiveMicDeviceId = null;
                 _lastHearInHeadphones = false;
                 _lastDiscordVirtualPair = null;
                 return (true, "Voice stream stopped.");
             }
+
+            AiVoiceModelInfo? aiModelInfo = null;
+            string contentVecPath = string.Empty;
+            string? swiftPitchPath = null;
+            bool useAiPipeline = profile.UseAiVoiceChanger &&
+                                 !string.IsNullOrWhiteSpace(profile.SelectedAiVoiceId) &&
+                                 _aiCatalog.TryResolveReadyModelPaths(
+                                     profile.SelectedAiVoiceId,
+                                     out aiModelInfo,
+                                     out contentVecPath,
+                                     out swiftPitchPath,
+                                     out _);
+
+            bool canReuseWarmPipeline =
+                useAiPipeline &&
+                aiModelInfo is not null &&
+                _neuralEngine is not null &&
+                _neuralEngine.VoiceId.Equals(aiModelInfo.Id, StringComparison.OrdinalIgnoreCase) &&
+                _neuralEngine.ComputePreference == profile.AiComputePreference;
+
+            RvcOnnxPipeline? reusablePipeline = StopLiveVoiceEngineInternal(detachPipeline: canReuseWarmPipeline);
 
             try
             {
@@ -585,20 +606,17 @@ public sealed class SoundCustomizerService : IDisposable
                 }
                 catch { }
 
-                _micCapture = new WasapiCapture(micDevice, true, 22);
-                var captureFmt = _micCapture.WaveFormat;
+                (int capturePeriodMs, int outputPeriodMs) = useAiPipeline
+                    ? profile.AiStreamingMethod switch
+                    {
+                        AiVoiceStreamingMethod.MethodB_LookaheadContextHd => (12, 16),
+                        AiVoiceStreamingMethod.MethodC_HybridConsonantExpander => (10, 14),
+                        _ => (10, 12)
+                    }
+                    : (22, 24);
 
-                AiVoiceModelInfo? aiModelInfo = null;
-                string contentVecPath = string.Empty;
-                string? swiftPitchPath = null;
-                bool useAiPipeline = profile.UseAiVoiceChanger &&
-                                     !string.IsNullOrWhiteSpace(profile.SelectedAiVoiceId) &&
-                                     _aiCatalog.TryResolveReadyModelPaths(
-                                         profile.SelectedAiVoiceId,
-                                         out aiModelInfo,
-                                         out contentVecPath,
-                                         out swiftPitchPath,
-                                         out _);
+                _micCapture = new WasapiCapture(micDevice, true, capturePeriodMs);
+                var captureFmt = _micCapture.WaveFormat;
 
                 if (useAiPipeline && aiModelInfo is not null)
                 {
@@ -620,25 +638,45 @@ public sealed class SoundCustomizerService : IDisposable
                         catch { }
                     }
 
-                    LiveTerminalBus.Info($"Initializing RVC AI Voice '{aiModelInfo.DisplayName}' (warming up ONNX shaders)...");
-                    var pipeline = RvcOnnxPipeline.Load(
-                        contentVecPath,
-                        aiModelInfo.LocalFilePath,
-                        swiftPitchPath,
-                        profile.AiComputePreference);
+                    RvcOnnxPipeline pipeline;
+                    if (reusablePipeline is not null)
+                    {
+                        LiveTerminalBus.Info($"Switching RVC AI Voice '{aiModelInfo.DisplayName}' to {FormatStreamingMethodLabel(profile.AiStreamingMethod)}...");
+                        reusablePipeline.ConfigureStreamingMethod(profile.AiStreamingMethod, runWarmup: true);
+                        pipeline = reusablePipeline;
+                        reusablePipeline = null;
+                    }
+                    else
+                    {
+                        LiveTerminalBus.Info($"Initializing RVC AI Voice '{aiModelInfo.DisplayName}' ({FormatStreamingMethodLabel(profile.AiStreamingMethod)}, warming up ONNX shaders)...");
+                        pipeline = RvcOnnxPipeline.Load(
+                            contentVecPath,
+                            aiModelInfo.LocalFilePath,
+                            swiftPitchPath,
+                            profile.AiComputePreference,
+                            profile.AiStreamingMethod);
+                    }
 
-                    _neuralEngine = new NeuralVoiceStreamEngine(
-                        aiModelInfo.Id,
-                        profile.AiComputePreference,
-                        pipeline,
-                        captureFmt,
-                        profile,
-                        outDevice?.AudioClient.MixFormat,
-                        virtOut?.AudioClient.MixFormat);
+                    try
+                    {
+                        _neuralEngine = new NeuralVoiceStreamEngine(
+                            aiModelInfo.Id,
+                            profile.AiComputePreference,
+                            pipeline,
+                            captureFmt,
+                            profile,
+                            outDevice?.AudioClient.MixFormat,
+                            virtOut?.AudioClient.MixFormat);
+                    }
+                    catch
+                    {
+                        pipeline.Dispose();
+                        throw;
+                    }
 
                     if (outDevice is not null && _neuralEngine.MonitorWaveOutput is not null)
                     {
-                        _monitorOut = new WasapiOut(outDevice, AudioClientShareMode.Shared, true, 24);
+                        _monitorOut = new WasapiOut(outDevice, AudioClientShareMode.Shared, true, outputPeriodMs);
                         _monitorOut.Init(_neuralEngine.MonitorWaveOutput);
                         _monitorOut.Play();
                         IsMicMonitoring = true;
@@ -646,7 +684,7 @@ public sealed class SoundCustomizerService : IDisposable
 
                     if (discordVirtualPair is not null && virtOut is not null && _neuralEngine.DiscordWaveOutput is not null)
                     {
-                        _discordVirtualOut = new WasapiOut(virtOut, AudioClientShareMode.Shared, true, 24);
+                        _discordVirtualOut = new WasapiOut(virtOut, AudioClientShareMode.Shared, true, outputPeriodMs);
                         _discordVirtualOut.Init(_neuralEngine.DiscordWaveOutput);
                         _discordVirtualOut.Play();
                         IsDiscordStreamActive = true;
@@ -682,16 +720,17 @@ public sealed class SoundCustomizerService : IDisposable
                     _lastAutoSwitchDefaultMic = autoSwitchDefaultMicForDiscord;
 
                     string accelTag = $"{pipeline.ActiveExecutionProvider}: {pipeline.ActiveDeviceName}";
+                    string methodTag = FormatStreamingMethodLabel(profile.AiStreamingMethod);
                     if (IsDiscordStreamActive && discordVirtualPair is not null)
                     {
                         var virtMicName = discordVirtualPair.CaptureVirtualMicEndpoint.FriendlyName;
-                        var msg = $"AI LIVE on Discord! '{aiModelInfo.DisplayName}' ({accelTag}) → '{virtMicName}'.";
+                        var msg = $"AI LIVE on Discord! '{aiModelInfo.DisplayName}' [{methodTag}] ({accelTag}) → '{virtMicName}'.";
                         LiveTerminalBus.Success(msg);
                         return (true, msg);
                     }
                     else
                     {
-                        var msg = $"AI Mic Preview active: '{aiModelInfo.DisplayName}' ({accelTag}, {pipeline.OutputSampleRateHz / 1000} kHz)!";
+                        var msg = $"AI Mic Preview active: '{aiModelInfo.DisplayName}' [{methodTag}] ({accelTag}, {pipeline.OutputSampleRateHz / 1000} kHz)!";
                         LiveTerminalBus.Success(msg);
                         return (true, msg);
                     }
@@ -801,6 +840,7 @@ public sealed class SoundCustomizerService : IDisposable
             }
             catch (Exception ex)
             {
+                try { reusablePipeline?.Dispose(); } catch { }
                 StopLiveVoiceEngineInternal();
                 var err = $"Could not start live voice stream: {ex.Message}";
                 LiveTerminalBus.Error(err);
@@ -843,7 +883,7 @@ public sealed class SoundCustomizerService : IDisposable
         }
     }
 
-    private void StopLiveVoiceEngineInternal()
+    private RvcOnnxPipeline? StopLiveVoiceEngineInternal(bool detachPipeline = false)
     {
         try { _micCapture?.StopRecording(); } catch { }
         try { _micCapture?.Dispose(); } catch { }
@@ -851,7 +891,16 @@ public sealed class SoundCustomizerService : IDisposable
         try { _monitorOut?.Dispose(); } catch { }
         try { _discordVirtualOut?.Stop(); } catch { }
         try { _discordVirtualOut?.Dispose(); } catch { }
-        try { _neuralEngine?.Dispose(); } catch { }
+
+        RvcOnnxPipeline? detached = null;
+        if (detachPipeline && _neuralEngine is not null)
+        {
+            try { detached = _neuralEngine.DetachPipelineAndStop(); } catch { }
+        }
+        else
+        {
+            try { _neuralEngine?.Dispose(); } catch { }
+        }
 
         _micCapture = null;
         _monitorOut = null;
@@ -879,7 +928,16 @@ public sealed class SoundCustomizerService : IDisposable
             }
             catch { }
         }
+
+        return detached;
     }
+
+    private static string FormatStreamingMethodLabel(AiVoiceStreamingMethod method) => method switch
+    {
+        AiVoiceStreamingMethod.MethodB_LookaheadContextHd => "Method B • HD Lookahead",
+        AiVoiceStreamingMethod.MethodC_HybridConsonantExpander => "Method C • Crisp & Soft-Expander",
+        _ => "Method A • Fast SOLA"
+    };
 
     private static void EnsureMainConfigIncludesWinState(string mainConfigPath)
     {

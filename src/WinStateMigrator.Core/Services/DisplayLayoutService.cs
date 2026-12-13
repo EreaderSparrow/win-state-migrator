@@ -101,12 +101,33 @@ public static class DisplayLayoutService
         File.Move(tmp, path, overwrite: true);
     }
 
+    public const string DisplayLayoutTaskName = "WinStateMigrator_DisplayLayout";
     private const string StartupRunValueName = "WinStateMigratorDisplayLayout";
     private const string StartupRunSubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
     public static bool IsStartupAutoApplyEnabled()
     {
         if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            var sysTaskPath = Path.Combine(Environment.SystemDirectory, "Tasks", DisplayLayoutTaskName);
+            if (File.Exists(sysTaskPath)) return true;
+
+            var schedulerType = Type.GetTypeFromProgID("Schedule.Service");
+            if (schedulerType is not null)
+            {
+                dynamic? service = Activator.CreateInstance(schedulerType);
+                if (service is not null)
+                {
+                    service.Connect();
+                    dynamic root = service.GetFolder("\\");
+                    dynamic task = root.GetTask(DisplayLayoutTaskName);
+                    if (task is not null && (bool)task.Enabled) return true;
+                }
+            }
+        }
+        catch { }
+
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(StartupRunSubKey, writable: false);
@@ -119,24 +140,96 @@ public static class DisplayLayoutService
     public static bool SetStartupAutoApplyEnabled(bool enable, string? exePath = null)
     {
         if (!OperatingSystem.IsWindows()) return false;
-        try
+        if (enable)
         {
-            using var key = Registry.CurrentUser.CreateSubKey(StartupRunSubKey, writable: true);
-            if (key is null) return false;
+            var path = string.IsNullOrWhiteSpace(exePath) ? Environment.ProcessPath : exePath;
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            var cmdLine = $"\"{path}\" --apply-display-layout";
 
-            if (enable)
+            try
             {
-                var path = string.IsNullOrWhiteSpace(exePath) ? Environment.ProcessPath : exePath;
-                if (string.IsNullOrWhiteSpace(path)) return false;
-                key.SetValue(StartupRunValueName, $"\"{path}\" --apply-display-layout", RegistryValueKind.String);
+                var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                psi.ArgumentList.Add("/Create");
+                psi.ArgumentList.Add("/TN");
+                psi.ArgumentList.Add(DisplayLayoutTaskName);
+                psi.ArgumentList.Add("/TR");
+                psi.ArgumentList.Add(cmdLine);
+                psi.ArgumentList.Add("/SC");
+                psi.ArgumentList.Add("ONLOGON");
+                psi.ArgumentList.Add("/RL");
+                psi.ArgumentList.Add("HIGHEST");
+                psi.ArgumentList.Add("/F");
+
+                using var proc = System.Diagnostics.Process.Start(psi);
+                if (proc is not null)
+                {
+                    var outTask = proc.StandardOutput.ReadToEndAsync();
+                    var errTask = proc.StandardError.ReadToEndAsync();
+                    proc.WaitForExit(5000);
+                    Task.WaitAll([outTask, errTask], 1000);
+                    if (proc.ExitCode == 0)
+                    {
+                        try
+                        {
+                            using var cleanKey = Registry.CurrentUser.OpenSubKey(StartupRunSubKey, writable: true);
+                            cleanKey?.DeleteValue(StartupRunValueName, throwOnMissingValue: false);
+                        }
+                        catch { }
+                        return true;
+                    }
+                }
             }
-            else
+            catch { }
+
+            try
             {
-                key.DeleteValue(StartupRunValueName, throwOnMissingValue: false);
+                using var key = Registry.CurrentUser.CreateSubKey(StartupRunSubKey, writable: true);
+                if (key is null) return false;
+                key.SetValue(StartupRunValueName, cmdLine, RegistryValueKind.String);
+                return true;
             }
-            return true;
+            catch { return false; }
         }
-        catch { return false; }
+        else
+        {
+            try
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                psi.ArgumentList.Add("/Delete");
+                psi.ArgumentList.Add("/TN");
+                psi.ArgumentList.Add(DisplayLayoutTaskName);
+                psi.ArgumentList.Add("/F");
+                using var proc = System.Diagnostics.Process.Start(psi);
+                if (proc is not null)
+                {
+                    var outTask = proc.StandardOutput.ReadToEndAsync();
+                    var errTask = proc.StandardError.ReadToEndAsync();
+                    proc.WaitForExit(4000);
+                    Task.WaitAll([outTask, errTask], 1000);
+                }
+            }
+            catch { }
+
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(StartupRunSubKey, writable: true);
+                key?.DeleteValue(StartupRunValueName, throwOnMissingValue: false);
+                return true;
+            }
+            catch { return false; }
+        }
     }
 
     public static bool IsTaskbarAutoHidden()
@@ -1204,8 +1297,15 @@ public static class DisplayLayoutService
     [DllImport("user32.dll")]
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
 
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern nint SendMessageW(nint hWnd, uint Msg, nint wParam, nint lParam);
+    private static extern nint SendMessageTimeoutW(nint hWnd, uint Msg, nint wParam, nint lParam, uint fuFlags, uint uTimeout, out nint lpdwResult);
+
+    private static nint SendMessageW(nint hWnd, uint Msg, nint wParam, nint lParam) =>
+        SendMessageTimeoutW(hWnd, Msg, wParam, lParam, SMTO_ABORTIFHUNG, 2500, out var result) != nint.Zero
+            ? result
+            : nint.Zero;
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);

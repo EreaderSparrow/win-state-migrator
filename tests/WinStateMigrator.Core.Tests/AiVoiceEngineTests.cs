@@ -1,6 +1,7 @@
 using System.Text;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
+using NAudio.Wave;
 using WinStateMigrator.Core.Models;
 using WinStateMigrator.Core.Services;
 using Xunit;
@@ -276,8 +277,13 @@ public sealed class AiVoiceEngineTests
             Assert.False(legacyMic.UseAiVoiceChanger);
             Assert.Null(legacyMic.SelectedAiVoiceId);
             Assert.Equal(12.0, legacyMic.AiPitchShiftSemitones);
-            Assert.Equal(-46.0, legacyMic.AiNoiseGateDb);
+            Assert.Equal(-52.0, legacyMic.AiNoiseGateDb);
             Assert.Equal(AiComputeBackend.AutoGpu, legacyMic.AiComputePreference);
+            Assert.Equal(AiVoiceStreamingMethod.MethodA_LowLatencySola, legacyMic.AiStreamingMethod);
+
+            var defaultProfile = MicTuningProfile.CreateDefault("{default-mic}", "Default Mic");
+            Assert.Equal(-52.0, defaultProfile.AiNoiseGateDb);
+            Assert.Equal(AiVoiceStreamingMethod.MethodA_LowLatencySola, defaultProfile.AiStreamingMethod);
 
             // Verify round-trip save & load of new AI profile properties
             var updatedState = new SavedAudioCustomizerState(
@@ -289,7 +295,8 @@ public sealed class AiVoiceEngineTests
                         SelectedAiVoiceId = "woman_3",
                         AiPitchShiftSemitones = 10.5,
                         AiNoiseGateDb = -42.0,
-                        AiComputePreference = AiComputeBackend.DirectMlDiscreteGpu
+                        AiComputePreference = AiComputeBackend.DirectMlDiscreteGpu,
+                        AiStreamingMethod = AiVoiceStreamingMethod.MethodB_LookaheadContextHd
                     }
                 ]);
 
@@ -302,6 +309,7 @@ public sealed class AiVoiceEngineTests
             Assert.Equal(10.5, reloaded.MicProfiles[0].AiPitchShiftSemitones);
             Assert.Equal(-42.0, reloaded.MicProfiles[0].AiNoiseGateDb);
             Assert.Equal(AiComputeBackend.DirectMlDiscreteGpu, reloaded.MicProfiles[0].AiComputePreference);
+            Assert.Equal(AiVoiceStreamingMethod.MethodB_LookaheadContextHd, reloaded.MicProfiles[0].AiStreamingMethod);
         }
         finally
         {
@@ -408,6 +416,264 @@ public sealed class AiVoiceEngineTests
             {
                 Directory.Delete(tempDir, recursive: true);
             }
+        }
+    }
+
+    [Fact]
+    public void SolaOverlapAddCrossfader_Aligns95HzMaleVoiceAcrossFullPeriodSearchWithoutCancellation()
+    {
+        const int sampleRate = 40_000;
+        const int rvcFrames = 64;
+        const int windowSamples = rvcFrames * 400; // 25,600 samples
+        const int hopSamples = 10 * 400;           // 4,000 samples (100 ms)
+        const int tailTrimSamples = 5 * 400;       // 2,000 samples (50 ms)
+        const int fadeSamples = 800;               // 20 ms
+
+        // Default solaSearchSamples (±14 ms = 560 samples) covers >1 full period of a 95 Hz male voice (421 samples)
+        var sola = new SolaOverlapAddCrossfader(sampleRate, hopSamples, tailTrimSamples, fadeSamples);
+        Assert.InRange(sola.SolaSearchSamples, 500, 620);
+
+        const double f0Hz = 95.0;
+        const int numHops = 10;
+        // Large near-180° opposite-phase offsets (half-period at 95 Hz / 40 kHz is 210.5 samples = 5.26 ms)
+        int[] antiPhaseJitters = [0, 210, -205, 195, -215, 200, -190, 220, -210, 185];
+
+        var windowBuf = new float[windowSamples];
+        var hopOut = new float[hopSamples];
+        var stitched = new List<float>(numHops * hopSamples);
+
+        for (int h = 0; h < numHops; h++)
+        {
+            long baseIdx = (long)h * hopSamples + antiPhaseJitters[h];
+            for (int i = 0; i < windowSamples; i++)
+            {
+                double t = (baseIdx + i) / (double)sampleRate;
+                windowBuf[i] = 0.55f * (float)Math.Sin(2.0 * Math.PI * f0Hz * t)
+                             + 0.20f * (float)Math.Sin(2.0 * Math.PI * (f0Hz * 2.0) * t);
+            }
+
+            int emitted = sola.ProcessHop(windowBuf, hopOut);
+            Assert.Equal(hopSamples, emitted);
+            stitched.AddRange(hopOut);
+
+            if (h >= 1)
+            {
+                double fadeSumSq = 0.0;
+                for (int i = 0; i < fadeSamples; i++)
+                {
+                    fadeSumSq += hopOut[i] * hopOut[i];
+                }
+                double fadeRms = Math.Sqrt(fadeSumSq / fadeSamples);
+                // Clean nominal RMS of 0.55 sin + 0.20 sin is sqrt((0.55^2 + 0.20^2)/2) = 0.4138
+                // Without full-period SOLA, 180° cancellation drops fade RMS below 0.22; aligned must stay > 0.33
+                Assert.True(fadeRms > 0.33, $"Hop {h} suffered destructive phase cancellation (fade RMS={fadeRms:0.000}).");
+            }
+        }
+
+        Assert.All(stitched, s => Assert.True(float.IsFinite(s)));
+
+        float maxDelta = 0.0f;
+        for (int i = fadeSamples + 1; i < stitched.Count; i++)
+        {
+            float d = MathF.Abs(stitched[i] - stitched[i - 1]);
+            if (d > maxDelta) maxDelta = d;
+        }
+        Assert.True(maxDelta < 0.045f, $"Unexpected discontinuity spike across 95 Hz SOLA hops: maxDelta={maxDelta:0.0000}");
+    }
+
+    [Fact]
+    public void SpeechActivityTracker_PeakSubframeVadAndHangoverPreservesQuietTrailingSentenceTails()
+    {
+        const int sampleRate = 16_000;
+        const int hopSamples = 1_600; // 100 ms hop (ten 10 ms subframes)
+        const double hopMs = 100.0;
+        float gateThreshold = MathF.Pow(10.0f, -52.0f / 20.0f); // -52 dBFS = 0.002512
+
+        // 1. Method A: 10 ms peak subframe catches a 20 ms quiet -48 dB tail + 300 ms hangover
+        var vadA = new SpeechActivityTracker(AiVoiceStreamingMethod.MethodA_LowLatencySola, sampleRate);
+        var hopBuf = new float[hopSamples];
+
+        // Hop 0: loud -20 dBFS speech
+        Array.Fill(hopBuf, 0.10f);
+        var d0 = vadA.EvaluateHop(hopBuf, gateThreshold, hopMs);
+        Assert.True(d0.ShouldSynthesize);
+
+        // Hop 1: quiet trailing word (-48 dBFS = 0.00398) occupying ONLY 20 ms (320 samples) out of 100 ms!
+        // Whole-hop RMS would be -55 dBFS (falsely gated!), but 10 ms peak-subframe RMS is -48 dBFS!
+        Array.Fill(hopBuf, 0.0001f);
+        Array.Fill(hopBuf, 0.00398f, 0, 320);
+        var d1 = vadA.EvaluateHop(hopBuf, gateThreshold, hopMs);
+        Assert.True(d1.PeakSubframeRms >= gateThreshold);
+        Assert.True(d1.ShouldSynthesize);
+
+        // Hop 2: -56 dBFS hysteresis band (between -58 dB close threshold and -52 dB open threshold) keeps gate open
+        Array.Fill(hopBuf, MathF.Pow(10.0f, -56.0f / 20.0f));
+        var d2 = vadA.EvaluateHop(hopBuf, gateThreshold, hopMs);
+        Assert.True(d2.ShouldSynthesize);
+
+        // Hops 3..5: true silence (-80 dBFS) drains 300 ms hangover (stays open at 100 ms & 200 ms, closes at 300 ms)
+        Array.Fill(hopBuf, 0.0001f);
+        Assert.True(vadA.EvaluateHop(hopBuf, gateThreshold, hopMs).ShouldSynthesize);
+        Assert.True(vadA.EvaluateHop(hopBuf, gateThreshold, hopMs).ShouldSynthesize);
+        var dCloseA = vadA.EvaluateHop(hopBuf, gateThreshold, hopMs);
+        Assert.False(dCloseA.ShouldSynthesize);
+        Assert.True(dCloseA.TransitionedToSilence);
+
+        // 2. Method B: 450 ms hangover keeps lookahead tail flushing across 400 ms before closing at 500 ms
+        var vadB = new SpeechActivityTracker(AiVoiceStreamingMethod.MethodB_LookaheadContextHd, sampleRate);
+        Array.Fill(hopBuf, 0.10f);
+        Assert.True(vadB.EvaluateHop(hopBuf, gateThreshold, hopMs).ShouldSynthesize);
+        Array.Fill(hopBuf, 0.0001f);
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.True(vadB.EvaluateHop(hopBuf, gateThreshold, hopMs).ShouldSynthesize);
+        }
+        var dCloseB = vadB.EvaluateHop(hopBuf, gateThreshold, hopMs);
+        Assert.False(dCloseB.ShouldSynthesize);
+        Assert.True(dCloseB.TransitionedToSilence);
+
+        // 3. Method C: 3:1 soft-knee downward expander smoothly tapers breathy tail into 0% GPU idle bypass
+        var vadC = new SpeechActivityTracker(AiVoiceStreamingMethod.MethodC_HybridConsonantExpander, sampleRate);
+        Array.Fill(hopBuf, 0.10f);
+        var cOpen = vadC.EvaluateHop(hopBuf, gateThreshold, hopMs);
+        Assert.True(cOpen.ShouldSynthesize);
+        Assert.True(cOpen.ExpanderGain > 0.9f);
+
+        // Quiet breathy ending inside soft knee (-54 dBFS) stays open with gentle downward expansion
+        Array.Fill(hopBuf, MathF.Pow(10.0f, -54.0f / 20.0f));
+        var cSoft = vadC.EvaluateHop(hopBuf, gateThreshold, hopMs);
+        Assert.True(cSoft.ShouldSynthesize);
+        Assert.InRange(cSoft.ExpanderGain, 0.30f, 0.99f);
+
+        // 360 ms silence gradually decays expander and transitions cleanly to 0% GPU idle bypass
+        Array.Fill(hopBuf, 0.0001f);
+        var cDecay1 = vadC.EvaluateHop(hopBuf, gateThreshold, hopMs);
+        var cDecay2 = vadC.EvaluateHop(hopBuf, gateThreshold, hopMs);
+        Assert.True(cDecay1.ShouldSynthesize);
+        Assert.True(cDecay2.ExpanderGain < cDecay1.ExpanderGain);
+        Assert.True(vadC.EvaluateHop(hopBuf, gateThreshold, hopMs).ShouldSynthesize);
+        var cIdle = vadC.EvaluateHop(hopBuf, gateThreshold, hopMs);
+        Assert.False(cIdle.ShouldSynthesize);
+        Assert.Equal(0.0f, cIdle.ExpanderGain);
+    }
+
+    [Fact]
+    public void RvcOnnxPipelineAndDsp_SupportsMethodsABC_ContinuityF0AndQuietXlr()
+    {
+        // 1. Verify Continuity-Locked F0 Tracker bridges <=3-frame dips and rejects >7-semitone octave spikes
+        double[] contour =
+        [
+            110.0, 112.0, 224.0, 114.0, 116.0, 0.0, 0.0, 122.0, 124.0, 0.0, 0.0, 0.0, 0.0, 0.0, 130.0
+        ];
+        RvcOnnxPipeline.ApplyContinuityLockedF0Tracker(contour, contour.Length);
+
+        Assert.InRange(contour[2], 108.0, 118.0); // Isolated 12-semitone spike rejected
+        Assert.InRange(contour[5], 117.0, 119.5); // 2-frame gap linearly interpolated
+        Assert.InRange(contour[6], 119.5, 121.5);
+        Assert.Equal(0.0, contour[10]);            // 5-frame genuine unvoiced pause preserved
+        Assert.Equal(0.0, contour[12]);
+
+        // 2. Verify CenteredStereoSampleProvider keeps quiet single-channel XLR speech at full mono level
+        var quietXlr = new QuietStepLeftOnlyXlrProvider(sampleRate: 48_000);
+        var centered = VoiceDspProcessor.EnsureCenteredStereo(quietXlr);
+        var stereoOut = new float[800]; // 400 frames: 200 @ 0.05f, 200 @ 0.0005f
+        int read = centered.Read(stereoOut, 0, stereoOut.Length);
+        Assert.Equal(800, read);
+        for (int f = 0; f < 400; f++)
+        {
+            Assert.Equal(stereoOut[f * 2], stereoOut[f * 2 + 1], precision: 6);
+        }
+
+        // 3. Verify Method A, Method B (96-frame cache), and Method C execute cleanly on dynamic ONNX models
+        var tempDir = Path.Combine(Path.GetTempPath(), "WsmMethodsABC_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var cvPath = Path.Combine(tempDir, "synthetic_cv768.onnx");
+            var rvcPath = Path.Combine(tempDir, "synthetic_rvc40k.onnx");
+            File.WriteAllBytes(cvPath, BuildSyntheticContentVec768OnnxModel());
+            File.WriteAllBytes(rvcPath, BuildSyntheticRvc40kSynthOnnxModel());
+
+            using var pipeline = RvcOnnxPipeline.Load(
+                cvPath,
+                rvcPath,
+                swiftPitchModelPath: null,
+                computePreference: AiComputeBackend.AutoGpu,
+                streamingMethod: AiVoiceStreamingMethod.MethodA_LowLatencySola);
+
+            Assert.False(pipeline.IsFixedShapeModel);
+            Assert.Equal(pipeline.IsGpuExecutionProvider ? 32 : 20, pipeline.ContentVecFrames);
+            Assert.Equal(pipeline.ContentVecFrames * 2, pipeline.RvcFrames);
+
+            ExecuteMultiHopChecks(pipeline, hopRvcFrames: pipeline.IsGpuExecutionProvider ? 6 : 8, tailTrimRvcFrames: 2);
+
+            // Switch live to Method B (32 CV frames -> 96-frame persistent embedding & F0 cache)
+            pipeline.ConfigureStreamingMethod(AiVoiceStreamingMethod.MethodB_LookaheadContextHd);
+            Assert.Equal(32, pipeline.ContentVecFrames);
+            Assert.Equal(96, pipeline.RvcFrames);
+            Assert.True(pipeline.UseFeatureCache);
+            Assert.True(pipeline.UseContinuityF0Tracker);
+            Assert.Equal(96 * 400, pipeline.OutputWindowSamples);
+
+            ExecuteMultiHopChecks(pipeline, hopRvcFrames: 10, tailTrimRvcFrames: 5);
+
+            // Switch live to Method C (40 GPU / 24 CPU CV frames)
+            pipeline.ConfigureStreamingMethod(AiVoiceStreamingMethod.MethodC_HybridConsonantExpander);
+            Assert.Equal(pipeline.IsGpuExecutionProvider ? 40 : 24, pipeline.ContentVecFrames);
+            Assert.Equal(pipeline.ContentVecFrames * 2, pipeline.RvcFrames);
+            Assert.False(pipeline.UseFeatureCache);
+
+            ExecuteMultiHopChecks(pipeline, hopRvcFrames: pipeline.IsGpuExecutionProvider ? 8 : 10, tailTrimRvcFrames: 2);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    private static void ExecuteMultiHopChecks(RvcOnnxPipeline pipeline, int hopRvcFrames, int tailTrimRvcFrames)
+    {
+        var pcm16k = new float[pipeline.InputWindowSamples16k];
+        var outAudio = new float[pipeline.OutputWindowSamples];
+
+        for (int h = 0; h < 3; h++)
+        {
+            for (int i = 0; i < pcm16k.Length; i++)
+            {
+                pcm16k[i] = 0.25f * MathF.Sin(2.0f * MathF.PI * 135.0f * (i + h * hopRvcFrames * 160) / 16000.0f);
+            }
+
+            int written = pipeline.ConvertWindow(pcm16k, 0.0, outAudio, hopRvcFrames, tailTrimRvcFrames);
+            Assert.Equal(pipeline.OutputWindowSamples, written);
+            Assert.All(outAudio, s =>
+            {
+                Assert.True(float.IsFinite(s));
+                Assert.InRange(s, -0.95f, 0.95f);
+            });
+        }
+    }
+
+    private sealed class QuietStepLeftOnlyXlrProvider(int sampleRate) : ISampleProvider
+    {
+        private int _frameIndex;
+
+        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2);
+
+        public int Read(float[] buffer, int offset, int count)
+        {
+            int frames = count / 2;
+            for (int f = 0; f < frames; f++)
+            {
+                float amp = _frameIndex < 200 ? 0.05f : 0.0005f; // drops below old 0.0008f single-sample threshold
+                buffer[offset + f * 2] = amp * MathF.Sin(2.0f * MathF.PI * 160.0f * _frameIndex / sampleRate);
+                buffer[offset + f * 2 + 1] = 0.0f;
+                _frameIndex++;
+            }
+            return frames * 2;
         }
     }
 

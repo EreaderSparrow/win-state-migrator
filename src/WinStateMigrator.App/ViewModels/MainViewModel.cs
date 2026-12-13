@@ -135,8 +135,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             if (TerminalLines.Count == 0) return;
             var text = string.Join(Environment.NewLine, TerminalLines.Select(l => $"[{l.TimeText}] [{l.Tag}] {l.Text}"));
-            Clipboard.SetText(text);
-            LiveTerminalBus.Success("Copied terminal output to clipboard.");
+            try
+            {
+                Clipboard.SetDataObject(text, copy: true);
+                LiveTerminalBus.Success("Copied terminal output to clipboard.");
+            }
+            catch (Exception ex)
+            {
+                LiveTerminalBus.Warn($"Clipboard is busy: {ex.Message}");
+            }
         });
 
         SwitchToBackupModeCommand = new RelayCommand(() => IsCategoryRestoreMode = false);
@@ -224,8 +231,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             AuditSeverity.Info,
             "Startup",
             IsElevated
-                ? "WinState Migrator running with Administrator privileges (Volume Shadow Copy ready for locked files)."
-                : "WinState Migrator running in Standard User mode. Click 'Admin (VSS)' if you need VSS for exclusively locked files."));
+                ? "WAOM running with Administrator privileges (Volume Shadow Copy ready for locked files)."
+                : "WAOM running in Standard User mode. Click 'Admin (VSS)' if you need VSS for exclusively locked files."));
     }
 
     public BackupViewModel Backup { get; }
@@ -330,6 +337,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 else if (_selectedSection.Kind == NavSectionKind.DriverUpdates)
                 {
                     DriverUpdates.OnSectionActivated();
+                }
+                else if (_selectedSection.Kind == NavSectionKind.SystemSpeed)
+                {
+                    SystemSpeed.OnSectionActivated();
                 }
                 else if (_selectedSection.Kind == NavSectionKind.Settings)
                 {
@@ -726,7 +737,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             CurrentPhase = "Error";
             CurrentItem = ex.Message;
-            MessageBox.Show(ex.Message, "WinState Migrator Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(ex.Message, "WAOM Error", MessageBoxButton.OK, MessageBoxImage.Error);
         });
     }
 
@@ -736,10 +747,21 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (dispatcher is null || dispatcher.CheckAccess())
         {
             action();
+            return;
         }
-        else
+
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        try
         {
             dispatcher.Invoke(action);
+        }
+        catch (TaskCanceledException)
+        {
+            // Ignore late background log/UI callbacks during application shutdown
         }
     }
 
@@ -771,7 +793,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine($"# WinState Migrator Audit Log — Exported {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
+        sb.AppendLine($"# WAOM (Windows All-In-One Maintenance) Audit Log — Exported {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
         sb.AppendLine(new string('=', 80));
 
         foreach (var item in AuditLogs.Reverse())

@@ -13,14 +13,17 @@ public sealed record AutoUpdateModeOption(string Label, GitHubAutoUpdateMode Mod
 public sealed record StartupPageOption(string Label, string SectionKey);
 public sealed record LcdIntervalOption(string Label, int IntervalMs);
 public sealed record TempUnitOption(string Label, bool UseFahrenheit);
+public sealed record AioLcdPresetChoice(string Id, string Name, string Label);
 
 public sealed class SettingsViewModel : ObservableObject
 {
     private readonly MainViewModel _main;
     private bool _loading;
+    private bool _savingSelf;
 
     private bool _launchWithWindows;
     private bool _startMinimizedOnBoot;
+    private bool _runHeadlessTrayOnStartup = true;
     private StartupPageOption _selectedStartupPage;
     private bool _showTerminalOnStartup;
     private int _selectedMaxTerminalLines;
@@ -38,6 +41,7 @@ public sealed class SettingsViewModel : ObservableObject
     private bool _applyStartupRgbProfile;
     private string _selectedStartupRgbProfileName = string.Empty;
     private bool _autoStartAioLcdOnLaunch;
+    private AioLcdPresetChoice? _selectedStartupAioLcdPreset;
     private string _defaultAioLcdMediaPath = string.Empty;
     private LcdIntervalOption _selectedLcdInterval;
     private TempUnitOption _selectedTempUnit;
@@ -100,6 +104,7 @@ public sealed class SettingsViewModel : ObservableObject
         _updateStatusText = $"Installed version: {CurrentVersionText} • Ready to check GitHub ({RepositorySlug}).";
 
         RgbProfileNames = [];
+        AioLcdPresetChoices = [];
 
         CheckForUpdatesNowCommand = new AsyncRelayCommand(() => CheckAndRunAutoUpdateAsync(isAutomaticLaunchCheck: false), () => !_main.IsBusy, _main.HandleUnhandledError);
         OpenGitHubReleasesCommand = new RelayCommand(OpenGitHubReleases);
@@ -110,7 +115,14 @@ public sealed class SettingsViewModel : ObservableObject
         OpenLogsFolderCommand = new RelayCommand(() => OpenFolderInExplorer(Path.Combine(AppSettingsService.GetAppDataRoot(), "logs")));
         ResetSettingsCommand = new RelayCommand(ResetToDefaults);
 
+        AppSettingsService.SettingsChanged += OnExternalSettingsChanged;
         LoadFromSettings(AppSettingsService.Load());
+    }
+
+    private void OnExternalSettingsChanged(AppSettings updated)
+    {
+        if (_savingSelf) return;
+        Application.Current?.Dispatcher?.InvokeAsync(() => LoadFromSettings(updated));
     }
 
     public string CurrentVersionText => GitHubAutoUpdateService.GetCurrentVersionText();
@@ -118,6 +130,7 @@ public sealed class SettingsViewModel : ObservableObject
     public string RepositorySlug => "EreaderSparrow/win-state-migrator";
 
     public ObservableCollection<string> RgbProfileNames { get; }
+    public ObservableCollection<AioLcdPresetChoice> AioLcdPresetChoices { get; }
 
     public AsyncRelayCommand CheckForUpdatesNowCommand { get; }
     public RelayCommand OpenGitHubReleasesCommand { get; }
@@ -158,6 +171,12 @@ public sealed class SettingsViewModel : ObservableObject
     {
         get => _startMinimizedOnBoot;
         set { if (SetProperty(ref _startMinimizedOnBoot, value)) PersistCurrent(); }
+    }
+
+    public bool RunHeadlessTrayOnStartup
+    {
+        get => _runHeadlessTrayOnStartup;
+        set { if (SetProperty(ref _runHeadlessTrayOnStartup, value)) PersistCurrent(); }
     }
 
     public StartupPageOption SelectedStartupPage
@@ -276,6 +295,12 @@ public sealed class SettingsViewModel : ObservableObject
         set { if (SetProperty(ref _autoStartAioLcdOnLaunch, value)) PersistCurrent(); }
     }
 
+    public AioLcdPresetChoice? SelectedStartupAioLcdPreset
+    {
+        get => _selectedStartupAioLcdPreset;
+        set { if (SetProperty(ref _selectedStartupAioLcdPreset, value)) PersistCurrent(); }
+    }
+
     public string DefaultAioLcdMediaPath
     {
         get => _defaultAioLcdMediaPath;
@@ -309,6 +334,42 @@ public sealed class SettingsViewModel : ObservableObject
             SetProperty(ref _selectedStartupRgbProfileName, RgbProfileNames[0], nameof(SelectedStartupRgbProfileName));
             _loading = false;
         }
+
+        RefreshAioLcdPresetChoices(AppSettingsService.Load());
+    }
+
+    public void RefreshAioLcdPresetChoices(AppSettings? settings = null)
+    {
+        var cfg = settings ?? AppSettingsService.Load();
+        var (presets, _) = AioLcdPresetStore.LoadPresets();
+
+        var wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            AioLcdPresetChoices.Clear();
+            var followActive = new AioLcdPresetChoice(string.Empty, string.Empty, "(Last Active Studio Layout)");
+            AioLcdPresetChoices.Add(followActive);
+
+            foreach (var p in presets)
+            {
+                AioLcdPresetChoices.Add(new AioLcdPresetChoice(p.Id, p.Name, p.Name));
+            }
+
+            var matched = AioLcdPresetChoices.FirstOrDefault(c =>
+                              !string.IsNullOrWhiteSpace(cfg.StartupAioLcdPresetId) &&
+                              c.Id.Equals(cfg.StartupAioLcdPresetId, StringComparison.OrdinalIgnoreCase))
+                          ?? AioLcdPresetChoices.FirstOrDefault(c =>
+                              !string.IsNullOrWhiteSpace(cfg.StartupAioLcdPresetName) &&
+                              c.Name.Equals(cfg.StartupAioLcdPresetName, StringComparison.OrdinalIgnoreCase))
+                          ?? followActive;
+
+            SetProperty(ref _selectedStartupAioLcdPreset, matched, nameof(SelectedStartupAioLcdPreset));
+        }
+        finally
+        {
+            _loading = wasLoading;
+        }
     }
 
     public void RefreshCommandStates()
@@ -336,11 +397,11 @@ public sealed class SettingsViewModel : ObservableObject
         if (isAutomaticLaunchCheck && mode == GitHubAutoUpdateMode.PromptBeforeInstall)
         {
             var answer = MessageBox.Show(
-                $"A new version of WinState Migrator ({check.LatestVersionText}) is available on GitHub!\n\n" +
+                $"A new version of WAOM ({check.LatestVersionText}) is available on GitHub!\n\n" +
                 $"Installed: {check.CurrentVersionText}\n" +
                 $"Release: {check.ReleaseTitle}\n\n" +
                 $"Would you like to download and update automatically right now?",
-                "WinState Migrator Auto-Update",
+                "WAOM Auto-Update",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Information);
 
@@ -367,7 +428,7 @@ public sealed class SettingsViewModel : ObservableObject
             }
 
             UpdateStatusText = $"Applying {check.LatestVersionText} and restarting...";
-            LiveTerminalBus.Success($"Applying update {check.LatestVersionText} and restarting WinState Migrator...");
+            LiveTerminalBus.Success($"Applying update {check.LatestVersionText} and restarting WAOM...");
 
             if (GitHubAutoUpdateService.LaunchAtomicSwapAndExit(stagedPath))
             {
@@ -386,6 +447,7 @@ public sealed class SettingsViewModel : ObservableObject
             var actualTaskRegistered = StartupTaskService.IsRegistered();
             _launchWithWindows = s.LaunchWithWindows || actualTaskRegistered;
             _startMinimizedOnBoot = s.StartMinimizedOnBoot;
+            _runHeadlessTrayOnStartup = s.RunHeadlessTrayOnStartup;
             _selectedStartupPage = StartupPageOptions.FirstOrDefault(o => o.SectionKey.Equals(s.DefaultStartupSectionKey, StringComparison.OrdinalIgnoreCase)) ?? StartupPageOptions[0];
             _showTerminalOnStartup = s.ShowTerminalOnStartup;
             _selectedMaxTerminalLines = MaxTerminalLineOptions.Contains(s.MaxTerminalLines) ? s.MaxTerminalLines : 600;
@@ -402,6 +464,7 @@ public sealed class SettingsViewModel : ObservableObject
             _applyStartupRgbProfile = s.ApplyStartupRgbProfile;
             _selectedStartupRgbProfileName = s.StartupRgbProfileName;
             _autoStartAioLcdOnLaunch = s.AutoStartAioLcdOnLaunch;
+            RefreshAioLcdPresetChoices(s);
             _defaultAioLcdMediaPath = s.DefaultAioLcdMediaPath;
             _selectedLcdInterval = LcdIntervalOptions.FirstOrDefault(o => o.IntervalMs == s.AioLcdRefreshIntervalMs) ?? LcdIntervalOptions[1];
             _selectedTempUnit = TempUnitOptions.FirstOrDefault(o => o.UseFahrenheit == s.UseFahrenheitTemps) ?? TempUnitOptions[0];
@@ -418,10 +481,12 @@ public sealed class SettingsViewModel : ObservableObject
     {
         if (_loading) return;
 
-        var updated = new AppSettings
+        var existing = AppSettingsService.Load();
+        var updated = existing with
         {
             LaunchWithWindows = _launchWithWindows,
             StartMinimizedOnBoot = _startMinimizedOnBoot,
+            RunHeadlessTrayOnStartup = _runHeadlessTrayOnStartup,
             DefaultStartupSectionKey = _selectedStartupPage.SectionKey,
             ShowTerminalOnStartup = _showTerminalOnStartup,
             MaxTerminalLines = _selectedMaxTerminalLines,
@@ -436,12 +501,22 @@ public sealed class SettingsViewModel : ObservableObject
             ApplyStartupRgbProfile = _applyStartupRgbProfile,
             StartupRgbProfileName = _selectedStartupRgbProfileName,
             AutoStartAioLcdOnLaunch = _autoStartAioLcdOnLaunch,
+            StartupAioLcdPresetId = _selectedStartupAioLcdPreset?.Id ?? string.Empty,
+            StartupAioLcdPresetName = _selectedStartupAioLcdPreset?.Name ?? string.Empty,
             DefaultAioLcdMediaPath = _defaultAioLcdMediaPath,
             AioLcdRefreshIntervalMs = _selectedLcdInterval.IntervalMs,
             UseFahrenheitTemps = _selectedTempUnit.UseFahrenheit
         };
 
-        AppSettingsService.Save(updated);
+        _savingSelf = true;
+        try
+        {
+            AppSettingsService.Save(updated);
+        }
+        finally
+        {
+            _savingSelf = false;
+        }
     }
 
     private void BrowseDefaultBackupFolder()

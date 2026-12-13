@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -41,6 +42,13 @@ public sealed record VoiceEffectCardOption(
 public sealed record AiComputeBackendOption(
     string Label,
     AiComputeBackend Backend);
+
+public sealed record AiStreamingMethodOption(
+    AiVoiceStreamingMethod Method,
+    string ShortTitle,
+    string OptionTitle,
+    string Description,
+    string TargetLatencyBadge);
 
 public sealed class AsyncRelayCommand<T> : ICommand
 {
@@ -252,8 +260,18 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     private string _gpuHardwareBadge;
     private AiVoiceCardViewModel? _selectedAiVoiceCard;
     private double _aiPitchShiftSemitones = 12.0;
-    private double _aiNoiseGateDb = -46.0;
+    private double _aiNoiseGateDb = -52.0;
     private AiComputeBackendOption _selectedComputeBackendOption;
+    private AiVoiceStreamingMethod _selectedStreamingMethod = AiVoiceStreamingMethod.MethodA_LowLatencySola;
+    private AiStreamingMethodOption _selectedStreamingMethodOption;
+    private int _selectedSubTabIndex;
+    private bool _lastBadgeWasAiActive;
+    private string _lastBadgeProvider = string.Empty;
+    private string _lastBadgeDevice = string.Empty;
+    private double _lastBadgeInferenceMs = -1.0;
+    private double _lastBadgeHopBudgetMs = -1.0;
+    private AiVoiceStreamingMethod? _lastBadgeStreamingMethod;
+    private AiComputeBackend? _lastBadgeIdleBackend;
     private bool _isDownloadingAiModel;
     private double _aiDownloadPercent;
     private string _aiDownloadStatusText = string.Empty;
@@ -303,6 +321,28 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         new("CPU Only (Low-VRAM Mode)", AiComputeBackend.CpuOnly)
     ];
 
+    public IReadOnlyList<AiStreamingMethodOption> StreamingMethodOptions { get; } =
+    [
+        new(
+            AiVoiceStreamingMethod.MethodA_LowLatencySola,
+            "Method A",
+            "Method A — Fast Low-Latency (~115 ms)",
+            "60 ms causal SOLA + speech-gated fast AGC + 300 ms sentence-tail hangover — snappiest conversational latency.",
+            "~115 ms"),
+        new(
+            AiVoiceStreamingMethod.MethodB_LookaheadContextHd,
+            "Method B",
+            "Method B — High-Context Lookahead (~210 ms)",
+            "50 ms future-phoneme lookahead + 960 ms feature cache + F0 gap-bridging — smoothest natural vocal tone.",
+            "~210 ms"),
+        new(
+            AiVoiceStreamingMethod.MethodC_HybridConsonantExpander,
+            "Method C",
+            "Method C — Crisp Consonants & Soft-Expander (~150 ms)",
+            "Delay-aligned >3.2 kHz fricative clarity + 3:1 soft-knee downward expander — crispest 's/t/k' & breathy endings.",
+            "~150 ms")
+    ];
+
     public SoundCustomizerViewModel(MainViewModel main)
     {
         _main = main;
@@ -313,6 +353,9 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         _idleHardwareSummaryBadge = SafeGetHardwareSummaryBadge();
         _gpuHardwareBadge = _idleHardwareSummaryBadge;
         _selectedComputeBackendOption = ComputeBackendOptions[0];
+        _selectedStreamingMethodOption = StreamingMethodOptions[0];
+        _lastBadgeIdleBackend = _selectedComputeBackendOption.Backend;
+        _main.PropertyChanged += OnMainPropertyChanged;
 
         Speakers = [];
         Microphones = [];
@@ -333,19 +376,23 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         _meterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(65) };
         _meterTimer.Tick += (_, _) =>
         {
-            if (IsMicMonitoring || IsDiscordRoutingActive)
+            if (!ShouldRunMeterTimer())
             {
-                LiveVoiceMeterPercent = Math.Clamp(_service.CurrentVoicePeakLevel * 135.0, 0.0, 100.0);
-                RefreshGpuHardwareBadge();
-            }
-            else
-            {
-                if (LiveVoiceMeterPercent > 0)
+                _meterTimer.Stop();
+                if (!IsMicMonitoring && !IsDiscordRoutingActive && LiveVoiceMeterPercent != 0.0)
                 {
-                    LiveVoiceMeterPercent = 0;
+                    LiveVoiceMeterPercent = 0.0;
                 }
-                RefreshGpuHardwareBadge();
+                return;
             }
+
+            float peak = _service.CurrentVoicePeakLevel;
+            double nextPercent = peak < 1e-4f ? 0.0 : Math.Round(Math.Clamp(peak * 135.0, 0.0, 100.0), 1);
+            if (Math.Abs(_liveVoiceMeterPercent - nextPercent) >= 0.05 || (nextPercent == 0.0 && _liveVoiceMeterPercent != 0.0))
+            {
+                LiveVoiceMeterPercent = nextPercent;
+            }
+            RefreshGpuHardwareBadge();
         };
 
         RefreshDevicesCommand = new RelayCommand(RefreshAudioDevices);
@@ -372,6 +419,36 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
         SwitchToDspVoicesCommand = new RelayCommand(() => UseAiVoiceMode = false);
         SwitchToAiVoicesCommand = new RelayCommand(() => UseAiVoiceMode = true);
+        SelectAiStreamingMethodCommand = new RelayCommand(p =>
+        {
+            if (p is AiStreamingMethodOption opt)
+            {
+                SelectedStreamingMethod = opt.Method;
+            }
+            else if (p is AiVoiceStreamingMethod method)
+            {
+                SelectedStreamingMethod = method;
+            }
+            else if (p is string raw)
+            {
+                if (Enum.TryParse<AiVoiceStreamingMethod>(raw, ignoreCase: true, out var parsedEnum))
+                {
+                    SelectedStreamingMethod = parsedEnum;
+                }
+                else if (raw.Equals("A", StringComparison.OrdinalIgnoreCase) || raw == "0")
+                {
+                    SelectedStreamingMethod = AiVoiceStreamingMethod.MethodA_LowLatencySola;
+                }
+                else if (raw.Equals("B", StringComparison.OrdinalIgnoreCase) || raw == "1")
+                {
+                    SelectedStreamingMethod = AiVoiceStreamingMethod.MethodB_LookaheadContextHd;
+                }
+                else if (raw.Equals("C", StringComparison.OrdinalIgnoreCase) || raw == "2")
+                {
+                    SelectedStreamingMethod = AiVoiceStreamingMethod.MethodC_HybridConsonantExpander;
+                }
+            }
+        });
 
         SelectOrDownloadAiVoiceCommand = new AsyncRelayCommand<AiVoiceCardViewModel>(
             SelectOrDownloadAiVoiceAsync,
@@ -432,6 +509,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     public RelayCommand ApplyVoiceEffectCommand { get; }
     public RelayCommand SwitchToDspVoicesCommand { get; }
     public RelayCommand SwitchToAiVoicesCommand { get; }
+    public RelayCommand SelectAiStreamingMethodCommand { get; }
     public AsyncRelayCommand<AiVoiceCardViewModel> SelectOrDownloadAiVoiceCommand { get; }
     public RelayCommand SetQuickAiPitchCommand { get; }
     public AsyncRelayCommand ImportCustomAiModelCommand { get; }
@@ -812,6 +890,60 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         }
     }
 
+    public AiVoiceStreamingMethod SelectedStreamingMethod
+    {
+        get => _selectedStreamingMethod;
+        set
+        {
+            if (SetProperty(ref _selectedStreamingMethod, value))
+            {
+                _selectedStreamingMethodOption = StreamingMethodOptions.FirstOrDefault(o => o.Method == value)
+                                                 ?? StreamingMethodOptions[0];
+                OnPropertyChanged(nameof(SelectedStreamingMethodOption));
+                OnPropertyChanged(nameof(IsMethodASelected));
+                OnPropertyChanged(nameof(IsMethodBSelected));
+                OnPropertyChanged(nameof(IsMethodCSelected));
+
+                if (!_suppressUpdates)
+                {
+                    PushVoiceParamsAndSave();
+                    RefreshGpuHardwareBadge();
+                    StatusMessage = IsVoiceEngineRunning
+                        ? $"Live AI Streaming Engine hot-swapped to {_selectedStreamingMethodOption.OptionTitle}!"
+                        : $"AI Streaming Engine set to {_selectedStreamingMethodOption.OptionTitle}.";
+                }
+            }
+        }
+    }
+
+    public AiStreamingMethodOption SelectedStreamingMethodOption
+    {
+        get => _selectedStreamingMethodOption;
+        set
+        {
+            if (value is not null)
+            {
+                SelectedStreamingMethod = value.Method;
+            }
+        }
+    }
+
+    public bool IsMethodASelected => _selectedStreamingMethod == AiVoiceStreamingMethod.MethodA_LowLatencySola;
+    public bool IsMethodBSelected => _selectedStreamingMethod == AiVoiceStreamingMethod.MethodB_LookaheadContextHd;
+    public bool IsMethodCSelected => _selectedStreamingMethod == AiVoiceStreamingMethod.MethodC_HybridConsonantExpander;
+
+    public int SelectedSubTabIndex
+    {
+        get => _selectedSubTabIndex;
+        set
+        {
+            if (SetProperty(ref _selectedSubTabIndex, value))
+            {
+                UpdateMeterTimerState();
+            }
+        }
+    }
+
     public bool IsDownloadingAiModel
     {
         get => _isDownloadingAiModel;
@@ -869,9 +1001,12 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
     public void OnSectionActivated()
     {
-        if (_hasInitialized) return;
-        _hasInitialized = true;
-        RefreshAudioDevices();
+        if (!_hasInitialized)
+        {
+            _hasInitialized = true;
+            RefreshAudioDevices();
+        }
+        UpdateMeterTimerState();
     }
 
     public void RefreshCommandStates()
@@ -941,11 +1076,46 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
     {
         if (_service.IsAiVoiceActive && _service.CurrentAiDiagnostics is { } diag)
         {
-            GpuHardwareBadge = $"{diag.ActiveExecutionProvider}: {diag.ActiveDeviceName} • {diag.LastInferenceMs:0} ms / {diag.HopBudgetMs:0} ms hop";
+            double roundedMs = Math.Round(diag.LastInferenceMs, 0);
+            double roundedBudgetMs = Math.Round(diag.HopBudgetMs, 0);
+
+            if (_lastBadgeWasAiActive &&
+                _lastBadgeStreamingMethod == diag.StreamingMethod &&
+                string.Equals(_lastBadgeProvider, diag.ActiveExecutionProvider, StringComparison.Ordinal) &&
+                string.Equals(_lastBadgeDevice, diag.ActiveDeviceName, StringComparison.Ordinal) &&
+                _lastBadgeInferenceMs == roundedMs &&
+                _lastBadgeHopBudgetMs == roundedBudgetMs)
+            {
+                return;
+            }
+
+            _lastBadgeWasAiActive = true;
+            _lastBadgeStreamingMethod = diag.StreamingMethod;
+            _lastBadgeProvider = diag.ActiveExecutionProvider;
+            _lastBadgeDevice = diag.ActiveDeviceName;
+            _lastBadgeInferenceMs = roundedMs;
+            _lastBadgeHopBudgetMs = roundedBudgetMs;
+            _lastBadgeIdleBackend = null;
+
+            GpuHardwareBadge = $"{diag.ActiveExecutionProvider}: {diag.ActiveDeviceName} • {roundedMs:0} ms / {roundedBudgetMs:0} ms hop";
             return;
         }
 
-        GpuHardwareBadge = SelectedComputeBackendOption.Backend == AiComputeBackend.CpuOnly
+        var idleBackend = SelectedComputeBackendOption.Backend;
+        if (!_lastBadgeWasAiActive && _lastBadgeIdleBackend == idleBackend)
+        {
+            return;
+        }
+
+        _lastBadgeWasAiActive = false;
+        _lastBadgeStreamingMethod = null;
+        _lastBadgeIdleBackend = idleBackend;
+        _lastBadgeProvider = string.Empty;
+        _lastBadgeDevice = string.Empty;
+        _lastBadgeInferenceMs = -1.0;
+        _lastBadgeHopBudgetMs = -1.0;
+
+        GpuHardwareBadge = idleBackend == AiComputeBackend.CpuOnly
             ? "CPU Mode Selected (Low-VRAM ONNX)"
             : _idleHardwareSummaryBadge;
     }
@@ -1394,17 +1564,37 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         RefreshGpuHardwareBadge();
     }
 
+    private bool ShouldRunMeterTimer() =>
+        (IsMicMonitoring || IsDiscordRoutingActive) &&
+        _main.IsSoundCustomizerView &&
+        _selectedSubTabIndex == 1;
+
+    private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.IsSoundCustomizerView))
+        {
+            UpdateMeterTimerState();
+        }
+    }
+
     private void UpdateMeterTimerState()
     {
-        if (IsMicMonitoring || IsDiscordRoutingActive)
+        if (ShouldRunMeterTimer())
         {
+            RefreshGpuHardwareBadge();
             if (!_meterTimer.IsEnabled) _meterTimer.Start();
         }
         else
         {
             _meterTimer.Stop();
-            LiveVoiceMeterPercent = 0;
-            RefreshGpuHardwareBadge();
+            if (!IsMicMonitoring && !IsDiscordRoutingActive)
+            {
+                if (LiveVoiceMeterPercent != 0.0)
+                {
+                    LiveVoiceMeterPercent = 0.0;
+                }
+                RefreshGpuHardwareBadge();
+            }
         }
     }
 
@@ -1436,7 +1626,8 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
         SelectedAiVoiceId: SelectedAiVoiceCard?.Id ?? "lana",
         AiPitchShiftSemitones: AiPitchShiftSemitones,
         AiNoiseGateDb: AiNoiseGateDb,
-        AiComputePreference: SelectedComputeBackendOption.Backend);
+        AiComputePreference: SelectedComputeBackendOption.Backend,
+        AiStreamingMethod: SelectedStreamingMethod);
 
     private void OnSpeakerCurveEdited()
     {
@@ -1517,6 +1708,9 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             _aiNoiseGateDb = Math.Round(Math.Clamp(prof.AiNoiseGateDb, -65.0, -25.0), 1);
             _selectedComputeBackendOption = ComputeBackendOptions.FirstOrDefault(o => o.Backend == prof.AiComputePreference)
                                             ?? ComputeBackendOptions[0];
+            _selectedStreamingMethod = prof.AiStreamingMethod;
+            _selectedStreamingMethodOption = StreamingMethodOptions.FirstOrDefault(o => o.Method == _selectedStreamingMethod)
+                                             ?? StreamingMethodOptions[0];
 
             var targetAiId = string.IsNullOrWhiteSpace(prof.SelectedAiVoiceId) ? "lana" : prof.SelectedAiVoiceId;
             SelectedAiVoiceCard = AiVoiceCards.FirstOrDefault(c => c.Id.Equals(targetAiId, StringComparison.OrdinalIgnoreCase))
@@ -1541,6 +1735,11 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(AiPitchShiftSemitones));
             OnPropertyChanged(nameof(AiNoiseGateDb));
             OnPropertyChanged(nameof(SelectedComputeBackendOption));
+            OnPropertyChanged(nameof(SelectedStreamingMethod));
+            OnPropertyChanged(nameof(SelectedStreamingMethodOption));
+            OnPropertyChanged(nameof(IsMethodASelected));
+            OnPropertyChanged(nameof(IsMethodBSelected));
+            OnPropertyChanged(nameof(IsMethodCSelected));
             RefreshGpuHardwareBadge();
         }
         finally
@@ -1583,6 +1782,7 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        _main.PropertyChanged -= OnMainPropertyChanged;
         _applyDebounceTimer.Stop();
         _meterTimer.Stop();
         _service.Dispose();

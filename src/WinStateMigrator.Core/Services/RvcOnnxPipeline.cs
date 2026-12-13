@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using WinStateMigrator.Core.Models;
@@ -56,7 +57,8 @@ public sealed class RvcOnnxPipeline : IDisposable
     private readonly int _rvcRndChannels;
     private readonly string _rvcOutputName;
 
-    // Pre-allocated zero-GC inference buffers
+    // Pre-allocated zero-GC inference buffers (sized for max dynamic window across Method A/B/C)
+    private readonly int _fixedPhoneFrames;
     private readonly float[] _cvInputF32;
     private readonly Float16[] _cvInputF16;
     private readonly bool[] _cvPaddingMask;
@@ -66,6 +68,9 @@ public sealed class RvcOnnxPipeline : IDisposable
     private double[] _swiftRawF0 = new double[128];
     private double[] _swiftFilteredF0 = new double[128];
 
+    private readonly float[] _cvPhoneF32;
+    private readonly double[] _cvF0ContourHz;
+    private readonly double[] _cachedF0Hz;
     private readonly double[] _f0ContourHz;
     private readonly float[] _phoneF32;
     private readonly Float16[] _phoneF16;
@@ -87,6 +92,8 @@ public sealed class RvcOnnxPipeline : IDisposable
     private readonly float[] _yinCmnd = new float[YinMaxLag + 2];
 
     private ulong _rngState = 0x9E3779B97F4A7C15UL;
+    private bool _rndInitialized;
+    private bool _featureCacheInitialized;
     private bool _disposed;
 
     private RvcOnnxPipeline(
@@ -96,7 +103,8 @@ public sealed class RvcOnnxPipeline : IDisposable
         InferenceSession? swiftPitchSession,
         InferenceSession voiceSynthSession,
         string executionProvider,
-        string activeDeviceName)
+        string activeDeviceName,
+        AiVoiceStreamingMethod initialStreamingMethod)
     {
         _primarySessionOptions = primarySessionOptions;
         _cpuSwiftSessionOptions = cpuSwiftSessionOptions;
@@ -160,20 +168,13 @@ public sealed class RvcOnnxPipeline : IDisposable
         }
         _rvcPhoneIsFp16 = phoneMeta.ElementType == typeof(Float16);
 
-        int fixedPhoneFrames = phoneMeta.Dimensions[1];
-        bool isGpu = executionProvider.Equals("DirectML", StringComparison.OrdinalIgnoreCase);
-        if (fixedPhoneFrames > 0)
-        {
-            ContentVecFrames = Math.Max(4, fixedPhoneFrames / 2);
-            RvcFrames = fixedPhoneFrames;
-        }
-        else
-        {
-            ContentVecFrames = isGpu ? 32 : 24;
-            RvcFrames = ContentVecFrames * 2;
-        }
+        _fixedPhoneFrames = phoneMeta.Dimensions[1];
+        IsGpuExecutionProvider = executionProvider.Equals("DirectML", StringComparison.OrdinalIgnoreCase);
 
-        InputWindowSamples16k = GetRequiredInputSamples16k(ContentVecFrames);
+        int maxCvFrames = _fixedPhoneFrames > 0 ? Math.Max(4, _fixedPhoneFrames / 2) : 40;
+        int maxRvcFrames = _fixedPhoneFrames > 0 ? _fixedPhoneFrames : 96;
+        int maxCvRvcFrames = Math.Max(maxCvFrames * 2, maxRvcFrames);
+        int maxInputSamples16k = GetRequiredInputSamples16k(maxCvFrames);
 
         _rvcPhoneLengthsName = FindKeyIgnoreCase(rvcIn, "phone_lengths");
         if (_rvcPhoneLengthsName is not null)
@@ -215,24 +216,135 @@ public sealed class RvcOnnxPipeline : IDisposable
 
         _rvcOutputName = _voiceSynthSession.OutputMetadata.Keys.First();
 
-        // 4. Allocate fixed backing buffers
-        _cvInputF32 = new float[InputWindowSamples16k];
-        _cvInputF16 = _cvAudioIsFp16 ? new Float16[InputWindowSamples16k] : [];
-        _cvPaddingMask = _cvPaddingMaskName is not null ? new bool[InputWindowSamples16k] : [];
+        // 4. Allocate max-capacity backing buffers so switching between Method A/B/C incurs zero GC
+        _cvInputF32 = new float[maxInputSamples16k];
+        _cvInputF16 = _cvAudioIsFp16 ? new Float16[maxInputSamples16k] : [];
+        _cvPaddingMask = _cvPaddingMaskName is not null ? new bool[maxInputSamples16k] : [];
 
-        _f0ContourHz = new double[RvcFrames];
-        _phoneF32 = new float[RvcFrames * EmbeddingDim];
-        _phoneF16 = _rvcPhoneIsFp16 ? new Float16[RvcFrames * EmbeddingDim] : [];
-        _phoneLengthsI64 = [RvcFrames];
-        _phoneLengthsI32 = [RvcFrames];
-        _pitchCoarseI64 = new long[RvcFrames];
-        _pitchCoarseI32 = new int[RvcFrames];
-        _pitchfF32 = new float[RvcFrames];
-        _pitchfF16 = _rvcPitchfIsFp16 ? new Float16[RvcFrames] : [];
-        _rndF32 = _rvcRndName is not null ? new float[_rvcRndChannels * RvcFrames] : [];
-        _rndF16 = _rvcRndName is not null && _rvcRndIsFp16 ? new Float16[_rvcRndChannels * RvcFrames] : [];
+        _cvPhoneF32 = new float[maxCvRvcFrames * EmbeddingDim];
+        _cvF0ContourHz = new double[maxCvRvcFrames];
+        _cachedF0Hz = new double[maxRvcFrames];
+        _f0ContourHz = new double[maxRvcFrames];
+        _phoneF32 = new float[maxRvcFrames * EmbeddingDim];
+        _phoneF16 = _rvcPhoneIsFp16 ? new Float16[maxRvcFrames * EmbeddingDim] : [];
+        _phoneLengthsI64 = [maxRvcFrames];
+        _phoneLengthsI32 = [maxRvcFrames];
+        _pitchCoarseI64 = new long[maxRvcFrames];
+        _pitchCoarseI32 = new int[maxRvcFrames];
+        _pitchfF32 = new float[maxRvcFrames];
+        _pitchfF16 = _rvcPitchfIsFp16 ? new Float16[maxRvcFrames] : [];
+        _rndF32 = _rvcRndName is not null ? new float[_rvcRndChannels * maxRvcFrames] : [];
+        _rndF16 = _rvcRndName is not null && _rvcRndIsFp16 ? new Float16[_rvcRndChannels * maxRvcFrames] : [];
 
-        // 5. Dry warmup inference: pre-compiles DirectML GPU shaders and detects exact OutputSampleRateHz
+        // 5. Configure streaming method and run dry warmup inference to pre-compile shaders & detect OutputSampleRateHz
+        ConfigureStreamingMethod(initialStreamingMethod, runWarmup: false);
+
+        int outLen = RunWarmupPass();
+        OutputWindowSamples = outLen;
+        OutputSampleRateHz = Math.Clamp((int)Math.Round(outLen / (double)RvcFrames) * 100, 16000, 96000);
+    }
+
+    public string ActiveExecutionProvider { get; }
+    public string ActiveDeviceName { get; }
+    public bool IsGpuExecutionProvider { get; }
+    public bool IsFixedShapeModel => _fixedPhoneFrames > 0;
+    public int EmbeddingDim { get; }
+    public int ContentVecFrames { get; private set; }
+    public int RvcFrames { get; private set; }
+    public int InputWindowSamples16k { get; private set; }
+    public int OutputWindowSamples { get; private set; }
+    public int OutputSampleRateHz { get; }
+    public double WarmupElapsedMs { get; private set; }
+    public AiVoiceStreamingMethod StreamingMethod { get; private set; }
+    public bool UseFeatureCache { get; private set; }
+    public bool UseContinuityF0Tracker { get; private set; }
+
+    public void ConfigureStreamingMethod(AiVoiceStreamingMethod streamingMethod, bool runWarmup = true)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        bool shapeChanged = false;
+        int prevCvFrames = ContentVecFrames;
+        int prevRvcFrames = RvcFrames;
+
+        StreamingMethod = streamingMethod;
+        if (_fixedPhoneFrames > 0)
+        {
+            ContentVecFrames = Math.Max(4, _fixedPhoneFrames / 2);
+            RvcFrames = _fixedPhoneFrames;
+            UseFeatureCache = false;
+            UseContinuityF0Tracker = streamingMethod == AiVoiceStreamingMethod.MethodB_LookaheadContextHd;
+        }
+        else
+        {
+            switch (streamingMethod)
+            {
+                case AiVoiceStreamingMethod.MethodB_LookaheadContextHd:
+                    ContentVecFrames = 32;
+                    RvcFrames = 96;
+                    UseFeatureCache = true;
+                    UseContinuityF0Tracker = true;
+                    break;
+
+                case AiVoiceStreamingMethod.MethodC_HybridConsonantExpander:
+                    ContentVecFrames = IsGpuExecutionProvider ? 40 : 24;
+                    RvcFrames = ContentVecFrames * 2;
+                    UseFeatureCache = false;
+                    UseContinuityF0Tracker = false;
+                    break;
+
+                default: // AiVoiceStreamingMethod.MethodA_LowLatencySola
+                    ContentVecFrames = IsGpuExecutionProvider ? 32 : 20;
+                    RvcFrames = ContentVecFrames * 2;
+                    UseFeatureCache = false;
+                    UseContinuityF0Tracker = false;
+                    break;
+            }
+        }
+
+        shapeChanged = prevCvFrames != ContentVecFrames || prevRvcFrames != RvcFrames;
+        InputWindowSamples16k = GetRequiredInputSamples16k(ContentVecFrames);
+        _phoneLengthsI64[0] = RvcFrames;
+        _phoneLengthsI32[0] = RvcFrames;
+
+        if (OutputSampleRateHz > 0)
+        {
+            int samplesPerRvcFrame = Math.Max(160, OutputSampleRateHz / 100);
+            OutputWindowSamples = RvcFrames * samplesPerRvcFrame;
+        }
+
+        ResetStreamingState();
+
+        if (runWarmup && shapeChanged)
+        {
+            int outLen = RunWarmupPass();
+            if (outLen > 0)
+            {
+                OutputWindowSamples = outLen;
+            }
+        }
+    }
+
+    public void ResetStreamingState()
+    {
+        _rndInitialized = false;
+        _featureCacheInitialized = false;
+        Array.Clear(_cachedF0Hz);
+        Array.Clear(_f0ContourHz);
+        Array.Clear(_cvF0ContourHz);
+    }
+
+    public double GetF0ContourFrameHz(int rvcFrameIndex)
+    {
+        if ((uint)rvcFrameIndex >= (uint)RvcFrames)
+        {
+            return 0.0;
+        }
+        return _f0ContourHz[rvcFrameIndex];
+    }
+
+    private int RunWarmupPass()
+    {
         var warmupInput = new float[InputWindowSamples16k];
         for (int i = 0; i < warmupInput.Length; i++)
         {
@@ -243,26 +355,16 @@ public sealed class RvcOnnxPipeline : IDisposable
         long t0 = Stopwatch.GetTimestamp();
         int outLen = ConvertWindow(warmupInput, 0.0, warmupOutScratch);
         WarmupElapsedMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
-
-        OutputWindowSamples = outLen;
-        OutputSampleRateHz = Math.Clamp((int)Math.Round(outLen / (double)RvcFrames) * 100, 16000, 96000);
+        ResetStreamingState();
+        return outLen;
     }
-
-    public string ActiveExecutionProvider { get; }
-    public string ActiveDeviceName { get; }
-    public int EmbeddingDim { get; }
-    public int ContentVecFrames { get; }
-    public int RvcFrames { get; }
-    public int InputWindowSamples16k { get; }
-    public int OutputWindowSamples { get; }
-    public int OutputSampleRateHz { get; }
-    public double WarmupElapsedMs { get; }
 
     public static RvcOnnxPipeline Load(
         string contentVecModelPath,
         string voiceModelPath,
         string? swiftPitchModelPath = null,
-        AiComputeBackend computePreference = AiComputeBackend.AutoGpu)
+        AiComputeBackend computePreference = AiComputeBackend.AutoGpu,
+        AiVoiceStreamingMethod streamingMethod = AiVoiceStreamingMethod.MethodA_LowLatencySola)
     {
         if (!File.Exists(contentVecModelPath))
         {
@@ -312,7 +414,8 @@ public sealed class RvcOnnxPipeline : IDisposable
                         swiftSession,
                         voiceSession,
                         providerLabel,
-                        deviceName);
+                        deviceName,
+                        streamingMethod);
                 }
                 catch
                 {
@@ -349,7 +452,8 @@ public sealed class RvcOnnxPipeline : IDisposable
                     swiftSession,
                     voiceCpu,
                     cpuLabel,
-                    cpuDevice);
+                    cpuDevice,
+                    streamingMethod);
             }
             catch
             {
@@ -468,7 +572,15 @@ public sealed class RvcOnnxPipeline : IDisposable
         return Math.Clamp(coarse, 1L, 255L);
     }
 
-    public int ConvertWindow(ReadOnlySpan<float> pcm16k, double pitchShiftSemitones, Span<float> outputBuffer)
+    public int ConvertWindow(ReadOnlySpan<float> pcm16k, double pitchShiftSemitones, Span<float> outputBuffer) =>
+        ConvertWindow(pcm16k, pitchShiftSemitones, outputBuffer, hopRvcFrames: 0, tailTrimRvcFrames: 0);
+
+    public int ConvertWindow(
+        ReadOnlySpan<float> pcm16k,
+        double pitchShiftSemitones,
+        Span<float> outputBuffer,
+        int hopRvcFrames,
+        int tailTrimRvcFrames = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -485,17 +597,58 @@ public sealed class RvcOnnxPipeline : IDisposable
             _cvInputF32[i] = float.IsFinite(s) ? Math.Clamp(s, -1.0f, 1.0f) : 0.0f;
         }
 
-        // 1. Run ContentVec and upsample embeddings 2x along frame axis -> [1, RvcFrames, EmbeddingDim]
-        ExtractAndUpsampleContentVecEmbeddings();
+        int cvRvcFrames = IsFixedShapeModel ? RvcFrames : ContentVecFrames * 2;
+        float[] targetPhoneBuf = UseFeatureCache ? _cvPhoneF32 : _phoneF32;
 
-        // 2. Extract F0 contour -> _f0ContourHz[0 .. RvcFrames - 1]
-        if (_swiftPitchSession is not null)
+        // 1 & 2. Run F0 extraction (CPU) concurrently with ContentVec (DirectML GPU / CPU)
+        var f0Task = Task.Run(() =>
         {
-            ExtractSwiftF0Contour();
+            if (_swiftPitchSession is not null)
+            {
+                ExtractSwiftF0Contour(cvRvcFrames);
+            }
+            else
+            {
+                ExtractYinFallbackF0Contour(cvRvcFrames);
+            }
+        });
+
+        Exception? cvException = null;
+        try
+        {
+            ExtractAndUpsampleContentVecEmbeddings(cvRvcFrames, targetPhoneBuf);
+        }
+        catch (Exception ex)
+        {
+            cvException = ex;
+        }
+
+        f0Task.GetAwaiter().GetResult();
+        if (cvException is not null)
+        {
+            ExceptionDispatchInfo.Capture(cvException).Throw();
+        }
+
+        if (UseFeatureCache)
+        {
+            UpdateFeatureAndF0Cache(cvRvcFrames, hopRvcFrames, tailTrimRvcFrames);
         }
         else
         {
-            ExtractYinFallbackF0Contour();
+            Array.Copy(_cvF0ContourHz, 0, _f0ContourHz, 0, RvcFrames);
+            if (UseContinuityF0Tracker)
+            {
+                ApplyContinuityLockedF0Tracker(_f0ContourHz, RvcFrames);
+            }
+
+            if (_rvcPhoneIsFp16)
+            {
+                int phoneLen = RvcFrames * EmbeddingDim;
+                for (int i = 0; i < phoneLen; i++)
+                {
+                    _phoneF16[i] = FloatToFp16(_phoneF32[i]);
+                }
+            }
         }
 
         // 3. Shift pitch and populate pitchf + quantized coarse mel pitch
@@ -517,19 +670,20 @@ public sealed class RvcOnnxPipeline : IDisposable
             _pitchCoarseI32[r] = (int)coarse;
         }
 
-        // 4. Populate Gaussian noise tensor rnd [1, NoiseChannels, RvcFrames] * 0.66666f
+        // 4. Populate coherent sliding Gaussian noise tensor rnd [1, NoiseChannels, RvcFrames] * 0.66666f
         if (_rvcRndName is not null)
         {
-            FillGaussianNoise();
+            UpdateSlidingGaussianNoise(hopRvcFrames);
         }
 
-        // 5. Execute RVC Synthesizer
+        // 5. Execute RVC Synthesizer using exact active Memory<T> slices
         var rvcInputs = new List<NamedOnnxValue>(6);
 
         int[] phoneDims = [1, RvcFrames, EmbeddingDim];
+        int activePhoneLen = RvcFrames * EmbeddingDim;
         rvcInputs.Add(_rvcPhoneIsFp16
-            ? NamedOnnxValue.CreateFromTensor(_rvcPhoneName, new DenseTensor<Float16>(_phoneF16, phoneDims))
-            : NamedOnnxValue.CreateFromTensor(_rvcPhoneName, new DenseTensor<float>(_phoneF32, phoneDims)));
+            ? NamedOnnxValue.CreateFromTensor(_rvcPhoneName, new DenseTensor<Float16>(_phoneF16.AsMemory(0, activePhoneLen), phoneDims))
+            : NamedOnnxValue.CreateFromTensor(_rvcPhoneName, new DenseTensor<float>(_phoneF32.AsMemory(0, activePhoneLen), phoneDims)));
 
         if (_rvcPhoneLengthsName is not null)
         {
@@ -543,16 +697,16 @@ public sealed class RvcOnnxPipeline : IDisposable
         {
             int[] pitchDims = [1, RvcFrames];
             rvcInputs.Add(_rvcPitchIsInt32
-                ? NamedOnnxValue.CreateFromTensor(_rvcPitchName, new DenseTensor<int>(_pitchCoarseI32, pitchDims))
-                : NamedOnnxValue.CreateFromTensor(_rvcPitchName, new DenseTensor<long>(_pitchCoarseI64, pitchDims)));
+                ? NamedOnnxValue.CreateFromTensor(_rvcPitchName, new DenseTensor<int>(_pitchCoarseI32.AsMemory(0, RvcFrames), pitchDims))
+                : NamedOnnxValue.CreateFromTensor(_rvcPitchName, new DenseTensor<long>(_pitchCoarseI64.AsMemory(0, RvcFrames), pitchDims)));
         }
 
         if (_rvcPitchfName is not null)
         {
             int[] pitchfDims = [1, RvcFrames];
             rvcInputs.Add(_rvcPitchfIsFp16
-                ? NamedOnnxValue.CreateFromTensor(_rvcPitchfName, new DenseTensor<Float16>(_pitchfF16, pitchfDims))
-                : NamedOnnxValue.CreateFromTensor(_rvcPitchfName, new DenseTensor<float>(_pitchfF32, pitchfDims)));
+                ? NamedOnnxValue.CreateFromTensor(_rvcPitchfName, new DenseTensor<Float16>(_pitchfF16.AsMemory(0, RvcFrames), pitchfDims))
+                : NamedOnnxValue.CreateFromTensor(_rvcPitchfName, new DenseTensor<float>(_pitchfF32.AsMemory(0, RvcFrames), pitchfDims)));
         }
 
         if (_rvcDsName is not null)
@@ -566,9 +720,10 @@ public sealed class RvcOnnxPipeline : IDisposable
         if (_rvcRndName is not null)
         {
             int[] rndDims = [1, _rvcRndChannels, RvcFrames];
+            int activeRndLen = _rvcRndChannels * RvcFrames;
             rvcInputs.Add(_rvcRndIsFp16
-                ? NamedOnnxValue.CreateFromTensor(_rvcRndName, new DenseTensor<Float16>(_rndF16, rndDims))
-                : NamedOnnxValue.CreateFromTensor(_rvcRndName, new DenseTensor<float>(_rndF32, rndDims)));
+                ? NamedOnnxValue.CreateFromTensor(_rvcRndName, new DenseTensor<Float16>(_rndF16.AsMemory(0, activeRndLen), rndDims))
+                : NamedOnnxValue.CreateFromTensor(_rvcRndName, new DenseTensor<float>(_rndF32.AsMemory(0, activeRndLen), rndDims)));
         }
 
         using var results = _voiceSynthSession.Run(rvcInputs);
@@ -579,7 +734,143 @@ public sealed class RvcOnnxPipeline : IDisposable
         return written;
     }
 
-    private void ExtractAndUpsampleContentVecEmbeddings()
+    private void UpdateFeatureAndF0Cache(int cvRvcFrames, int hopRvcFrames, int tailTrimRvcFrames)
+    {
+        int dim = EmbeddingDim;
+        int synthFrames = RvcFrames;
+        int copyFrames = Math.Min(cvRvcFrames, synthFrames);
+
+        if (!_featureCacheInitialized)
+        {
+            int padFrames = synthFrames - copyFrames;
+            for (int r = 0; r < padFrames; r++)
+            {
+                Array.Copy(_cvPhoneF32, 0, _phoneF32, r * dim, dim);
+                _cachedF0Hz[r] = _cvF0ContourHz[0];
+            }
+
+            Array.Copy(_cvPhoneF32, (cvRvcFrames - copyFrames) * dim, _phoneF32, padFrames * dim, copyFrames * dim);
+            Array.Copy(_cvF0ContourHz, cvRvcFrames - copyFrames, _cachedF0Hz, padFrames, copyFrames);
+            _featureCacheInitialized = true;
+        }
+        else
+        {
+            int shift = hopRvcFrames > 0 ? Math.Clamp(hopRvcFrames, 1, synthFrames - 1) : Math.Min(10, synthFrames - 1);
+            int keepFrames = synthFrames - shift;
+
+            Array.Copy(_phoneF32, shift * dim, _phoneF32, 0, keepFrames * dim);
+            Array.Copy(_cachedF0Hz, shift, _cachedF0Hz, 0, keepFrames);
+
+            int writeFrames = hopRvcFrames > 0
+                ? Math.Clamp(shift + Math.Max(0, tailTrimRvcFrames), shift, copyFrames)
+                : copyFrames;
+
+            Array.Copy(
+                _cvPhoneF32,
+                (cvRvcFrames - writeFrames) * dim,
+                _phoneF32,
+                (synthFrames - writeFrames) * dim,
+                writeFrames * dim);
+
+            Array.Copy(
+                _cvF0ContourHz,
+                cvRvcFrames - writeFrames,
+                _cachedF0Hz,
+                synthFrames - writeFrames,
+                writeFrames);
+        }
+
+        if (UseContinuityF0Tracker)
+        {
+            ApplyContinuityLockedF0Tracker(_cachedF0Hz, synthFrames);
+        }
+
+        Array.Copy(_cachedF0Hz, 0, _f0ContourHz, 0, synthFrames);
+
+        if (_rvcPhoneIsFp16)
+        {
+            int total = synthFrames * dim;
+            for (int i = 0; i < total; i++)
+            {
+                _phoneF16[i] = FloatToFp16(_phoneF32[i]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Continuity-Locked F0 Gap-Bridging Tracker:
+    /// 1) Rejects isolated &gt;7-semitone single-frame octave spikes.
+    /// 2) Bridges up to 3 unvoiced frames (30 ms) of F0 confidence dips inside voiced phrases via linear interpolation.
+    /// </summary>
+    public static void ApplyContinuityLockedF0Tracker(double[] f0ContourHz, int count)
+    {
+        if (count < 3) return;
+
+        // Pass 1: Reject isolated >7-semitone single-frame octave spikes
+        RejectIsolatedOctaveSpikes(f0ContourHz, count);
+
+        // Pass 2: Bridge up to 3 unvoiced frames (30 ms) between compatible voiced segments
+        int i = 0;
+        while (i < count)
+        {
+            if (f0ContourHz[i] <= 0.0)
+            {
+                i++;
+                continue;
+            }
+
+            int nextIdx = i + 1;
+            while (nextIdx < count && f0ContourHz[nextIdx] <= 0.0)
+            {
+                nextIdx++;
+            }
+
+            int gapLen = nextIdx - i - 1;
+            if (nextIdx < count && gapLen is >= 1 and <= 3)
+            {
+                double fStart = f0ContourHz[i];
+                double fEnd = f0ContourHz[nextIdx];
+                double intervalSt = Math.Abs(12.0 * Math.Log2(fEnd / fStart));
+                if (intervalSt <= 9.0)
+                {
+                    for (int k = 1; k <= gapLen; k++)
+                    {
+                        double frac = k / (double)(gapLen + 1);
+                        f0ContourHz[i + k] = fStart + (fEnd - fStart) * frac;
+                    }
+                }
+            }
+
+            i = nextIdx;
+        }
+
+        // Pass 3: Clean up any newly adjacent single-frame octave artifact after gap bridging
+        RejectIsolatedOctaveSpikes(f0ContourHz, count);
+    }
+
+    private static void RejectIsolatedOctaveSpikes(double[] f0, int count)
+    {
+        for (int i = 1; i < count - 1; i++)
+        {
+            double curr = f0[i];
+            double prev = f0[i - 1];
+            double next = f0[i + 1];
+            if (curr <= 0.0 || prev <= 0.0 || next <= 0.0)
+            {
+                continue;
+            }
+
+            double deltaPrevSt = Math.Abs(12.0 * Math.Log2(curr / prev));
+            double deltaNextSt = Math.Abs(12.0 * Math.Log2(curr / next));
+            if (deltaPrevSt > 7.0 && deltaNextSt > 7.0)
+            {
+                double neighborSt = Math.Abs(12.0 * Math.Log2(next / prev));
+                f0[i] = neighborSt <= 7.0 ? 0.5 * (prev + next) : Median3(prev, curr, next);
+            }
+        }
+    }
+
+    private void ExtractAndUpsampleContentVecEmbeddings(int targetRvcFrames, float[] targetPhoneBuf)
     {
         var cvInputs = new List<NamedOnnxValue>(2);
         int[] audioShape = _cvAudioInputRank == 2
@@ -594,20 +885,20 @@ public sealed class RvcOnnxPipeline : IDisposable
             }
             cvInputs.Add(NamedOnnxValue.CreateFromTensor(
                 _cvAudioInputName,
-                new DenseTensor<Float16>(_cvInputF16, audioShape)));
+                new DenseTensor<Float16>(_cvInputF16.AsMemory(0, InputWindowSamples16k), audioShape)));
         }
         else
         {
             cvInputs.Add(NamedOnnxValue.CreateFromTensor(
                 _cvAudioInputName,
-                new DenseTensor<float>(_cvInputF32, audioShape)));
+                new DenseTensor<float>(_cvInputF32.AsMemory(0, InputWindowSamples16k), audioShape)));
         }
 
         if (_cvPaddingMaskName is not null)
         {
             cvInputs.Add(NamedOnnxValue.CreateFromTensor(
                 _cvPaddingMaskName,
-                new DenseTensor<bool>(_cvPaddingMask, [1, InputWindowSamples16k])));
+                new DenseTensor<bool>(_cvPaddingMask.AsMemory(0, InputWindowSamples16k), [1, InputWindowSamples16k])));
         }
 
         using var cvResults = _contentVecSession.Run(cvInputs);
@@ -619,26 +910,26 @@ public sealed class RvcOnnxPipeline : IDisposable
         {
             var srcSpan = dtFloat.Buffer.Span;
             int actualCvFrames = Math.Max(1, srcSpan.Length / dim);
-            for (int r = 0; r < RvcFrames; r++)
+            for (int r = 0; r < targetRvcFrames; r++)
             {
                 int srcFrame = Math.Min(r / 2, actualCvFrames - 1);
                 var frameSlice = srcSpan.Slice(srcFrame * dim, dim);
                 int dstBase = r * dim;
-                frameSlice.CopyTo(_phoneF32.AsSpan(dstBase, dim));
+                frameSlice.CopyTo(targetPhoneBuf.AsSpan(dstBase, dim));
             }
         }
         else if (embedNode.Value is DenseTensor<Float16> dtFp16)
         {
             var srcSpan = dtFp16.Buffer.Span;
             int actualCvFrames = Math.Max(1, srcSpan.Length / dim);
-            for (int r = 0; r < RvcFrames; r++)
+            for (int r = 0; r < targetRvcFrames; r++)
             {
                 int srcFrame = Math.Min(r / 2, actualCvFrames - 1);
                 int srcBase = srcFrame * dim;
                 int dstBase = r * dim;
                 for (int d = 0; d < dim; d++)
                 {
-                    _phoneF32[dstBase + d] = Fp16ToFloat(srcSpan[srcBase + d]);
+                    targetPhoneBuf[dstBase + d] = Fp16ToFloat(srcSpan[srcBase + d]);
                 }
             }
         }
@@ -646,28 +937,27 @@ public sealed class RvcOnnxPipeline : IDisposable
         {
             var flat = embedNode.AsEnumerable<float>().ToArray();
             int actualCvFrames = Math.Max(1, flat.Length / dim);
-            for (int r = 0; r < RvcFrames; r++)
+            for (int r = 0; r < targetRvcFrames; r++)
             {
                 int srcFrame = Math.Min(r / 2, actualCvFrames - 1);
-                Array.Copy(flat, srcFrame * dim, _phoneF32, r * dim, dim);
+                Array.Copy(flat, srcFrame * dim, targetPhoneBuf, r * dim, dim);
             }
         }
 
-        for (int i = 0; i < _phoneF32.Length; i++)
+        int totalLen = targetRvcFrames * dim;
+        for (int i = 0; i < totalLen; i++)
         {
-            if (!float.IsFinite(_phoneF32[i])) _phoneF32[i] = 0.0f;
-            if (_rvcPhoneIsFp16)
-            {
-                _phoneF16[i] = FloatToFp16(_phoneF32[i]);
-            }
+            if (!float.IsFinite(targetPhoneBuf[i])) targetPhoneBuf[i] = 0.0f;
         }
     }
 
-    private void ExtractSwiftF0Contour()
+    private void ExtractSwiftF0Contour(int targetRvcFrames)
     {
         var swInputs = new List<NamedOnnxValue>(3)
         {
-            NamedOnnxValue.CreateFromTensor(_swiftAudioName, new DenseTensor<float>(_cvInputF32, [1, InputWindowSamples16k]))
+            NamedOnnxValue.CreateFromTensor(
+                _swiftAudioName,
+                new DenseTensor<float>(_cvInputF32.AsMemory(0, InputWindowSamples16k), [1, InputWindowSamples16k]))
         };
 
         if (_swiftFminName is not null)
@@ -718,7 +1008,7 @@ public sealed class RvcOnnxPipeline : IDisposable
 
         if (swiftFrames <= 0)
         {
-            Array.Clear(_f0ContourHz, 0, RvcFrames);
+            Array.Clear(_cvF0ContourHz, 0, targetRvcFrames);
             return;
         }
 
@@ -768,16 +1058,16 @@ public sealed class RvcOnnxPipeline : IDisposable
             _swiftFilteredF0[i] = (prev > 0.0 && next > 0.0) ? Median3(prev, curr, next) : curr;
         }
 
-        // Voiced-aware linear interpolation onto [0 .. RvcFrames - 1]
+        // Voiced-aware linear interpolation onto [0 .. targetRvcFrames - 1]
         if (swiftFrames == 1)
         {
-            Array.Fill(_f0ContourHz, _swiftFilteredF0[0], 0, RvcFrames);
+            Array.Fill(_cvF0ContourHz, _swiftFilteredF0[0], 0, targetRvcFrames);
             return;
         }
 
         double maxSrcIdx = swiftFrames - 1.0;
-        double denom = Math.Max(1, RvcFrames - 1);
-        for (int r = 0; r < RvcFrames; r++)
+        double denom = Math.Max(1, targetRvcFrames - 1);
+        for (int r = 0; r < targetRvcFrames; r++)
         {
             double pos = r * maxSrcIdx / denom;
             int i0 = Math.Clamp((int)Math.Floor(pos), 0, swiftFrames - 1);
@@ -789,46 +1079,46 @@ public sealed class RvcOnnxPipeline : IDisposable
 
             if (v0 > 0.0 && v1 > 0.0)
             {
-                _f0ContourHz[r] = v0 + (v1 - v0) * frac;
+                _cvF0ContourHz[r] = v0 + (v1 - v0) * frac;
             }
             else if (v0 > 0.0)
             {
-                _f0ContourHz[r] = frac < 0.5 ? v0 : 0.0;
+                _cvF0ContourHz[r] = frac < 0.5 ? v0 : 0.0;
             }
             else if (v1 > 0.0)
             {
-                _f0ContourHz[r] = frac >= 0.5 ? v1 : 0.0;
+                _cvF0ContourHz[r] = frac >= 0.5 ? v1 : 0.0;
             }
             else
             {
-                _f0ContourHz[r] = 0.0;
+                _cvF0ContourHz[r] = 0.0;
             }
         }
     }
 
-    private void ExtractYinFallbackF0Contour()
+    private void ExtractYinFallbackF0Contour(int targetRvcFrames)
     {
-        EnsureSwiftScratchCapacity(RvcFrames);
+        EnsureSwiftScratchCapacity(targetRvcFrames);
 
-        for (int r = 0; r < RvcFrames; r++)
+        for (int r = 0; r < targetRvcFrames; r++)
         {
             int center = Math.Clamp(r * 160 + 40, 0, InputWindowSamples16k - 1);
             int start = Math.Clamp(center - YinIntegrationLen / 2, 0, Math.Max(0, InputWindowSamples16k - (YinIntegrationLen + YinMaxLag + 2)));
-            _swiftRawF0[r] = EstimateSingleFrameYin16k(_cvInputF32.AsSpan(start));
+            _swiftRawF0[r] = EstimateSingleFrameYin16k(_cvInputF32.AsSpan(start, InputWindowSamples16k - start));
         }
 
-        for (int r = 0; r < RvcFrames; r++)
+        for (int r = 0; r < targetRvcFrames; r++)
         {
             double curr = _swiftRawF0[r];
-            if (curr <= 0.0 || r == 0 || r == RvcFrames - 1)
+            if (curr <= 0.0 || r == 0 || r == targetRvcFrames - 1)
             {
-                _f0ContourHz[r] = curr;
+                _cvF0ContourHz[r] = curr;
             }
             else
             {
                 double prev = _swiftRawF0[r - 1];
                 double next = _swiftRawF0[r + 1];
-                _f0ContourHz[r] = (prev > 0.0 && next > 0.0) ? Median3(prev, curr, next) : curr;
+                _cvF0ContourHz[r] = (prev > 0.0 && next > 0.0) ? Median3(prev, curr, next) : curr;
             }
         }
     }
@@ -900,11 +1190,34 @@ public sealed class RvcOnnxPipeline : IDisposable
         return f0 is >= 50.0 and <= 900.0 ? f0 : 0.0;
     }
 
-    private void FillGaussianNoise()
+    private void UpdateSlidingGaussianNoise(int hopRvcFrames)
     {
-        int total = _rndF32.Length;
-        int i = 0;
-        while (i < total)
+        int activeFrames = RvcFrames;
+        if (!_rndInitialized || hopRvcFrames <= 0 || hopRvcFrames >= activeFrames)
+        {
+            FillGaussianRange(0, _rvcRndChannels * activeFrames);
+            _rndInitialized = true;
+            return;
+        }
+
+        int keep = activeFrames - hopRvcFrames;
+        for (int c = 0; c < _rvcRndChannels; c++)
+        {
+            int rowBase = c * activeFrames;
+            Array.Copy(_rndF32, rowBase + hopRvcFrames, _rndF32, rowBase, keep);
+            if (_rvcRndIsFp16)
+            {
+                Array.Copy(_rndF16, rowBase + hopRvcFrames, _rndF16, rowBase, keep);
+            }
+            FillGaussianRange(rowBase + keep, hopRvcFrames);
+        }
+    }
+
+    private void FillGaussianRange(int startIndex, int count)
+    {
+        int end = startIndex + count;
+        int i = startIndex;
+        while (i < end)
         {
             float u1 = Math.Max(NextUniform01(), 1e-7f);
             float u2 = NextUniform01();
@@ -916,7 +1229,7 @@ public sealed class RvcOnnxPipeline : IDisposable
             if (_rvcRndIsFp16) _rndF16[i] = FloatToFp16(g0);
             i++;
 
-            if (i < total)
+            if (i < end)
             {
                 float g1 = mag * MathF.Sin(theta);
                 _rndF32[i] = g1;

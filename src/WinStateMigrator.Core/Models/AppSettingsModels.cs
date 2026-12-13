@@ -14,6 +14,7 @@ public sealed record AppSettings
     // 1. Startup & Window
     public bool LaunchWithWindows { get; init; } = false;
     public bool StartMinimizedOnBoot { get; init; } = false;
+    public bool RunHeadlessTrayOnStartup { get; init; } = true;
     public string DefaultStartupSectionKey { get; init; } = CategoryMapper.Gaming;
     public bool ShowTerminalOnStartup { get; init; } = true;
     public int MaxTerminalLines { get; init; } = 600;
@@ -32,11 +33,17 @@ public sealed record AppSettings
     public bool AutoScanDriversAndRgbOnTabOpen { get; init; } = true;
     public bool CreateRestorePointBeforeDrivers { get; init; } = true;
     public bool ApplyStartupRgbProfile { get; init; } = false;
+    public bool ApplySavedRgbZoneSizesOnLaunch { get; init; } = true;
     public string StartupRgbProfileName { get; init; } = string.Empty;
     public bool AutoStartAioLcdOnLaunch { get; init; } = false;
+    public string StartupAioLcdPresetId { get; init; } = string.Empty;
+    public string StartupAioLcdPresetName { get; init; } = string.Empty;
     public string DefaultAioLcdMediaPath { get; init; } = string.Empty;
     public int AioLcdRefreshIntervalMs { get; init; } = 450;
     public bool UseFahrenheitTemps { get; init; } = false;
+
+    // 5. File Explorer Preferences
+    public bool ExplorerShowHiddenItems { get; init; } = true;
 }
 
 public sealed record GitHubReleaseCheckResult(

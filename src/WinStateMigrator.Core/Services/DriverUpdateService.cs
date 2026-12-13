@@ -60,9 +60,13 @@ public sealed class DriverUpdateService
         try
         {
             using var cpuSearcher = new ManagementObjectSearcher("SELECT Name FROM Win32_Processor");
-            foreach (ManagementObject obj in cpuSearcher.Get())
+            using var cpuResults = cpuSearcher.Get();
+            foreach (ManagementObject obj in cpuResults)
             {
-                cpu = obj["Name"]?.ToString()?.Trim() ?? cpu;
+                using (obj)
+                {
+                    cpu = obj["Name"]?.ToString()?.Trim() ?? cpu;
+                }
                 break;
             }
         }
@@ -71,10 +75,14 @@ public sealed class DriverUpdateService
         try
         {
             using var mbSearcher = new ManagementObjectSearcher("SELECT Manufacturer, Product FROM Win32_BaseBoard");
-            foreach (ManagementObject obj in mbSearcher.Get())
+            using var mbResults = mbSearcher.Get();
+            foreach (ManagementObject obj in mbResults)
             {
-                mbVendor = obj["Manufacturer"]?.ToString()?.Trim() ?? mbVendor;
-                mbModel = obj["Product"]?.ToString()?.Trim() ?? mbModel;
+                using (obj)
+                {
+                    mbVendor = obj["Manufacturer"]?.ToString()?.Trim() ?? mbVendor;
+                    mbModel = obj["Product"]?.ToString()?.Trim() ?? mbModel;
+                }
                 break;
             }
         }
@@ -83,9 +91,13 @@ public sealed class DriverUpdateService
         try
         {
             using var biosSearcher = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion FROM Win32_BIOS");
-            foreach (ManagementObject obj in biosSearcher.Get())
+            using var biosResults = biosSearcher.Get();
+            foreach (ManagementObject obj in biosResults)
             {
-                bios = obj["SMBIOSBIOSVersion"]?.ToString()?.Trim() ?? bios;
+                using (obj)
+                {
+                    bios = obj["SMBIOSBIOSVersion"]?.ToString()?.Trim() ?? bios;
+                }
                 break;
             }
         }
@@ -94,24 +106,28 @@ public sealed class DriverUpdateService
         try
         {
             using var gpuSearcher = new ManagementObjectSearcher("SELECT Name, DriverVersion FROM Win32_VideoController");
-            foreach (ManagementObject obj in gpuSearcher.Get())
+            using var gpuResults = gpuSearcher.Get();
+            foreach (ManagementObject obj in gpuResults)
             {
-                var name = obj["Name"]?.ToString()?.Trim() ?? string.Empty;
-                if (string.IsNullOrWhiteSpace(name)) continue;
-                if (name.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
-                    name.Contains("Remote", StringComparison.OrdinalIgnoreCase))
+                using (obj)
                 {
-                    continue;
-                }
+                    var name = obj["Name"]?.ToString()?.Trim() ?? string.Empty;
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    if (name.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("Remote", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
 
-                gpu = name;
-                gpuVer = obj["DriverVersion"]?.ToString()?.Trim() ?? string.Empty;
-                if (name.Contains("Radeon", StringComparison.OrdinalIgnoreCase) ||
-                    name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
-                    name.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
-                    name.Contains("Arc", StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
+                    gpu = name;
+                    gpuVer = obj["DriverVersion"]?.ToString()?.Trim() ?? string.Empty;
+                    if (name.Contains("Radeon", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("Arc", StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -140,14 +156,18 @@ public sealed class DriverUpdateService
         try
         {
             using var entitySearcher = new ManagementObjectSearcher("SELECT DeviceID, Name, ConfigManagerErrorCode FROM Win32_PnPEntity");
-            foreach (ManagementObject ent in entitySearcher.Get())
+            using var entityResults = entitySearcher.Get();
+            foreach (ManagementObject ent in entityResults)
             {
-                var id = ent["DeviceID"]?.ToString();
-                if (string.IsNullOrWhiteSpace(id)) continue;
-                uint err = 0;
-                if (ent["ConfigManagerErrorCode"] is uint u) err = u;
-                var name = ent["Name"]?.ToString() ?? string.Empty;
-                errorByDeviceId[id] = (err, name);
+                using (ent)
+                {
+                    var id = ent["DeviceID"]?.ToString();
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    uint err = 0;
+                    if (ent["ConfigManagerErrorCode"] is uint u) err = u;
+                    var name = ent["Name"]?.ToString() ?? string.Empty;
+                    errorByDeviceId[id] = (err, name);
+                }
             }
         }
         catch { }
@@ -160,34 +180,38 @@ public sealed class DriverUpdateService
         {
             using var driverSearcher = new ManagementObjectSearcher(
                 "SELECT DeviceID, HardWareID, CompatID, DeviceName, DeviceClass, Manufacturer, DriverProviderName, DriverVersion, DriverDate, IsSigned FROM Win32_PnPSignedDriver");
+            using var driverResults = driverSearcher.Get();
 
-            foreach (ManagementObject drv in driverSearcher.Get())
+            foreach (ManagementObject drv in driverResults)
             {
-                var deviceId = drv["DeviceID"]?.ToString()?.Trim() ?? string.Empty;
-                var hwId = drv["HardWareID"]?.ToString()?.Trim() ?? string.Empty;
-                var compatId = drv["CompatID"]?.ToString()?.Trim() ?? string.Empty;
-                var deviceName = drv["DeviceName"]?.ToString()?.Trim() ?? string.Empty;
-                var deviceClass = drv["DeviceClass"]?.ToString()?.Trim() ?? string.Empty;
-                var manufacturer = drv["Manufacturer"]?.ToString()?.Trim() ?? string.Empty;
-                var provider = drv["DriverProviderName"]?.ToString()?.Trim() ?? string.Empty;
-                var version = drv["DriverVersion"]?.ToString()?.Trim() ?? string.Empty;
-                var parsedDate = ParseWmiDate(drv["DriverDate"]?.ToString());
-                var isSigned = drv["IsSigned"] is not bool b || b;
-
-                if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(deviceName))
+                using (drv)
                 {
-                    continue;
-                }
+                    var deviceId = drv["DeviceID"]?.ToString()?.Trim() ?? string.Empty;
+                    var hwId = drv["HardWareID"]?.ToString()?.Trim() ?? string.Empty;
+                    var compatId = drv["CompatID"]?.ToString()?.Trim() ?? string.Empty;
+                    var deviceName = drv["DeviceName"]?.ToString()?.Trim() ?? string.Empty;
+                    var deviceClass = drv["DeviceClass"]?.ToString()?.Trim() ?? string.Empty;
+                    var manufacturer = drv["Manufacturer"]?.ToString()?.Trim() ?? string.Empty;
+                    var provider = drv["DriverProviderName"]?.ToString()?.Trim() ?? string.Empty;
+                    var version = drv["DriverVersion"]?.ToString()?.Trim() ?? string.Empty;
+                    var parsedDate = ParseWmiDate(drv["DriverDate"]?.ToString());
+                    var isSigned = drv["IsSigned"] is not bool b || b;
 
-                rawDrivers.Add((deviceId, hwId, compatId, deviceName, deviceClass, manufacturer, provider, version, parsedDate, isSigned));
+                    if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(deviceName))
+                    {
+                        continue;
+                    }
 
-                if (!string.IsNullOrWhiteSpace(hwId) && !string.IsNullOrWhiteSpace(version))
-                {
-                    byHwId[hwId] = (version, parsedDate, deviceName);
-                }
-                if (!string.IsNullOrWhiteSpace(compatId) && !string.IsNullOrWhiteSpace(version) && !byHwId.ContainsKey(compatId))
-                {
-                    byHwId[compatId] = (version, parsedDate, deviceName);
+                    rawDrivers.Add((deviceId, hwId, compatId, deviceName, deviceClass, manufacturer, provider, version, parsedDate, isSigned));
+
+                    if (!string.IsNullOrWhiteSpace(hwId) && !string.IsNullOrWhiteSpace(version))
+                    {
+                        byHwId[hwId] = (version, parsedDate, deviceName);
+                    }
+                    if (!string.IsNullOrWhiteSpace(compatId) && !string.IsNullOrWhiteSpace(version) && !byHwId.ContainsKey(compatId))
+                    {
+                        byHwId[compatId] = (version, parsedDate, deviceName);
+                    }
                 }
             }
         }
@@ -601,8 +625,8 @@ public sealed class DriverUpdateService
         if (createRestorePoint)
         {
             progress?.Report("Creating pre-update System Restore Point...");
-            LiveTerminalBus.Command("powershell.exe Checkpoint-Computer -Description 'WinState Migrator — Pre-Driver Update'");
-            await TryCreateSystemRestorePointAsync("WinState Migrator — Pre-Driver Update", cancellationToken);
+            LiveTerminalBus.Command("powershell.exe Checkpoint-Computer -Description 'WAOM — Pre-Driver Update'");
+            await TryCreateSystemRestorePointAsync("WAOM — Pre-Driver Update", cancellationToken);
             LiveTerminalBus.Success("Pre-update System Restore Point step completed.");
         }
 

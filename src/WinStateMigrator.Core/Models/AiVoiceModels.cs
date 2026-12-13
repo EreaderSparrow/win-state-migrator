@@ -7,6 +7,13 @@ public enum AiComputeBackend
     CpuOnly
 }
 
+public enum AiVoiceStreamingMethod
+{
+    MethodA_LowLatencySola = 0,
+    MethodB_LookaheadContextHd = 1,
+    MethodC_HybridConsonantExpander = 2
+}
+
 public sealed record DxgiGpuAdapterInfo(
     int DeviceId,
     string Name,
@@ -60,7 +67,10 @@ public sealed record AiVoiceEngineDiagnostics(
     string ActiveDeviceName,
     double LastInferenceMs,
     double HopBudgetMs,
-    int OutputSampleRateHz);
+    int OutputSampleRateHz)
+{
+    public AiVoiceStreamingMethod StreamingMethod { get; init; } = AiVoiceStreamingMethod.MethodA_LowLatencySola;
+}
 
 public sealed record AiVoiceModelValidationResult(
     bool IsValid,

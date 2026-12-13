@@ -151,7 +151,8 @@ public sealed class VoiceDspProcessor : ISampleProvider
         var samplesRead = _source.Read(buffer, offset, count);
         if (samplesRead <= 0)
         {
-            _peakLevel *= 0.85f;
+            float decayed = _peakLevel * 0.85f;
+            _peakLevel = decayed < 1e-4f ? 0.0f : decayed;
             return samplesRead;
         }
 
@@ -379,7 +380,8 @@ public sealed class VoiceDspProcessor : ISampleProvider
             }
         }
 
-        _peakLevel = Math.Max(blockMax, _peakLevel * 0.78f);
+        float decayedPeak = Math.Max(blockMax, _peakLevel * 0.78f);
+        _peakLevel = decayedPeak < 1e-4f ? 0.0f : decayedPeak;
         return samplesRead;
     }
 
@@ -693,12 +695,17 @@ public sealed class VoiceDspProcessor : ISampleProvider
     {
         private readonly ISampleProvider _source;
         private readonly int _srcChannels;
+        private readonly float _envelopeDecay;
         private float[] _srcBuffer = new float[4096];
+        private float _leftPeakEnv;
+        private float _rightPeakEnv;
 
         public CenteredStereoSampleProvider(ISampleProvider source)
         {
             _source = source;
             _srcChannels = Math.Max(1, source.WaveFormat.Channels);
+            float tauSamples = Math.Max(1.0f, source.WaveFormat.SampleRate * 1.0f);
+            _envelopeDecay = MathF.Exp(-1.0f / tauSamples);
             WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(source.WaveFormat.SampleRate, 2);
         }
 
@@ -729,11 +736,24 @@ public sealed class VoiceDspProcessor : ISampleProvider
 
                 if (_srcChannels >= 2)
                 {
-                    if (Math.Abs(right) < 0.00015f && Math.Abs(left) > 0.0008f)
+                    float absL = MathF.Abs(left);
+                    float absR = MathF.Abs(right);
+
+                    _leftPeakEnv = Math.Max(absL, _leftPeakEnv * _envelopeDecay);
+                    _rightPeakEnv = Math.Max(absR, _rightPeakEnv * _envelopeDecay);
+                    if (_leftPeakEnv < 1e-6f) _leftPeakEnv = 0f;
+                    if (_rightPeakEnv < 1e-6f) _rightPeakEnv = 0f;
+
+                    // Single-channel XLR mic detection using rolling ~1s L/R peak envelope:
+                    // keeps quiet natural speech and zero-crossings centered at full 0 dB mono
+                    // instead of suffering a -6 dB drop when averaging with an empty second channel.
+                    if (_leftPeakEnv > 0.0003f &&
+                        (_rightPeakEnv < 0.00015f || (_leftPeakEnv > _rightPeakEnv * 10.0f && _rightPeakEnv < 0.005f)))
                     {
                         right = left;
                     }
-                    else if (Math.Abs(left) < 0.00015f && Math.Abs(right) > 0.0008f)
+                    else if (_rightPeakEnv > 0.0003f &&
+                             (_leftPeakEnv < 0.00015f || (_rightPeakEnv > _leftPeakEnv * 10.0f && _leftPeakEnv < 0.005f)))
                     {
                         left = right;
                     }

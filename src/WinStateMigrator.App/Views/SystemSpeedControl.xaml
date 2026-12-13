@@ -1,7 +1,8 @@
 <UserControl x:Class="WinStateMigrator.App.Views.SystemSpeedControl"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vm="clr-namespace:WinStateMigrator.App.ViewModels">
+             xmlns:vm="clr-namespace:WinStateMigrator.App.ViewModels"
+             PreviewKeyDown="UserControl_PreviewKeyDown">
     <TabControl Background="#161A23" BorderBrush="#2D3444">
 
         <!-- =================================================================== -->
@@ -76,38 +77,393 @@
         </TabItem>
 
         <!-- =================================================================== -->
-        <!-- TAB 2: STARTUP APPS MANAGER                                         -->
+        <!-- TAB 2: STARTUP APPS MANAGER (Task Manager Parity)                   -->
         <!-- =================================================================== -->
-        <TabItem Header="  Startup Apps Manager  ">
+        <TabItem x:Name="StartupTabItem" Header="  Startup Apps Manager  ">
             <Grid Margin="12">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="14,10" Margin="0,0,0,10">
+                <!-- Top Toolbar Card -->
+                <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="14,11" Margin="0,0,0,10">
                     <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{Binding StartupStatusText}" Foreground="{StaticResource AccentTextBrush}" FontSize="12.5" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
-                        <Button Grid.Column="1" Content="Refresh Startup Apps" Command="{Binding RefreshStartupAppsCommand}" Background="#2563EB" Foreground="#FFFFFF" BorderBrush="#3B82F6" FontWeight="SemiBold" Padding="14,7" />
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Row 0: Status + Primary Scan / Add Actions -->
+                        <Grid Grid.Row="0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="{Binding StartupStatusText}"
+                                       Foreground="{StaticResource AccentTextBrush}"
+                                       FontSize="12.5"
+                                       VerticalAlignment="Center"
+                                       TextWrapping="Wrap"
+                                       Margin="0,0,14,0" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="Scan / Refresh"
+                                        Command="{Binding RefreshStartupAppsCommand}"
+                                        Background="#252A36"
+                                        Foreground="#F3F4F6"
+                                        BorderBrush="#3B4458"
+                                        FontWeight="SemiBold"
+                                        Padding="14,7"
+                                        Margin="0,0,8,0"
+                                        ToolTip="Rescan Registry, UWP / Store, Startup Folders, and Logon Scheduled Tasks (F5)" />
+                                <Button Content="+ Add Startup Entry"
+                                        Command="{Binding AddStartupEntryCommand}"
+                                        Background="#2563EB"
+                                        Foreground="#FFFFFF"
+                                        BorderBrush="#3B82F6"
+                                        FontWeight="SemiBold"
+                                        Padding="14,7"
+                                        ToolTip="Register a new executable or script to run at Windows startup (Ctrl+N)" />
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Row 1: Search, Source Filter & Selected-Item Actions -->
+                        <Grid Grid.Row="1" Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Search Box with Placeholder -->
+                            <Grid Grid.Column="0" Margin="0,0,6,0">
+                                <TextBox x:Name="StartupSearchBox"
+                                         Text="{Binding StartupSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                         KeyDown="StartupSearchBox_KeyDown"
+                                         Background="#141822"
+                                         BorderBrush="#333A4B"
+                                         Foreground="#F3F4F6"
+                                         CaretBrush="#F3F4F6"
+                                         FontSize="12"
+                                         Padding="8,5"
+                                         VerticalContentAlignment="Center"
+                                         ToolTip="Search name, publisher, source, scope, or command path (Ctrl+F)" />
+                                <TextBlock Text="Search name, publisher, path..."
+                                           IsHitTestVisible="False"
+                                           VerticalAlignment="Center"
+                                           Margin="10,0,0,0"
+                                           Foreground="#6B7280"
+                                           FontSize="12">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=StartupSearchBox}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+
+                            <Button Grid.Column="1"
+                                    Content="✕"
+                                    Command="{Binding ClearStartupSearchCommand}"
+                                    Background="#252A36"
+                                    Foreground="#D1D5DB"
+                                    BorderBrush="#333A4B"
+                                    FontSize="11.5"
+                                    Padding="10,5"
+                                    Margin="0,0,8,0"
+                                    ToolTip="Clear search text and reset filter to All Sources" />
+
+                            <ComboBox Grid.Column="2"
+                                      ItemsSource="{x:Static vm:SystemSpeedViewModel.StartupSourceFilters}"
+                                      SelectedItem="{Binding SelectedStartupSourceFilter, Mode=TwoWay}"
+                                      MinWidth="152"
+                                      FontSize="12"
+                                      Margin="0,0,10,0"
+                                      VerticalContentAlignment="Center"
+                                      ToolTip="Filter startup entries by source type or enabled state" />
+
+                            <Button Grid.Column="3"
+                                    Content="Open Location"
+                                    Command="{Binding OpenFileLocationCommand}"
+                                    Background="#252A36"
+                                    Foreground="#F3F4F6"
+                                    BorderBrush="#3B4458"
+                                    FontSize="12"
+                                    Padding="12,6"
+                                    Margin="0,0,6,0"
+                                    ToolTip="Open the target executable, shortcut, or app package folder in File Explorer (Ctrl+L)" />
+
+                            <Button Grid.Column="4"
+                                    Content="Properties"
+                                    Command="{Binding OpenFilePropertiesCommand}"
+                                    Background="#252A36"
+                                    Foreground="#F3F4F6"
+                                    BorderBrush="#3B4458"
+                                    FontSize="12"
+                                    Padding="12,6"
+                                    ToolTip="Open the native Windows Properties dialog for the selected startup target (Alt+Enter)" />
+                        </Grid>
+
+                        <!-- Row 2: Summary Counter -->
+                        <TextBlock Grid.Row="2"
+                                   Text="{Binding StartupSummaryText}"
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="11.5"
+                                   Margin="2,8,0,0" />
                     </Grid>
                 </Border>
 
+                <!-- Startup Entries DataGrid -->
                 <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="8">
-                    <DataGrid ItemsSource="{Binding StartupApps}"
+                    <DataGrid x:Name="StartupAppsDataGrid"
+                              ItemsSource="{Binding StartupApps}"
+                              SelectedItem="{Binding SelectedStartupApp, Mode=TwoWay}"
                               AutoGenerateColumns="False"
+                              CanUserAddRows="False"
+                              CanUserDeleteRows="False"
+                              CanUserSortColumns="True"
+                              SelectionMode="Single"
+                              SelectionUnit="FullRow"
                               HeadersVisibility="Column"
                               GridLinesVisibility="Horizontal"
-                              FontSize="12">
+                              HorizontalGridLinesBrush="#232938"
+                              RowHeaderWidth="0"
+                              Background="#141822"
+                              RowBackground="#181D29"
+                              AlternatingRowBackground="#1C2230"
+                              Foreground="#E5E7EB"
+                              BorderBrush="#2D3444"
+                              BorderThickness="1"
+                              FontSize="12"
+                              PreviewMouseRightButtonDown="StartupAppsDataGrid_PreviewMouseRightButtonDown"
+                              PreviewKeyDown="StartupAppsDataGrid_PreviewKeyDown">
+                        <DataGrid.InputBindings>
+                            <KeyBinding Key="F5" Command="{Binding RefreshStartupAppsCommand}" />
+                            <KeyBinding Key="Delete" Command="{Binding DeleteStartupEntryCommand}" />
+                            <KeyBinding Modifiers="Alt" Key="Return" Command="{Binding OpenFilePropertiesCommand}" />
+                            <KeyBinding Modifiers="Ctrl" Key="C" Command="{Binding CopyStartupCommandPathCommand}" />
+                            <KeyBinding Modifiers="Ctrl" Key="L" Command="{Binding OpenFileLocationCommand}" />
+                            <KeyBinding Modifiers="Ctrl" Key="N" Command="{Binding AddStartupEntryCommand}" />
+                        </DataGrid.InputBindings>
+
+                        <DataGrid.ColumnHeaderStyle>
+                            <Style TargetType="DataGridColumnHeader">
+                                <Setter Property="Background" Value="#1B202C" />
+                                <Setter Property="Foreground" Value="#D1D5DB" />
+                                <Setter Property="BorderBrush" Value="#2D3444" />
+                                <Setter Property="BorderThickness" Value="0,0,1,1" />
+                                <Setter Property="Padding" Value="8,7" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                                <Setter Property="FontSize" Value="11.5" />
+                            </Style>
+                        </DataGrid.ColumnHeaderStyle>
+
+                        <DataGrid.CellStyle>
+                            <Style TargetType="DataGridCell">
+                                <Setter Property="BorderThickness" Value="0" />
+                                <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                                <Setter Property="Background" Value="Transparent" />
+                                <Setter Property="Padding" Value="4,5" />
+                                <Style.Triggers>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter Property="Background" Value="Transparent" />
+                                        <Setter Property="Foreground" Value="#F9FAFB" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DataGrid.CellStyle>
+
+                        <DataGrid.RowStyle>
+                            <Style TargetType="DataGridRow">
+                                <Setter Property="Tag" Value="{Binding DataContext, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                <Setter Property="MinHeight" Value="32" />
+                                <Setter Property="ContextMenu">
+                                    <Setter.Value>
+                                        <ContextMenu Background="#1D212A"
+                                                     BorderBrush="#333A4B"
+                                                     BorderThickness="1"
+                                                     Foreground="#F3F4F6">
+                                            <MenuItem Header="{Binding PlacementTarget.DataContext.ToggleMenuHeader, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      Command="{Binding PlacementTarget.Tag.ToggleStartupItemCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                            <MenuItem Header="Open File Location"
+                                                      Command="{Binding PlacementTarget.Tag.OpenFileLocationCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                            <MenuItem Header="Properties"
+                                                      Command="{Binding PlacementTarget.Tag.OpenFilePropertiesCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                            <MenuItem Header="Copy Command"
+                                                      Command="{Binding PlacementTarget.Tag.CopyStartupCommandPathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                            <Separator Background="#333A4B" />
+                                            <MenuItem Header="Add New Startup Entry..."
+                                                      Command="{Binding PlacementTarget.Tag.AddStartupEntryCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                            <MenuItem Header="Remove Startup Entry..."
+                                                      Command="{Binding PlacementTarget.Tag.DeleteStartupEntryCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                        </ContextMenu>
+                                    </Setter.Value>
+                                </Setter>
+                                <Style.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter Property="Background" Value="#212838" />
+                                    </Trigger>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter Property="Background" Value="#24324D" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DataGrid.RowStyle>
+
                         <DataGrid.Columns>
-                            <DataGridCheckBoxColumn Header="Enabled" Binding="{Binding IsEnabled, UpdateSourceTrigger=PropertyChanged}" Width="72" />
-                            <DataGridTextColumn Header="App Name" Binding="{Binding Name}" IsReadOnly="True" Width="210" />
-                            <DataGridTextColumn Header="Status" Binding="{Binding StatusLabel}" IsReadOnly="True" Width="85" />
-                            <DataGridTextColumn Header="Scope" Binding="{Binding Scope}" IsReadOnly="True" Width="115" />
-                            <DataGridTextColumn Header="Startup Command / Path" Binding="{Binding Command}" IsReadOnly="True" Width="*" />
+                            <!-- 1. Enabled CheckBox -->
+                            <DataGridTemplateColumn Header="Enabled" Width="68" SortMemberPath="IsEnabled">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate DataType="{x:Type vm:StartupAppItemViewModel}">
+                                        <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  IsEnabled="{Binding CanToggle}"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center">
+                                            <CheckBox.Style>
+                                                <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                                    <Setter Property="ToolTip" Value="Toggle startup launch on or off" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding CanToggle}" Value="False">
+                                                            <Setter Property="Opacity" Value="0.35" />
+                                                            <Setter Property="ToolTip" Value="Managed by Group Policy (cannot be toggled)" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </CheckBox.Style>
+                                        </CheckBox>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <!-- 2. App Name -->
+                            <DataGridTemplateColumn Header="App Name" Width="215" IsReadOnly="True" SortMemberPath="Name">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate DataType="{x:Type vm:StartupAppItemViewModel}">
+                                        <TextBlock Text="{Binding Name}"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="#F3F4F6"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"
+                                                   Margin="6,0"
+                                                   ToolTip="{Binding LocationTooltip}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <!-- 3. Publisher -->
+                            <DataGridTextColumn Header="Publisher" Binding="{Binding Publisher}" IsReadOnly="True" Width="170">
+                                <DataGridTextColumn.ElementStyle>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="#D1D5DB" />
+                                        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                                        <Setter Property="VerticalAlignment" Value="Center" />
+                                        <Setter Property="Margin" Value="6,0" />
+                                        <Setter Property="ToolTip" Value="{Binding Publisher}" />
+                                    </Style>
+                                </DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
+
+                            <!-- 4. Source Badge -->
+                            <DataGridTemplateColumn Header="Source" Width="120" IsReadOnly="True" SortMemberPath="SourceBadge">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate DataType="{x:Type vm:StartupAppItemViewModel}">
+                                        <Border Background="{Binding SourceBadgeBgHex}"
+                                                CornerRadius="10"
+                                                Padding="8,2"
+                                                HorizontalAlignment="Left"
+                                                VerticalAlignment="Center"
+                                                Margin="6,0">
+                                            <TextBlock Text="{Binding SourceBadge}"
+                                                       Foreground="{Binding SourceBadgeFgHex}"
+                                                       FontSize="10.5"
+                                                       FontWeight="SemiBold" />
+                                        </Border>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <!-- 5. Status -->
+                            <DataGridTemplateColumn Header="Status" Width="100" IsReadOnly="True" SortMemberPath="StatusLabel">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate DataType="{x:Type vm:StartupAppItemViewModel}">
+                                        <TextBlock Text="{Binding StatusLabel}"
+                                                   FontWeight="SemiBold"
+                                                   VerticalAlignment="Center"
+                                                   Margin="6,0">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="#9CA3AF" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsEnabled}" Value="True">
+                                                            <Setter Property="Foreground" Value="#34D399" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding IsPolicyLocked}" Value="True">
+                                                            <Setter Property="Foreground" Value="#FBBF24" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <!-- 6. Scope (+ Admin tag if RequiresAdmin) -->
+                            <DataGridTemplateColumn Header="Scope" Width="145" IsReadOnly="True" SortMemberPath="Scope">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate DataType="{x:Type vm:StartupAppItemViewModel}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0">
+                                            <TextBlock Text="{Binding Scope}"
+                                                       Foreground="#D1D5DB"
+                                                       VerticalAlignment="Center" />
+                                            <Border Background="#3B2322"
+                                                    BorderBrush="#7F1D1D"
+                                                    BorderThickness="1"
+                                                    CornerRadius="4"
+                                                    Padding="5,1"
+                                                    Margin="6,0,0,0"
+                                                    VerticalAlignment="Center"
+                                                    Visibility="{Binding RequiresAdmin, Converter={StaticResource BoolToVis}}"
+                                                    ToolTip="Modifying this machine-wide entry requires Administrator privileges">
+                                                <TextBlock Text="Admin"
+                                                           FontSize="9.5"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="#FCA5A5" />
+                                            </Border>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <!-- 7. Command / Target Path -->
+                            <DataGridTemplateColumn Header="Command / Target Path" Width="*" IsReadOnly="True" SortMemberPath="Command">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate DataType="{x:Type vm:StartupAppItemViewModel}">
+                                        <TextBlock Text="{Binding Command}"
+                                                   FontFamily="Cascadia Mono, Consolas"
+                                                   FontSize="11"
+                                                   Foreground="#9CA3AF"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"
+                                                   Margin="6,0"
+                                                   ToolTip="{Binding Command}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                         </DataGrid.Columns>
                     </DataGrid>
                 </Border>

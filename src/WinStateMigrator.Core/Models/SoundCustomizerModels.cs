@@ -81,8 +81,9 @@ public sealed record MicTuningProfile(
     bool UseAiVoiceChanger = false,
     string? SelectedAiVoiceId = null,
     double AiPitchShiftSemitones = 12.0,
-    double AiNoiseGateDb = -46.0,
-    AiComputeBackend AiComputePreference = AiComputeBackend.AutoGpu)
+    double AiNoiseGateDb = -52.0,
+    AiComputeBackend AiComputePreference = AiComputeBackend.AutoGpu,
+    AiVoiceStreamingMethod AiStreamingMethod = AiVoiceStreamingMethod.MethodA_LowLatencySola)
 {
     public static MicTuningProfile CreateDefault(string endpointGuid, string deviceName) => new(
         EndpointGuid: endpointGuid,
@@ -105,8 +106,9 @@ public sealed record MicTuningProfile(
         UseAiVoiceChanger: false,
         SelectedAiVoiceId: null,
         AiPitchShiftSemitones: 12.0,
-        AiNoiseGateDb: -46.0,
-        AiComputePreference: AiComputeBackend.AutoGpu);
+        AiNoiseGateDb: -52.0,
+        AiComputePreference: AiComputeBackend.AutoGpu,
+        AiStreamingMethod: AiVoiceStreamingMethod.MethodA_LowLatencySola);
 }
 
 public sealed record VirtualLoopbackPair(

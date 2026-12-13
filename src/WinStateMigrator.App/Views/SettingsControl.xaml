@@ -59,10 +59,13 @@
                         <TextBlock Text="Startup, Elevation &amp; Interface" FontWeight="SemiBold" FontSize="14.5" Foreground="#F9FAFB" VerticalAlignment="Center" />
                     </DockPanel>
 
-                    <CheckBox Content="Launch WinState Migrator automatically when Windows starts (Admin Task Scheduler — no UAC popup at boot)"
+                    <CheckBox Content="Launch WAOM automatically when Windows starts (Admin Task Scheduler — no UAC popup at boot)"
                               IsChecked="{Binding LaunchWithWindows}"
                               Margin="0,0,0,8" />
-                    <CheckBox Content="Start minimized to taskbar when launched automatically with Windows"
+                    <CheckBox Content="Run RGB &amp; AIO LCD startup profiles silently in background system tray (~40 MB RAM — no main window needed at boot)"
+                              IsChecked="{Binding RunHeadlessTrayOnStartup}"
+                              Margin="0,0,0,8" />
+                    <CheckBox Content="Start minimized to taskbar if opening full window at Windows boot"
                               IsChecked="{Binding StartMinimizedOnBoot}"
                               Margin="0,0,0,8" />
                     <CheckBox Content="Show bottom Live Terminal Output console drawer on startup"
@@ -101,21 +104,29 @@
                               Margin="0,0,0,8" />
 
                     <WrapPanel Orientation="Horizontal" Margin="0,2,0,8">
-                        <CheckBox Content="Auto-apply saved RGB profile on app launch:"
+                        <CheckBox Content="Auto-apply saved RGB profile on launch:"
                                   IsChecked="{Binding ApplyStartupRgbProfile}"
                                   VerticalAlignment="Center"
                                   Margin="0,0,10,0" />
                         <ComboBox ItemsSource="{Binding RgbProfileNames}"
                                   SelectedItem="{Binding SelectedStartupRgbProfileName}"
-                                  MinWidth="210" />
+                                  MinWidth="220" />
                     </WrapPanel>
 
-                    <CheckBox Content="Auto-connect &amp; stream live telemetry / GIF to AIO Watercooler LCD on app launch"
-                              IsChecked="{Binding AutoStartAioLcdOnLaunch}"
-                              Margin="0,0,0,10" />
+                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
+                        <CheckBox Content="Auto-start AIO Watercooler LCD profile on launch:"
+                                  IsChecked="{Binding AutoStartAioLcdOnLaunch}"
+                                  VerticalAlignment="Center"
+                                  Margin="0,0,10,0" />
+                        <ComboBox ItemsSource="{Binding AioLcdPresetChoices}"
+                                  SelectedItem="{Binding SelectedStartupAioLcdPreset}"
+                                  DisplayMemberPath="Label"
+                                  MinWidth="240"
+                                  ToolTip="Choose which AIO LCD Layout Profile loads automatically on app or Windows startup" />
+                    </WrapPanel>
 
                     <DockPanel Margin="0,0,0,12">
-                        <TextBlock DockPanel.Dock="Left" Text="Default AIO LCD GIF / Image:" Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <TextBlock DockPanel.Dock="Left" Text="Fallback AIO LCD GIF / Image (if profile has none):" Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
                         <Button DockPanel.Dock="Right" Content="Clear" Command="{Binding ClearDefaultLcdMediaCommand}" Background="#252C3B" BorderBrush="#4B5563" Padding="10,5" Margin="6,0,0,0" />
                         <Button DockPanel.Dock="Right" Content="Browse..." Command="{Binding BrowseDefaultLcdMediaCommand}" Background="#252C3B" BorderBrush="#4B5563" Padding="12,5" Margin="8,0,0,0" />
                         <TextBox Text="{Binding DefaultAioLcdMediaPath, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" />

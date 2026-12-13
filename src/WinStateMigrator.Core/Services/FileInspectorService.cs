@@ -16,7 +16,10 @@ public sealed record FileSystemEntryInfo(
     string WinAttrs,
     long SizeBytes,
     DateTimeOffset LastWriteUtc,
-    string Extension);
+    string Extension,
+    FileAttributes Attributes = FileAttributes.Normal,
+    bool IsSystem = false,
+    bool IsReadOnly = false);
 
 public sealed record FilePreviewResult(
     string FullPath,
@@ -47,7 +50,7 @@ public static class FileInspectorService
         CancellationToken cancellationToken = default)
     {
         var results = new List<FileSystemEntryInfo>();
-        if (!Directory.Exists(directoryPath))
+        if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
         {
             return results;
         }
@@ -65,8 +68,11 @@ public static class FileInspectorService
                 UnixMode: "drwxr-xr-x",
                 WinAttrs: "D---",
                 SizeBytes: 0,
-                LastWriteUtc: dirInfo.Parent.LastWriteTimeUtc,
-                Extension: string.Empty));
+                LastWriteUtc: SafeGetLastWriteUtc(dirInfo.Parent),
+                Extension: string.Empty,
+                Attributes: FileAttributes.Directory,
+                IsSystem: false,
+                IsReadOnly: false));
         }
 
         var enumOpts = new EnumerationOptions
@@ -84,66 +90,116 @@ public static class FileInspectorService
             foreach (var subDir in dirInfo.EnumerateDirectories("*", enumOpts))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var isHidden = (subDir.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0 ||
-                               subDir.Name.StartsWith('.');
-                if (!showHidden && isHidden)
+                try
                 {
-                    continue;
-                }
+                    var name = subDir.Name;
+                    var attrs = SafeGetAttributes(subDir, FileAttributes.Directory);
+                    var isSystem = (attrs & FileAttributes.System) != 0;
+                    var isReadOnly = (attrs & FileAttributes.ReadOnly) != 0;
+                    var isHidden = IsHiddenEntry(attrs, name);
+                    if (!showHidden && isHidden)
+                    {
+                        continue;
+                    }
 
-                if (!MatchesFilter(subDir.Name, filterText))
+                    if (!MatchesFilter(name, filterText))
+                    {
+                        continue;
+                    }
+
+                    var isSymlink = (attrs & FileAttributes.ReparsePoint) != 0;
+                    dirs.Add(new FileSystemEntryInfo(
+                        Name: name + "/",
+                        FullPath: subDir.FullName,
+                        IsDirectory: true,
+                        IsParentLink: false,
+                        IsHidden: isHidden,
+                        IsSymlink: isSymlink,
+                        UnixMode: FormatUnixMode(attrs, isDirectory: true, string.Empty),
+                        WinAttrs: FormatWinAttrs(attrs, isDirectory: true),
+                        SizeBytes: 0,
+                        LastWriteUtc: SafeGetLastWriteUtc(subDir),
+                        Extension: string.Empty,
+                        Attributes: attrs,
+                        IsSystem: isSystem,
+                        IsReadOnly: isReadOnly));
+                }
+                catch (OperationCanceledException)
                 {
-                    continue;
+                    throw;
                 }
-
-                var isSymlink = (subDir.Attributes & FileAttributes.ReparsePoint) != 0;
-                dirs.Add(new FileSystemEntryInfo(
-                    Name: subDir.Name + "/",
-                    FullPath: subDir.FullName,
-                    IsDirectory: true,
-                    IsParentLink: false,
-                    IsHidden: isHidden,
-                    IsSymlink: isSymlink,
-                    UnixMode: FormatUnixMode(subDir.Attributes, isDirectory: true, string.Empty),
-                    WinAttrs: FormatWinAttrs(subDir.Attributes, isDirectory: true),
-                    SizeBytes: 0,
-                    LastWriteUtc: SafeGetLastWriteUtc(subDir),
-                    Extension: string.Empty));
+                catch
+                {
+                    // Skip broken/inaccessible directory entry or junction without aborting remaining entries
+                }
             }
-
-            foreach (var file in dirInfo.EnumerateFiles("*", enumOpts))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var isHidden = (file.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0 ||
-                               file.Name.StartsWith('.');
-                if (!showHidden && isHidden)
-                {
-                    continue;
-                }
-
-                if (!MatchesFilter(file.Name, filterText))
-                {
-                    continue;
-                }
-
-                var isSymlink = (file.Attributes & FileAttributes.ReparsePoint) != 0;
-                files.Add(new FileSystemEntryInfo(
-                    Name: file.Name,
-                    FullPath: file.FullName,
-                    IsDirectory: false,
-                    IsParentLink: false,
-                    IsHidden: isHidden,
-                    IsSymlink: isSymlink,
-                    UnixMode: FormatUnixMode(file.Attributes, isDirectory: false, file.Extension),
-                    WinAttrs: FormatWinAttrs(file.Attributes, isDirectory: false),
-                    SizeBytes: SafeGetLength(file),
-                    LastWriteUtc: SafeGetLastWriteUtc(file),
-                    Extension: file.Extension));
-            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch
         {
-            // Return whatever accessible entries we gathered
+            // Return accessible directory entries gathered before enumeration error
+        }
+
+        try
+        {
+            foreach (var file in dirInfo.EnumerateFiles("*", enumOpts))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var name = file.Name;
+                    var attrs = SafeGetAttributes(file, FileAttributes.Normal);
+                    var isSystem = (attrs & FileAttributes.System) != 0;
+                    var isReadOnly = (attrs & FileAttributes.ReadOnly) != 0;
+                    var isHidden = IsHiddenEntry(attrs, name);
+                    if (!showHidden && isHidden)
+                    {
+                        continue;
+                    }
+
+                    if (!MatchesFilter(name, filterText))
+                    {
+                        continue;
+                    }
+
+                    var isSymlink = (attrs & FileAttributes.ReparsePoint) != 0;
+                    var ext = file.Extension;
+                    files.Add(new FileSystemEntryInfo(
+                        Name: name,
+                        FullPath: file.FullName,
+                        IsDirectory: false,
+                        IsParentLink: false,
+                        IsHidden: isHidden,
+                        IsSymlink: isSymlink,
+                        UnixMode: FormatUnixMode(attrs, isDirectory: false, ext),
+                        WinAttrs: FormatWinAttrs(attrs, isDirectory: false),
+                        SizeBytes: SafeGetLength(file),
+                        LastWriteUtc: SafeGetLastWriteUtc(file),
+                        Extension: ext,
+                        Attributes: attrs,
+                        IsSystem: isSystem,
+                        IsReadOnly: isReadOnly));
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Skip inaccessible file entry without aborting remaining files
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Return accessible file entries gathered before enumeration error
         }
 
         IOrderedEnumerable<FileSystemEntryInfo> sortedDirs = sortBy switch
@@ -480,6 +536,23 @@ public static class FileInspectorService
         }
 
         return name.Contains(filterText.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsHiddenEntry(FileAttributes attrs, string name) =>
+        (attrs & (FileAttributes.Hidden | FileAttributes.System)) != 0 ||
+        name.StartsWith('.');
+
+    private static FileAttributes SafeGetAttributes(FileSystemInfo info, FileAttributes fallback)
+    {
+        try
+        {
+            var attrs = info.Attributes;
+            return attrs == (FileAttributes)(-1) ? fallback : attrs;
+        }
+        catch
+        {
+            return fallback;
+        }
     }
 
     private static long SafeGetLength(FileInfo file)

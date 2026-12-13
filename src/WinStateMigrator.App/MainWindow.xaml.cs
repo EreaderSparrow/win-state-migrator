@@ -27,11 +27,19 @@ public partial class MainWindow : Window
         ApplyWorkspaceLayout();
     }
 
+    private void ScrollTerminalToEnd()
+    {
+        if (TerminalListBox.Items.Count > 0)
+        {
+            TerminalListBox.ScrollIntoView(TerminalListBox.Items[TerminalListBox.Items.Count - 1]);
+        }
+    }
+
     private void TerminalLines_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         if (e.Action == NotifyCollectionChangedAction.Add && _viewModel.IsTerminalExpanded)
         {
-            Dispatcher.InvokeAsync(() => TerminalScrollViewer.ScrollToBottom(), DispatcherPriority.Background);
+            Dispatcher.InvokeAsync(ScrollTerminalToEnd, DispatcherPriority.Background);
         }
     }
 
@@ -48,7 +56,7 @@ public partial class MainWindow : Window
                 TerminalSplitterRow.Height = new GridLength(6);
                 TerminalPanelRow.MinHeight = 85;
                 TerminalPanelRow.Height = _savedTerminalHeight.Value >= 85 ? _savedTerminalHeight : new GridLength(150);
-                Dispatcher.InvokeAsync(() => TerminalScrollViewer.ScrollToBottom(), DispatcherPriority.Background);
+                Dispatcher.InvokeAsync(ScrollTerminalToEnd, DispatcherPriority.Background);
             }
             else
             {

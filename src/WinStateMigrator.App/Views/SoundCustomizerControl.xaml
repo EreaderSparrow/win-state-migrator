@@ -119,7 +119,10 @@
             </DockPanel>
         </Border>
 
-        <TabControl Grid.Row="1" Background="Transparent" BorderThickness="0">
+        <TabControl Grid.Row="1"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    SelectedIndex="{Binding SelectedSubTabIndex, Mode=TwoWay}">
 
             <!-- ========================================================================= -->
             <!-- TAB 1: PER-DEVICE SPEAKERS & HEADPHONES 10-BAND EQUALIZER                 -->
@@ -621,6 +624,108 @@
                                                         Margin="0,2,0,2"
                                                         ToolTip="Delete the downloaded local .onnx file for the selected AI voice" />
                                             </WrapPanel>
+                                        </Border>
+
+                                        <!-- Live-Selectable AI Streaming Engine (Method A | Method B | Method C) -->
+                                        <Border Background="#151A25" BorderBrush="#283144" BorderThickness="1" CornerRadius="7" Padding="10,8" Margin="0,0,0,9">
+                                            <StackPanel>
+                                                <DockPanel Margin="0,0,0,6">
+                                                    <Border DockPanel.Dock="Right"
+                                                            Background="#172844"
+                                                            BorderBrush="#3B82F6"
+                                                            BorderThickness="1"
+                                                            CornerRadius="4"
+                                                            Padding="7,1"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding SelectedStreamingMethodOption.TargetLatencyBadge, Mode=OneWay}"
+                                                                   FontFamily="Cascadia Mono, Consolas"
+                                                                   FontSize="10.5"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="#93C5FD" />
+                                                    </Border>
+                                                    <TextBlock Text="AI Streaming Engine (Live A / B / C Compare)"
+                                                               FontWeight="SemiBold"
+                                                               FontSize="12"
+                                                               Foreground="#F9FAFB"
+                                                               VerticalAlignment="Center" />
+                                                </DockPanel>
+
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="6" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="6" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <Button Grid.Column="0"
+                                                            Content="⚡ Method A • Fast (~115 ms)"
+                                                            Command="{Binding SelectAiStreamingMethodCommand}"
+                                                            CommandParameter="A"
+                                                            Padding="8,5"
+                                                            FontSize="11"
+                                                            ToolTip="Ultra-low-latency causal SOLA (60 ms hop, speech-gated fast AGC, 300 ms sentence-tail hangover)">
+                                                        <Button.Style>
+                                                            <Style TargetType="Button" BasedOn="{StaticResource VoiceModePillButtonStyle}">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsMethodASelected}" Value="True">
+                                                                        <Setter Property="Background" Value="#2563EB" />
+                                                                        <Setter Property="BorderBrush" Value="#60A5FA" />
+                                                                        <Setter Property="Foreground" Value="#FFFFFF" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Button.Style>
+                                                    </Button>
+
+                                                    <Button Grid.Column="2"
+                                                            Content="🎧 Method B • HD Lookahead (~210 ms)"
+                                                            Command="{Binding SelectAiStreamingMethodCommand}"
+                                                            CommandParameter="B"
+                                                            Padding="8,5"
+                                                            FontSize="11"
+                                                            ToolTip="50 ms future-phoneme lookahead + 960 ms context cache + F0 gap-bridging + 450 ms hangover">
+                                                        <Button.Style>
+                                                            <Style TargetType="Button" BasedOn="{StaticResource VoiceModePillButtonStyle}">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsMethodBSelected}" Value="True">
+                                                                        <Setter Property="Background" Value="#7C3AED" />
+                                                                        <Setter Property="BorderBrush" Value="#A78BFA" />
+                                                                        <Setter Property="Foreground" Value="#FFFFFF" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Button.Style>
+                                                    </Button>
+
+                                                    <Button Grid.Column="4"
+                                                            Content="✨ Method C • Crisp &amp; Expander (~150 ms)"
+                                                            Command="{Binding SelectAiStreamingMethodCommand}"
+                                                            CommandParameter="C"
+                                                            Padding="8,5"
+                                                            FontSize="11"
+                                                            ToolTip="Time-aligned >3.2 kHz consonant clarity + 3:1 soft-knee downward expander into 0% GPU idle">
+                                                        <Button.Style>
+                                                            <Style TargetType="Button" BasedOn="{StaticResource VoiceModePillButtonStyle}">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsMethodCSelected}" Value="True">
+                                                                        <Setter Property="Background" Value="#059669" />
+                                                                        <Setter Property="BorderBrush" Value="#34D399" />
+                                                                        <Setter Property="Foreground" Value="#FFFFFF" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Button.Style>
+                                                    </Button>
+                                                </Grid>
+
+                                                <TextBlock Text="{Binding SelectedStreamingMethodOption.Description, Mode=OneWay}"
+                                                           FontSize="11"
+                                                           Foreground="#93C5FD"
+                                                           TextWrapping="Wrap"
+                                                           Margin="0,6,0,0" />
+                                            </StackPanel>
                                         </Border>
 
                                         <!-- Live Model Download Progress Bar -->

@@ -1,7 +1,10 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
+using WinStateMigrator.Core.Models;
 
 namespace WinStateMigrator.Core.Services;
 
@@ -35,8 +38,10 @@ public sealed class AioLcdService : IDisposable
     ];
 
     private const int ChunkSize = 16 * 1024; // 16 KiB (multiple of 512-byte USB 2.0 High-Speed bulk MPS)
+    private static readonly byte[] EmptyZlpBuffer = [];
 
     private readonly object _syncLock = new();
+    private readonly byte[] _usbWriteScratch = new byte[ChunkSize];
     private SafeFileHandle? _fileHandle;
     private nint _winUsbHandle;
     private byte _bulkOutPipe;
@@ -188,9 +193,10 @@ public sealed class AioLcdService : IDisposable
             if (_bulkInPipe != 0)
             {
                 var response = new byte[1024];
-                if (WinUsb_ReadPipe(_winUsbHandle, _bulkInPipe, response, (uint)response.Length, out var bytesRead, nint.Zero) && bytesRead >= 37)
+                if (WinUsb_ReadPipe(_winUsbHandle, _bulkInPipe, response, (uint)response.Length, out var bytesRead, nint.Zero) && bytesRead >= 25)
                 {
-                    (pm, sub, width, height, useRgb565, bigEndian565, baseRot) = ParseHandshakeProfile(response);
+                    var slice = response[..Math.Min((int)bytesRead, response.Length)];
+                    (pm, sub, width, height, useRgb565, bigEndian565, baseRot) = ParseHandshakeProfile(slice);
                 }
             }
 
@@ -235,24 +241,30 @@ public sealed class AioLcdService : IDisposable
             }
 
             uint cmd = isRgb565 ? 3u : 2u;
-            var frame = BuildContiguousFrame(payloadBytes, width, height, cmd);
+            int totalBytes = checked(64 + payloadBytes.Length);
+            int offset = 0;
 
-            var offset = 0;
-            var chunkBuffer = new byte[Math.Min(ChunkSize, frame.Length)];
-
-            while (offset < frame.Length)
+            while (offset < totalBytes)
             {
-                var toWrite = Math.Min(ChunkSize, frame.Length - offset);
-                if (chunkBuffer.Length != toWrite)
+                int toWrite;
+                if (offset == 0)
                 {
-                    chunkBuffer = new byte[toWrite];
+                    WriteFrameHeader(_usbWriteScratch.AsSpan(0, 64), width, height, payloadBytes.Length, cmd);
+                    int firstPayloadBytes = Math.Min(ChunkSize - 64, payloadBytes.Length);
+                    Buffer.BlockCopy(payloadBytes, 0, _usbWriteScratch, 64, firstPayloadBytes);
+                    toWrite = 64 + firstPayloadBytes;
+                }
+                else
+                {
+                    int payloadOffset = offset - 64;
+                    toWrite = Math.Min(ChunkSize, totalBytes - offset);
+                    Buffer.BlockCopy(payloadBytes, payloadOffset, _usbWriteScratch, 0, toWrite);
                 }
 
-                Buffer.BlockCopy(frame, offset, chunkBuffer, 0, toWrite);
-                if (!WinUsb_WritePipe(_winUsbHandle, _bulkOutPipe, chunkBuffer, (uint)toWrite, out var written, nint.Zero) || written < toWrite)
+                if (!WinUsb_WritePipe(_winUsbHandle, _bulkOutPipe, _usbWriteScratch, (uint)toWrite, out var written, nint.Zero) || written < toWrite)
                 {
                     var err = Marshal.GetLastWin32Error();
-                    error = $"USB bulk frame write failed at byte {offset}/{frame.Length} (Win32 error {err}).";
+                    error = $"USB bulk frame write failed at byte {offset}/{totalBytes} (Win32 error {err}).";
                     return false;
                 }
 
@@ -260,10 +272,9 @@ public sealed class AioLcdService : IDisposable
             }
 
             // USB 2.0 High-Speed Bulk ZLP delimiter when frame aligns on 512-byte max packet boundary
-            if (frame.Length % 512 == 0)
+            if (totalBytes % 512 == 0)
             {
-                var empty = Array.Empty<byte>();
-                WinUsb_WritePipe(_winUsbHandle, _bulkOutPipe, empty, 0, out _, nint.Zero);
+                WinUsb_WritePipe(_winUsbHandle, _bulkOutPipe, EmptyZlpBuffer, 0, out _, nint.Zero);
             }
 
             return true;
@@ -284,18 +295,29 @@ public sealed class AioLcdService : IDisposable
         return packet;
     }
 
-    public static byte[] BuildFrameHeader(int width, int height, int payloadLength, uint cmd = 2u)
+    public static void WriteFrameHeader(Span<byte> header, int width, int height, int payloadLength, uint cmd = 2u)
     {
-        var header = new byte[64];
+        if (header.Length < 64)
+        {
+            throw new ArgumentException("Header span must be at least 64 bytes.", nameof(header));
+        }
+
+        header[..64].Clear();
         header[0] = 0x12;
         header[1] = 0x34;
         header[2] = 0x56;
         header[3] = 0x78;
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4, 4), cmd); // 2 = JPEG, 3 = RGB565
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8, 4), (uint)width);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(12, 4), (uint)height);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(56, 4), 2u);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(60, 4), (uint)payloadLength);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(4, 4), cmd); // 2 = JPEG, 3 = RGB565
+        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(8, 4), (uint)width);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(12, 4), (uint)height);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(56, 4), 2u);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(60, 4), (uint)payloadLength);
+    }
+
+    public static byte[] BuildFrameHeader(int width, int height, int payloadLength, uint cmd = 2u)
+    {
+        var header = new byte[64];
+        WriteFrameHeader(header, width, height, payloadLength, cmd);
         return header;
     }
 
@@ -305,8 +327,7 @@ public sealed class AioLcdService : IDisposable
     public static byte[] BuildContiguousFrame(byte[] payload, int width, int height, uint cmd = 2u)
     {
         var frame = new byte[64 + payload.Length];
-        var header = BuildFrameHeader(width, height, payload.Length, cmd);
-        Buffer.BlockCopy(header, 0, frame, 0, 64);
+        WriteFrameHeader(frame.AsSpan(0, 64), width, height, payload.Length, cmd);
         Buffer.BlockCopy(payload, 0, frame, 64, payload.Length);
         return frame;
     }
@@ -324,9 +345,9 @@ public sealed class AioLcdService : IDisposable
         int pm = response[24];
         int sub = response.Length > 36 ? response[36] : 0;
 
-        // Encoder selection: PM 32 & PM 50 use RGB565 (cmd=3); PM 54 at SUB 4 also uses RGB565
+        // Encoder selection: PM 32 & PM 50 use Big-Endian RGB565 (cmd=3); PM 54 at SUB 4 also uses RGB565
         bool useRgb565 = pm is 32 or 50 || (pm == 54 && sub == 4);
-        bool bigEndian565 = pm == 50;
+        bool bigEndian565 = pm is 32 or 50;
 
         var (w, h) = (pm, sub) switch
         {
@@ -372,10 +393,24 @@ public sealed class AioLcdService : IDisposable
         return (pm, w, h);
     }
 
+    public static string GetPresetsFilePath() => AioLcdPresetStore.GetPresetsFilePath();
+
+    public static (List<AioLcdLayoutPreset> Presets, string? ActivePresetId) LoadPresets(string? customPath = null) =>
+        AioLcdPresetStore.LoadPresets(customPath);
+
+    public static void SavePresets(IReadOnlyList<AioLcdLayoutPreset> presets, string? activePresetId, string? customPath = null) =>
+        AioLcdPresetStore.SavePresets(presets, activePresetId, customPath);
+
+    public static void ExportPresetToFile(AioLcdLayoutPreset preset, string filePath) =>
+        AioLcdPresetStore.ExportPresetToFile(preset, filePath);
+
+    public static AioLcdLayoutPreset? ImportPresetFromFile(string filePath) =>
+        AioLcdPresetStore.ImportPresetFromFile(filePath);
+
     public static List<string> StopConflictingVendorProcesses()
     {
-        string[] vendorProcesses =
-        [
+        var vendorSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
             "TRCC",
             "USBLCDNew",
             "USBLCD",
@@ -388,32 +423,41 @@ public sealed class AioLcdService : IDisposable
             "LEDKeeper2",
             "LightingService",
             "iCUE"
-        ];
+        };
 
-        var stopped = new List<string>();
-        foreach (var procName in vendorProcesses)
+        var stopped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Process[] allProcesses;
+        try
+        {
+            allProcesses = Process.GetProcesses();
+        }
+        catch
+        {
+            return [];
+        }
+
+        foreach (var p in allProcesses)
         {
             try
             {
-                foreach (var p in Process.GetProcessesByName(procName))
+                if (!vendorSet.Contains(p.ProcessName))
                 {
-                    try
-                    {
-                        p.Kill(entireProcessTree: true);
-                        p.WaitForExit(1500);
-                        stopped.Add(procName);
-                    }
-                    catch { }
-                    finally
-                    {
-                        p.Dispose();
-                    }
+                    continue;
                 }
+
+                var name = p.ProcessName;
+                p.Kill(entireProcessTree: true);
+                p.WaitForExit(1500);
+                stopped.Add(name);
             }
             catch { }
+            finally
+            {
+                p.Dispose();
+            }
         }
 
-        return stopped.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return stopped.ToList();
     }
 
     private bool DiscoverBulkPipes(out byte bulkOut, out byte bulkIn)
@@ -620,4 +664,165 @@ public sealed class AioLcdService : IDisposable
 
     [DllImport("winusb.dll", SetLastError = true)]
     private static extern bool WinUsb_ReadPipe(nint InterfaceHandle, byte PipeID, byte[] Buffer, uint BufferLength, out uint LengthTransferred, nint Overlapped);
+}
+
+public static class AioLcdPresetStore
+{
+    private static readonly object SyncLock = new();
+
+    private sealed class PresetStoreDocument
+    {
+        public string? ActivePresetId { get; set; }
+        public List<AioLcdLayoutPreset> Presets { get; set; } = [];
+    }
+
+    public static string GetPresetsFilePath()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "WinStateMigrator", "aio_lcd_presets.json");
+    }
+
+    public static (List<AioLcdLayoutPreset> Presets, string? ActivePresetId) LoadPresets(string? customPath = null)
+    {
+        var path = string.IsNullOrWhiteSpace(customPath) ? GetPresetsFilePath() : customPath;
+        lock (SyncLock)
+        {
+            if (!File.Exists(path))
+            {
+                var defaults = AioLcdLayoutPreset.CreateBuiltInPresets();
+                return (defaults, defaults.Count > 0 ? defaults[0].Id : null);
+            }
+
+            try
+            {
+                var json = File.ReadAllText(path, Encoding.UTF8);
+                var doc = JsonSerializer.Deserialize<PresetStoreDocument>(json, AioLcdLayoutPreset.JsonOptions);
+                if (doc?.Presets is not null)
+                {
+                    foreach (var preset in doc.Presets)
+                    {
+                        NormalizePreset(preset);
+                    }
+
+                    string? activeId = null;
+                    if (doc.Presets.Count > 0)
+                    {
+                        activeId = !string.IsNullOrWhiteSpace(doc.ActivePresetId) &&
+                                   doc.Presets.Any(p => p.Id.Equals(doc.ActivePresetId, StringComparison.Ordinal))
+                            ? doc.ActivePresetId
+                            : doc.Presets[0].Id;
+                    }
+
+                    return (doc.Presets, activeId);
+                }
+            }
+            catch
+            {
+                // Corrupt or unreadable JSON falls back cleanly to built-in defaults
+            }
+
+            var fallback = AioLcdLayoutPreset.CreateBuiltInPresets();
+            return (fallback, fallback.Count > 0 ? fallback[0].Id : null);
+        }
+    }
+
+    public static void SavePresets(
+        IReadOnlyList<AioLcdLayoutPreset> presets,
+        string? activePresetId,
+        string? customPath = null)
+    {
+        ArgumentNullException.ThrowIfNull(presets);
+        var path = string.IsNullOrWhiteSpace(customPath) ? GetPresetsFilePath() : customPath;
+
+        var doc = new PresetStoreDocument
+        {
+            ActivePresetId = activePresetId,
+            Presets = presets.Select(p =>
+            {
+                var clone = p.Clone();
+                NormalizePreset(clone);
+                return clone;
+            }).ToList()
+        };
+
+        lock (SyncLock)
+        {
+            WriteJsonAtomic(path, doc);
+        }
+    }
+
+    public static void ExportPresetToFile(AioLcdLayoutPreset preset, string filePath)
+    {
+        ArgumentNullException.ThrowIfNull(preset);
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+
+        var clone = preset.Clone();
+        NormalizePreset(clone);
+        WriteJsonAtomic(filePath, clone);
+    }
+
+    public static AioLcdLayoutPreset? ImportPresetFromFile(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var json = File.ReadAllText(filePath, Encoding.UTF8);
+            var preset = JsonSerializer.Deserialize<AioLcdLayoutPreset>(json, AioLcdLayoutPreset.JsonOptions);
+            if (preset is null)
+            {
+                return null;
+            }
+
+            NormalizePreset(preset);
+            return preset;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void NormalizePreset(AioLcdLayoutPreset preset)
+    {
+        if (string.IsNullOrWhiteSpace(preset.Id))
+        {
+            preset.Id = Guid.NewGuid().ToString("N");
+        }
+
+        if (string.IsNullOrWhiteSpace(preset.Name))
+        {
+            preset.Name = "Imported Layout";
+        }
+
+        preset.CanvasWidth = Math.Clamp(preset.CanvasWidth, 128, 3840);
+        preset.CanvasHeight = Math.Clamp(preset.CanvasHeight, 128, 3840);
+        preset.MediaTransform ??= new AioLcdMediaTransform();
+        preset.Calibration ??= new AioLcdCalibrationSettings();
+        preset.Widgets ??= [];
+
+        foreach (var widget in preset.Widgets)
+        {
+            if (string.IsNullOrWhiteSpace(widget.Id))
+            {
+                widget.Id = Guid.NewGuid().ToString("N");
+            }
+        }
+    }
+
+    private static void WriteJsonAtomic<T>(string path, T payload)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var tmp = $"{path}.{Guid.NewGuid().ToString("N")[..8]}.tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(payload, AioLcdLayoutPreset.JsonOptions), Encoding.UTF8);
+        File.Move(tmp, path, overwrite: true);
+    }
 }

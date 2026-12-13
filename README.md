@@ -1,108 +1,89 @@
-# WinState Migrator
+# WAOM — Windows All-In-One Maintenance
 
-**A portable, offline-first Windows 11 backup, universal game-save migrator, Linux-inspired file explorer, multi-drive file mover, system speed cleaner, and 1-click Windows 11 debloater — all in a single standalone `.exe`.**
+**The flagship, 100% offline-first Windows 11 maintenance, hardware control, real-time local AI voice studio, Linux-inspired file manager, WHQL driver updater, and system state suite — engineered into a single native `.exe`.**
 
-Zero installation. Zero telemetry. Runs directly from any folder or USB drive.
-
----
-
-## Quick Start (Download & Run)
-
-1. Go to the **[Releases](https://github.com/EreaderSparrow/win-state-migrator/releases)** page on the right and download **`WinStateMigrator.exe`**.
-2. Double-click **`WinStateMigrator.exe`** — no installer or `.NET` runtime required.
-3. *(Optional, recommended for full power)* Click the **`Admin`** button at the top-left of the sidebar if you want:
-   - Volume Shadow Copy (**VSS**) for backing up locked files
-   - Toggling **Machine-wide** startup apps
-   - Machine-wide **Win11 Debloat** & **System Speed** tweaks
+Zero cloud accounts. Zero background bloatware. Zero telemetry. Available as both a **Windows Setup Installer (`WAOM-Setup-win-x64.exe`)** and a **Zero-Install Portable Binary (`WAOM.exe`)**.
 
 ---
 
-## How to Use Each Section
+## Why WAOM Exists
 
-### 1. Categories — Backup & Restore Independently
-Every category has its own dedicated workspace with a **`Backup | Restore`** toggle at the top-right so you can back up or restore any category on its own:
+Modern Windows PCs end up running half a dozen heavy vendor daemons at once—Gigabyte Control Center (`GCC`), Thermalright `TRCC`, Corsair `iCUE`, Armoury Crate, bloated audio suites, third-party cleaners, and scattered backup tools—consuming gigabytes of RAM and fighting over USB/HID locks.
 
-- **Gaming** — Detects game saves from official launchers (Steam `userdata`, Ubisoft, EA, Rockstar, `Saved Games`, `Documents\My Games`), **all major console emulators** (RPCS3, PCSX2, Dolphin, Ryujinx, Yuzu/Suyu, Cemu, PPSSPP, RetroArch, DuckStation, Xenia, Vita3K, shadPS4), mod managers (BakkesMod, Vortex, MO2), and **standalone/repacked/Steam-emulator games** (`RUNE`, `CODEX`, `Goldberg`, `GSE Saves`, `OnlineFix`, `EMPRESS`, `SmartSteamEmu`, `TENOKE`, `FLT`, `CPY`, `SKIDROW`, plus portable in-folder saves across any drive you check: `C:`, `D:`, `E:`, etc.).
-  - **Pro Tip:** Click **`Update 20,000+ Game DB (Ludusavi)`** once to cache the open-source PCGamingWiki manifest — it adds 18,000+ games and automatically translates numeric Steam AppIDs (like `1091500`) into real game titles (*Cyberpunk 2077*).
-- **Software** — App configs and dotfiles (Discord, Chrome, Edge, Brave, Firefox, VS Code, Cursor, OBS Studio, Vegas Pro, ShareX, PuTTY, 7-Zip, WinSCP, and AppData configs with caches pruned).
-- **Downloads** — Dedicated Downloads folder view.
-- **Profile** — Documents, Pictures, Videos, Desktop, and Saved Games.
-- **User Data** — Any custom folders you pin from exploring `C:\` or other drives.
-
-> **Merge & Keep Latest (Default):** When backing up into an existing backup folder, WinState Migrator merges both into **1 unified copy** and keeps only the **latest version** of every file.
+**WAOM (Windows All-In-One Maintenance)** replaces all of them with one unified, open-source dark-mode studio built on **.NET 9, native Win32/COM, WinUSB, OpenRGB SDK, and DirectML**.
 
 ---
 
-### 2. Backup Manager
-Manage all your snapshots in one place:
-- Click **`Scan Backups`** on your backup root folder (e.g., `D:\WinStateBackups`).
-- Check **2 or more snapshots** and click **`Merge Selected (Keep Latest)`** to combine them into a single deduplicated backup (keeping only the newest copy of duplicate files and verifying SHA-256).
-- Verify SHA-256 integrity, load any snapshot straight into Restore, inspect its folder, or send old snapshots to the Recycle Bin.
+## Core Modules & Capabilities
+
+### 1. Universal RGB Controller & Interactive AIO Watercooler LCD Studio
+* **Multi-Brand OpenRGB Hardware Engine:** Unified lighting control across **Gigabyte, ASUS, MSI, ASRock, Sapphire, Corsair, Razer, Logitech, RAM sticks, and ARGB fan hubs**—with automatic vendor HID lock isolation (`GigabyteUpdateService`, `GCC`, `TRCC`, Windows Dynamic Lighting).
+* **Per-Zone ARGB Header Resizing & Persistence:** Configure exact LED counts (`12–120+` LEDs) per motherboard 3-pin 5V ARGB header (`D_LED1`, `D_LED2`), run per-header isolation & chase tests, adjust **Master Brightness (`0–100%`)** and **Effect Speed**, and persist zone configurations across reboots.
+* **Interactive `320×320` WYSIWYG AIO LCD Layout Studio:** Native WinUSB driver (`VID_87AD&PID_70DB`) for Thermalright / ChiZhu pump screens:
+  * **Drag-and-Drop Telemetry Canvas:** Independent movable/resizable widgets for `CPU Temp`, `CPU Load`, `CPU Power (W)`, `GPU Temp`, `GPU Load`, `GPU Power (W)`, `Pump & Fan RPM`, `RAM Usage`, `Live Clock`, and `Custom Text` with snap-to-center crosshair guides and Z-index layering.
+  * **Crisp Outlined Numbers or Glass Cards:** Style each widget as bare outlined/shadowed numbers over bright animated GIFs or customizable rounded cards, picked via a **glide-over HSV Color Wheel + Intensity popover**.
+  * **Broadcast-Grade `RGB565` Pixel Pipeline:** Full-canvas GIF89a disposal compositing, 2-pass separable **Lanczos-3** resampling, Bayer 4×4 16-bit ordered dithering, Big-Endian/Little-Endian `RGB565`/`BGR565` wire control, and Brightness/Contrast/Gamma/Saturation calibration.
+  * **Silent Background Tray Boot Mode:** Set Launch Default RGB and AIO LCD profiles in **Settings** to run silently in a lightweight system tray host (`~45 MB` RAM) at Windows logon without opening the main window.
+
+### 2. Linux-Inspired File Explorer & Cross-Drive Mover
+* **Full Win32 Filesystem CRUD:** Recycle Bin soft delete (`IFileOperation` / `SHFileOperationW`), `Shift+Delete` permanent delete, **automatic mounted `.iso` virtual-drive detection & 1-click unmount**, Win32 Restart Manager (`rstrtmgr.dll`) locking-process diagnostics, case-only NTFS inline `F2` rename, `Ctrl+Shift+N` New Folder, New File, Cut/Copy/Paste (`Ctrl+X`/`C`/`V`), Duplicate (`Ctrl+D`), and `Alt+Enter` Properties (with NTFS **Size on Disk** & attribute toggles).
+* **Power-User Ergonomics:** Real recursive background folder sizes (`Size (Absolute)` head-to-head sorting), **`Ctrl+H` Hidden & System items toggle**, multi-select bulk-action bar, native `.zip` & `.7z` compress/extract, live `64 KB` directory watcher sync, line-numbered UTF-8 preview, automatic `xxd` 16-byte hex + ASCII dump, and detachable multi-monitor **Pop-Out** windows.
+* **Advanced Multi-Drive Search:** Filter across `C:`, `D:`, `E:`, etc. by media presets, custom extensions, wildcards/regex, byte range, and modified dates with size-verified cross-drive moves.
+
+### 3. Sound, 10-Band EQ & 100% Local AI Neural Voice Changer
+* **Offline DirectML RVC v2 Neural Voice Conversion:** Runs real-time local AI voice models natively on **NVIDIA, AMD Radeon, Intel Arc GPUs**, or multi-core CPU via ONNX Runtime DirectML—zero Python, zero cloud latency.
+* **3 Live-Selectable Streaming DSP Engines (`A / B / C`):**
+  * **Method A — Fast Low-Latency Causal SOLA (`~115 ms`):** Minimum mouth-to-ear latency with full-period SOLA phase alignment, speech-gated fast AGC, and `300 ms` sentence-tail hangover.
+  * **Method B — High-Context Lookahead HD (`~210 ms`):** `50 ms` future-phoneme ContentVec lookahead + `960 ms` persistent embedding cache and continuity-locked F0 gap bridging for natural connected sentences.
+  * **Method C — Hybrid Consonant-Preserving + Soft-Expander (`~150 ms`):** Time-aligned `>3.2 kHz` clean fricative/consonant residual injection (`s/sh/f/t/k/p`) paired with a `3:1` soft-knee downward expander.
+* **Zero-Setup `WinState Virtual Mic` & Per-Device 10-Band EQ:** Auto-provisions a virtual loopback mic for Discord & games (restoring your physical mic on stop/exit), includes 7 curated AI voices + custom `.onnx` import, YIN Auto-Tune, and per-device 10-band speaker/headphone EQ.
+
+### 4. System Speed, Task-Manager-Parity Startup Manager & 1-Click Win11 Debloat
+* **Complete Windows Startup Apps Manager:** Aggregates all 5 Windows startup sources—**UWP / Store `StartupTask` hives** (`PC Manager`, `Terminal`, `Mobile devices`, `Defender`), **64-bit & 32-bit `WOW6432Node` Registry `Run`/`RunOnce`**, **User & All-Users Startup Folders** (with native `.lnk` target resolution), and **Logon Scheduled Tasks**—with Authenticode Publisher metadata, color-coded Source badges, `StartupApproved` Task Manager sync, and `+ Add Startup Entry`.
+* **Junk & Shader Cache Cleaner + Pro Gaming Tweaks:** Safely cleans Temp, NVIDIA/AMD/DirectX shader caches, crash dumps, and browser disk caches *(never touches passwords or history)*; unlocks **Ultimate Performance** power plan, HAGS, Game Mode, and MMCSS low-latency scheduling.
+* **1-Click Win11 Debloat (with Undo):** Disables Copilot, Recall AI, Telemetry, Bing Start ads, OneDrive bloat, and 45+ preinstalled stub apps while keeping Store, Xbox Gaming Services, Terminal, Calculator, Photos & Snipping Tool intact.
+
+### 5. Official WHQL Driver Updater & Multi-Monitor Display Layouts
+* **WHQL Hardware Driver Catalog:** Scans Microsoft's official Windows Update driver catalog (`Type='Driver'`), shows exact **Before → After** driver versions, backs up existing drivers (`pnputil`), and creates pre-update System Restore Points.
+* **Multi-Monitor Display Layouts:** Captures and auto-switches desktop icon grids and app window positions across `1`, `2`, or `3+` monitor topologies—even automatically when plugging or unplugging a screen.
+
+### 6. Universal Game-Save & App State Migrator
+* **20,000+ Game Save Database:** Detects official launcher saves (Steam `userdata`, EA, Ubisoft, Rockstar, `Saved Games`), **13+ console emulators** (RPCS3, PCSX2, Dolphin, Ryujinx, Cemu, RetroArch, PPSSPP, Xenia, Vita3K, shadPS4), mod managers, standalone/repacked Steam-emu saves across any drive, and PCGamingWiki/Ludusavi manifests.
+* **Smart Merge & Keep Latest + VSS:** Backs up locked files via Volume Shadow Copy (**VSS**), compresses with **Zstd**, verifies **SHA-256** integrity, and deduplicates snapshots automatically.
 
 ---
 
-### 3. Linux-Inspired File Explorer & Rearrangeable Layouts
-Click any item in a category to immediately inspect its directory in the side-by-side **File Explorer**, or open **File Explorer** full-screen from the sidebar:
-- **Real Recursive Folder Sizes & Absolute Size Sort:** Folders calculate their real sizes in the background so **`Size (Absolute)`** compares folders, `.zip`, `.exe`, `.mp4`, and everything else head-to-head by true byte size.
-- **Views:** Switch between **Compact (`ls -la`)**, **Detailed**, and **Tiles**.
-- **Nerd Features:** Clickable path breadcrumbs, editable path bar, `.*` hidden files toggle, line-numbered UTF-8 config preview, automatic **`xxd`-style 16-byte hex + ASCII dump** for binary save files, on-demand **SHA-256**, **Terminal** here (`wt.exe`/PowerShell), **Explorer**, **Copy**, and **`+ Pin`**.
-- **Rearrangeable & Detachable Panes:** Drag any divider freely, switch layouts (`Side-by-Side`, `Swapped`, `Top / Bottom`, `Focus List`, `Focus Explorer`), or click **`Pop Out`** to detach File Explorer / Advanced Search into independent native windows with full Windows 11 Snap & multi-monitor support.
+## Download & Installation
 
----
+Grab the latest release from **[GitHub Releases](https://github.com/EreaderSparrow/win-state-migrator/releases)**:
 
-### 4. Advanced Search & Cross-Drive File Mover
-Built for finding large files across all your drives and moving them manually:
-- Filter by **Drives** (`C:`, `D:`, `E:`, etc.) or a specific folder.
-- Multi-select **File Type Presets** (**Videos**, **Images**, **Audio**, **Archives**, **Documents**, **Executables**, **Game Saves**, **Code & Configs**) + **Custom Extensions** (e.g. `.veg, .prproj, .blend`).
-- Filter by **Partial Name / Wildcard / Regex**, **Min & Max Size** (`B`/`KB`/`MB`/`GB`), and **Modified Date**.
-- Select files and click **`Move Selected`** (safe copy + size verification before deleting source across drives), **`Copy Selected`**, **`Inspect`**, or **`Recycle Bin`**.
-
----
-
-### 5. System Speed & Cleaner
-- **Junk & Cache Cleaner:** Safe CCleaner-style scan & cleanup for User/Windows Temp, GPU shader caches (NVIDIA/AMD/DirectX), crash dumps, browser disk caches *(never touches passwords, history, or bookmarks)*, Windows Update cache, and Recycle Bin.
-- **Startup Apps Manager:** View and non-destructively toggle `User`, `Machine`, and `Startup Folder` apps on/off via Windows' native `StartupApproved` mechanism.
-- **Windows Speed & Pro Tweaks (`1-Click Boost!` + `Restore Defaults`):** Unlocks & activates the hidden **Ultimate Performance** power plan, enables **HAGS** & **Game Mode**, applies **MMCSS Gaming Scheduler** (`SystemResponsiveness=0`, disables `NetworkThrottlingIndex`), disables **Power Throttling**, disables **NTFS Last-Access SSD writes**, speeds up menus/shutdown, optional 1:1 raw mouse, and flushes DNS.
-
----
-
-### 6. Win11 Debloat (1-Click)
-Simple, beginner-friendly cleanup inspired by `Win11Debloat` — just click **`Debloat!`** (with **`Undo / Restore Defaults`** and **`Open Logs`** right next to it):
-- Disables **Windows Copilot & Recall AI**
-- Disables **Telemetry, Ads, Start/Lock-Screen Spotlight, Bing Start Search, DiagTrack & 10 Telemetry Scheduled Tasks**
-- Uninstalls & disables **OneDrive** bloat safely *(never touches your local files)*
-- Frees RAM by disabling **Background UWP Apps, Widgets, Edge Background Boost & GameDVR**
-- Removes **45+ preinstalled bloatware & sponsored stub apps** *(keeps Microsoft Store, Calculator, Photos, Snipping Tool, Windows Terminal, Notepad & Xbox Gaming Services)*
-- Restores the **Classic Windows 10 Right-Click Context Menu**, shows file extensions, and refreshes `explorer.exe` immediately.
-- Persistent logs are saved to `%LOCALAPPDATA%\WinStateMigrator\logs\winstate_ops.log`.
-
----
-
-### 7. Sound, Mic & Local AI Neural Voice Changer (`v1.7.1`)
-- **100% Offline Local AI Neural Voice Changer (RVC v2 • NVIDIA & AMD DirectML):** Runs real-time neural voice conversion natively on **NVIDIA GeForce, AMD Radeon, Intel GPUs**, or multi-threaded CPU via ONNX Runtime DirectML (zero Python, zero CUDA bloat) with automatic Noise-Gate idle bypass (`0%` GPU/CPU at rest) and phase-aligned SOLA crossfading.
-- **Built-In `WinState Virtual Mic` for Discord & Games:** Auto-provisions a signed virtual loopback mic and temporarily routes Windows Default Mic while streaming so Discord/games hear your voice effects immediately—then restores your real mic automatically on stop/exit.
-- **7 Curated AI Voices + Custom `.onnx` Import + 13 DSP Presets:** Includes **AI Rick Grimes (TWD — 48 kHz HD)**, **AI Sultry Feminine**, **AI Anime / Bright Girl**, **AI Studio HD Woman (48 kHz)**, **AI Natural Girl**, **AI Afro Melodic Baritone**, and **AI Deep Narrator** (cached offline in `%LOCALAPPDATA%\WinStateMigrator\ai_voices\` with SHA-256 verification), `+ Import .onnx`, real-time YIN Auto-Tune, Studio Mic Enhancer, and **Per-Device 10-Band Speaker/Headphone EQ**.
-
----
-
-### 8. RGB & AIO Watercooler LCD, WHQL Driver Updates & Display Layouts
-- **Universal RGB & Native AIO LCD:** Unified **OpenRGB SDK** lighting controller + native WinUSB driver (`VID_87AD&PID_70DB`) for Thermalright/ChiZhu AIO cooler LCDs (animated GIFs + live CPU/GPU temps).
-- **Hardware & WHQL Driver Updates:** Scans Microsoft's official Windows Update driver catalog (`Type='Driver'`), displays Before/After versions, supports 1-click driver backup (`pnputil`), and creates pre-update System Restore Points.
-- **Multi-Monitor Display Layouts:** Saves and auto-switches desktop icon & window layouts per monitor count (`1 / 2 / 3` screens) with smart category arrangement and startup auto-apply.
+| Package | Best For | Details |
+| :--- | :--- | :--- |
+| **`WAOM-Setup-win-x64.exe`** | **Standard Desktop Install** | Installs to `Program Files\WAOM`, adds Start Menu & Desktop shortcuts, optional Windows boot integration, and clean Add/Remove Programs uninstaller. |
+| **`WAOM.exe`** | **Portable / USB Drive** | Single standalone self-contained `.exe`. Zero installation or `.NET` runtime required—double-click from any folder or thumb drive. |
 
 ---
 
 ## Building from Source
 
-Requires [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) on Windows.
+Requires the **[.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)** on Windows 10 / 11 (`x64`).
 
 ```powershell
-# Build solution
-dotnet build WinStateMigrator.sln
+# 1. Build solution
+dotnet build WinStateMigrator.sln -c Release
 
-# Run unit & integration tests
-dotnet test WinStateMigrator.sln
+# 2. Run 150+ xUnit verification tests
+dotnet test WinStateMigrator.sln -c Release
 
-# Publish standalone single-file portable .exe
+# 3. Publish standalone portable single-file WAOM.exe
 dotnet publish src/WinStateMigrator.App/WinStateMigrator.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o dist
+
+# 4. Build standalone Windows Setup Installer (embeds dist/WAOM.exe)
+dotnet publish tools/WaomInstaller/WaomInstaller.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist_installer
 ```
+
+---
+
+## License & Privacy
+
+Open-source software built for the Windows enthusiast community. **100% local execution**—your files, microphone audio, hardware telemetry, and system configuration never leave your machine.

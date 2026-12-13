@@ -12,6 +12,7 @@ TestResults/
 publish/
 publish_*/
 dist/
+dist_*/
 
 ## Rider / VS Code
 .idea/
