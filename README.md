@@ -2,7 +2,7 @@
 
 **The flagship, 100% offline-first Windows 11 maintenance, hardware control, real-time local AI voice studio, Linux-inspired file manager, WHQL driver updater, and system state suite — engineered into a single native `.exe`.**
 
-Zero cloud accounts. Zero background bloatware. Zero telemetry. Available as both a **Windows Setup Installer (`WAOM-Setup-win-x64.exe`)** and a **Zero-Install Portable Binary (`WAOM.exe`)**.
+Zero cloud accounts. Zero background bloatware. Zero telemetry. Available as both a **Windows Setup Installer (`WAOM_Setup_win_x64.exe`)** and a **Zero-Install Portable Binary (`WAOM.exe`)**.
 
 ---
 
@@ -59,7 +59,7 @@ Grab the latest release from **[GitHub Releases](https://github.com/EreaderSparr
 
 | Package | Best For | Details |
 | :--- | :--- | :--- |
-| **`WAOM-Setup-win-x64.exe`** | **Standard Desktop Install** | Installs to `Program Files\WAOM`, adds Start Menu & Desktop shortcuts, optional Windows boot integration, and clean Add/Remove Programs uninstaller. |
+| **`WAOM_Setup_win_x64.exe`** | **Standard Desktop Install** | Installs to `Program Files\WAOM`, adds Start Menu & Desktop shortcuts, optional Windows boot integration, and clean Add/Remove Programs uninstaller. |
 | **`WAOM.exe`** | **Portable / USB Drive** | Single standalone self-contained `.exe`. Zero installation or `.NET` runtime required—double-click from any folder or thumb drive. |
 
 ---
