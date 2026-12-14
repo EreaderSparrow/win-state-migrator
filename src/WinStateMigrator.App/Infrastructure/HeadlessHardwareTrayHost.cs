@@ -60,6 +60,13 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
     {
         var ct = _cts.Token;
 
+        // 0. Apply per-device Windows Boot Default Speaker/Mic EQ profiles & pre-hook active physical speakers
+        try
+        {
+            await Task.Run(() => SoundCustomizerService.ApplyStartupAudioProfilesOnBoot(preHookAllActiveSpeakers: true), ct);
+        }
+        catch { }
+
         // 1. Apply startup multi-monitor Display Layout if enabled
         try
         {

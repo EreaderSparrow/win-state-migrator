@@ -444,6 +444,214 @@ public sealed class SoundCustomizerTests
         }
     }
 
+    [Fact]
+    public void ApplyStartupDefaultsToState_RestoresPerDeviceBootDefaultsAndOmitsJsonIgnoreHelpers()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "WsmAudioBoot_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var statePath = Path.Combine(tempDir, "audio_customizer.json");
+
+        try
+        {
+            var awproSpeaker = new AudioEndpointInfo(
+                "{0.0.0.00000000}.{a1feaf1f-d316-4ef7-90d6-13e44a4261bb}",
+                "{a1feaf1f-d316-4ef7-90d6-13e44a4261bb}",
+                "Headphones (AWPRO H Wireless Game)",
+                AudioDeviceFlowKind.OutputSpeaker,
+                IsDefault: true,
+                IsApoHooked: true);
+
+            var razerSpeaker = new AudioEndpointInfo(
+                "{0.0.0.00000000}.{91c11bf7-4108-49bf-b3ae-5e019d7a8eee}",
+                "{91c11bf7-4108-49bf-b3ae-5e019d7a8eee}",
+                "Speakers (Razer USB Sound Card)",
+                AudioDeviceFlowKind.OutputSpeaker,
+                IsDefault: false,
+                IsApoHooked: true);
+
+            var minifuseMic = new AudioEndpointInfo(
+                "{0.0.1.00000000}.{87a21676-5c34-4240-a28f-e9d14bc88566}",
+                "{87a21676-5c34-4240-a28f-e9d14bc88566}",
+                "Input 1 (Minifuse 1)",
+                AudioDeviceFlowKind.InputMicrophone,
+                IsDefault: true,
+                IsApoHooked: true);
+
+            var initialState = new SavedAudioCustomizerState(
+                SpeakerProfiles:
+                [
+                    // User temporarily tweaked AWPRO sliders & turned EQ off before shutting down Windows
+                    new SpeakerEqProfile(
+                        awproSpeaker.EndpointGuid,
+                        awproSpeaker.FriendlyName,
+                        IsEnabled: false,
+                        PresetName: "Custom EQ",
+                        PreampDb: 0.0,
+                        BassBoostDb: 0.0,
+                        ClarityDb: 0.0,
+                        Bands10Db: [2.0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+                    // Razer has no startup default, so its last profile must remain untouched
+                    new SpeakerEqProfile(
+                        razerSpeaker.EndpointGuid,
+                        razerSpeaker.FriendlyName,
+                        IsEnabled: true,
+                        PresetName: "Late Night",
+                        PreampDb: -2.0,
+                        BassBoostDb: -3.0,
+                        ClarityDb: 1.0,
+                        Bands10Db: [-4, -3, -2, 0, 1, 2, 2, 1, 0, 0])
+                ],
+                MicProfiles:
+                [
+                    MicTuningProfile.CreateDefault(minifuseMic.EndpointGuid, minifuseMic.FriendlyName)
+                ],
+                SavedSpeakerPresets:
+                [
+                    new SavedSpeakerDevicePreset(
+                        Id: "boot-awpro",
+                        PresetName: "AWPRO Optimized",
+                        EndpointGuid: awproSpeaker.EndpointGuid,
+                        DeviceName: awproSpeaker.FriendlyName,
+                        PreampDb: -3.0,
+                        BassBoostDb: 4.5,
+                        ClarityDb: 2.5,
+                        Bands10Db: [5.5, 4.0, 2.0, 0.5, 0.0, 0.5, 2.0, 3.5, 4.0, 4.5],
+                        SharedAcrossAllSpeakers: false,
+                        IsStartupDefault: true),
+                    new SavedSpeakerDevicePreset(
+                        Id: "alt-awpro",
+                        PresetName: "AWPRO Movie",
+                        EndpointGuid: awproSpeaker.EndpointGuid,
+                        DeviceName: awproSpeaker.FriendlyName,
+                        PreampDb: -2.0,
+                        BassBoostDb: 6.0,
+                        ClarityDb: 1.0,
+                        Bands10Db: [6, 5, 3, 0, 0, 0, 1, 1, 2, 2],
+                        SharedAcrossAllSpeakers: false,
+                        IsStartupDefault: false),
+                    // Wireless headset currently powered off at Windows login
+                    new SavedSpeakerDevicePreset(
+                        Id: "boot-asleep",
+                        PresetName: "Couch Wireless Default",
+                        EndpointGuid: "{bbbbbbbb-cccc-dddd-eeee-ffffffffffff}",
+                        DeviceName: "Headphones (Couch Wireless)",
+                        PreampDb: -1.5,
+                        BassBoostDb: 3.0,
+                        ClarityDb: 1.5,
+                        Bands10Db: [3, 2, 1, 0, 0, 1, 2, 2, 2, 2],
+                        SharedAcrossAllSpeakers: false,
+                        IsStartupDefault: true)
+                ],
+                SavedMicPresets:
+                [
+                    new SavedMicDevicePreset(
+                        Id: "boot-minifuse",
+                        PresetName: "Minifuse Boot Studio",
+                        EndpointGuid: minifuseMic.EndpointGuid,
+                        DeviceName: minifuseMic.FriendlyName,
+                        StudioPresetName: "Podcast Broadcast",
+                        MicGainDb: 4.5,
+                        HighPassRumbleCut: true,
+                        WarmthDb: 3.0,
+                        DeMudDb: -3.5,
+                        PresenceDb: 3.5,
+                        AirDb: 2.0,
+                        UseSystemWideMicApo: true,
+                        IsStartupDefault: true)
+                ],
+                ExplicitlyUnhookedEndpointGuids: [awproSpeaker.EndpointGuid]);
+
+            var (bootState, appliedSpeakers, appliedMics) =
+                SoundCustomizerService.ApplyStartupDefaultsToState(initialState, [awproSpeaker, razerSpeaker], [minifuseMic]);
+
+            Assert.Equal(2, appliedSpeakers);
+            Assert.Equal(1, appliedMics);
+
+            var awproBoot = SoundCustomizerService.FindBestMatchingSpeakerProfile(bootState.SpeakerProfiles, awproSpeaker);
+            Assert.NotNull(awproBoot);
+            Assert.True(awproBoot!.IsEnabled);
+            Assert.Equal("AWPRO Optimized", awproBoot.PresetName);
+            Assert.Equal(4.5, awproBoot.BassBoostDb);
+            Assert.Equal(5.5, awproBoot.Bands10Db[0]);
+            Assert.DoesNotContain(awproSpeaker.EndpointGuid, bootState.SafeExplicitlyUnhookedGuids, StringComparer.OrdinalIgnoreCase);
+
+            var razerBoot = SoundCustomizerService.FindBestMatchingSpeakerProfile(bootState.SpeakerProfiles, razerSpeaker);
+            Assert.NotNull(razerBoot);
+            Assert.Equal("Late Night", razerBoot!.PresetName);
+
+            var minifuseBoot = SoundCustomizerService.FindBestMatchingMicProfile(bootState.MicProfiles, minifuseMic);
+            Assert.NotNull(minifuseBoot);
+            Assert.True(minifuseBoot!.UseSystemWideMicApo);
+            Assert.Equal("Minifuse Boot Studio", minifuseBoot.SavedDevicePresetName);
+            Assert.Equal(4.5, minifuseBoot.MicGainDb);
+
+            var apoCfg = SoundCustomizerService.BuildEqualizerApoConfigText(bootState);
+            Assert.Contains($"Device: {awproSpeaker.EndpointGuid}", apoCfg);
+            Assert.Contains("Device: {bbbbbbbb-cccc-dddd-eeee-ffffffffffff}", apoCfg);
+            Assert.Contains($"Device: {minifuseMic.EndpointGuid}", apoCfg);
+
+            SoundCustomizerService.SaveState(bootState, statePath);
+            var rawJson = File.ReadAllText(statePath);
+            Assert.DoesNotContain("safeSpeakerPresets", rawJson, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("safeMicPresets", rawJson, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("safeExplicitlyUnhookedGuids", rawJson, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task QueueLiveApoConfigWrite_AndBackgroundSave_CoalesceRapidSliderSweepsCleanly()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "WsmLiveCoalesce_" + Guid.NewGuid().ToString("N"));
+        var cfgDir = Path.Combine(tempDir, "config");
+        Directory.CreateDirectory(cfgDir);
+        var statePath = Path.Combine(tempDir, "audio_customizer.json");
+
+        try
+        {
+            for (int step = 1; step <= 25; step++)
+            {
+                double db = Math.Round(step * 0.4, 1); // sweeps up to +10.0 dB
+                var state = new SavedAudioCustomizerState(
+                    SpeakerProfiles:
+                    [
+                        new SpeakerEqProfile(
+                            "{a1feaf1f-d316-4ef7-90d6-13e44a4261bb}",
+                            "Headphones (AWPRO H Wireless Game)",
+                            IsEnabled: true,
+                            PresetName: "Custom EQ",
+                            PreampDb: -2.0,
+                            BassBoostDb: 0.0,
+                            ClarityDb: 0.0,
+                            Bands10Db: [db, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+                    ],
+                    MicProfiles: []);
+
+                SoundCustomizerService.QueueLiveApoConfigWrite(state, [cfgDir]);
+                SoundCustomizerService.QueueSaveStateBackground(state, statePath);
+            }
+
+            await SoundCustomizerService.FlushPendingBackgroundWritesAsync();
+
+            var includePath = Path.Combine(cfgDir, SoundCustomizerService.WinStateIncludeFileName);
+            Assert.True(File.Exists(includePath));
+            var apoText = File.ReadAllText(includePath);
+            Assert.Contains("GraphicEQ: 31 10.0;", apoText);
+
+            var loaded = SoundCustomizerService.LoadState(statePath);
+            Assert.Single(loaded.SpeakerProfiles);
+            Assert.Equal(10.0, loaded.SpeakerProfiles[0].Bands10Db[0]);
+            Assert.False(File.Exists(statePath + ".tmp"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     private sealed class SyntheticSineSampleProvider(int sampleRate, int channels) : ISampleProvider
     {
         private int _sampleIndex;

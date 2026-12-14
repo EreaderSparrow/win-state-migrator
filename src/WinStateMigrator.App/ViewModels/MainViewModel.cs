@@ -693,10 +693,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         try
         {
-            // Self-heal any un-chained APO endpoint immediately on startup so headset audio is always clean
+            // Apply per-device Windows Boot Default audio profiles & pre-hook physical speakers on startup
             if (IsElevated)
             {
-                await Task.Run(() => SoundCustomizerService.RepairBrokenApoEndpoints(forceCleanConfig: false));
+                await Task.Run(() => SoundCustomizerService.ApplyStartupAudioProfilesOnBoot(preHookAllActiveSpeakers: true));
+                await SoundCustomizer.ReloadAfterStartupBootInitAsync();
             }
 
             await Task.Delay(1000);

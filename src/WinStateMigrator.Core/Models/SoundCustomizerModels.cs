@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace WinStateMigrator.Core.Models;
 
 public enum AudioDeviceFlowKind
@@ -78,19 +80,28 @@ public sealed record SavedSpeakerDevicePreset(
     double BassBoostDb,
     double ClarityDb,
     double[] Bands10Db,
-    bool SharedAcrossAllSpeakers = false)
+    bool SharedAcrossAllSpeakers = false,
+    bool IsStartupDefault = false)
 {
     public bool MatchesSpeaker(AudioEndpointInfo? speaker)
     {
         if (speaker is null) return false;
         if (SharedAcrossAllSpeakers) return true;
+        return BelongsToDevice(speaker.EndpointGuid, speaker.FriendlyName);
+    }
+
+    public bool BelongsToDevice(string? endpointGuid, string? friendlyName)
+    {
         if (!string.IsNullOrWhiteSpace(EndpointGuid) &&
-            EndpointGuid.Equals(speaker.EndpointGuid, StringComparison.OrdinalIgnoreCase))
+            !string.IsNullOrWhiteSpace(endpointGuid) &&
+            EndpointGuid.Equals(endpointGuid, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
+
         return !string.IsNullOrWhiteSpace(DeviceName) &&
-               DeviceName.Equals(speaker.FriendlyName, StringComparison.OrdinalIgnoreCase);
+               !string.IsNullOrWhiteSpace(friendlyName) &&
+               DeviceName.Equals(friendlyName, StringComparison.OrdinalIgnoreCase);
     }
 }
 
@@ -184,19 +195,28 @@ public sealed record SavedMicDevicePreset(
     double AiNoiseGateDb = -52.0,
     AiComputeBackend AiComputePreference = AiComputeBackend.AutoGpu,
     AiVoiceStreamingMethod AiStreamingMethod = AiVoiceStreamingMethod.MethodA_LowLatencySola,
-    bool SharedAcrossAllMics = false)
+    bool SharedAcrossAllMics = false,
+    bool IsStartupDefault = false)
 {
     public bool MatchesMic(AudioEndpointInfo? mic)
     {
         if (mic is null) return false;
         if (SharedAcrossAllMics) return true;
+        return BelongsToDevice(mic.EndpointGuid, mic.FriendlyName);
+    }
+
+    public bool BelongsToDevice(string? endpointGuid, string? friendlyName)
+    {
         if (!string.IsNullOrWhiteSpace(EndpointGuid) &&
-            EndpointGuid.Equals(mic.EndpointGuid, StringComparison.OrdinalIgnoreCase))
+            !string.IsNullOrWhiteSpace(endpointGuid) &&
+            EndpointGuid.Equals(endpointGuid, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
+
         return !string.IsNullOrWhiteSpace(DeviceName) &&
-               DeviceName.Equals(mic.FriendlyName, StringComparison.OrdinalIgnoreCase);
+               !string.IsNullOrWhiteSpace(friendlyName) &&
+               DeviceName.Equals(friendlyName, StringComparison.OrdinalIgnoreCase);
     }
 }
 
@@ -210,26 +230,39 @@ public sealed record SavedAudioCustomizerState(
     bool AutoSwitchDefaultMicForDiscord = true,
     string? SavedRealDefaultMicId = null,
     List<SavedSpeakerDevicePreset>? SavedSpeakerPresets = null,
-    List<SavedMicDevicePreset>? SavedMicPresets = null)
+    List<SavedMicDevicePreset>? SavedMicPresets = null,
+    List<string>? ExplicitlyUnhookedEndpointGuids = null)
 {
+    [JsonIgnore]
     public List<SavedSpeakerDevicePreset> SafeSpeakerPresets => SavedSpeakerPresets ?? [];
+
+    [JsonIgnore]
     public List<SavedMicDevicePreset> SafeMicPresets => SavedMicPresets ?? [];
+
+    [JsonIgnore]
+    public List<string> SafeExplicitlyUnhookedGuids => ExplicitlyUnhookedEndpointGuids ?? [];
 
     public SavedAudioCustomizerState Normalize()
     {
         var speakers = (SpeakerProfiles ?? [])
-            .Select(p => p.Bands10Db is { Length: 10 } ? p : p with { Bands10Db = NormalizeBands(p.Bands10Db) })
+            .Select(p => p with { Bands10Db = NormalizeBands(p.Bands10Db) })
             .ToList();
 
         var mics = (MicProfiles ?? []).ToList();
 
         var speakerPresets = (SavedSpeakerPresets ?? [])
             .Where(p => !string.IsNullOrWhiteSpace(p.PresetName))
-            .Select(p => p.Bands10Db is { Length: 10 } ? p : p with { Bands10Db = NormalizeBands(p.Bands10Db) })
+            .Select(p => p with { Bands10Db = NormalizeBands(p.Bands10Db) })
             .ToList();
 
         var micPresets = (SavedMicPresets ?? [])
             .Where(p => !string.IsNullOrWhiteSpace(p.PresetName))
+            .ToList();
+
+        var unhooked = (ExplicitlyUnhookedEndpointGuids ?? [])
+            .Where(g => !string.IsNullOrWhiteSpace(g))
+            .Select(g => g.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         return this with
@@ -237,7 +270,8 @@ public sealed record SavedAudioCustomizerState(
             SpeakerProfiles = speakers,
             MicProfiles = mics,
             SavedSpeakerPresets = speakerPresets,
-            SavedMicPresets = micPresets
+            SavedMicPresets = micPresets,
+            ExplicitlyUnhookedEndpointGuids = unhooked.Count > 0 ? unhooked : null
         };
     }
 

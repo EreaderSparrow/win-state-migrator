@@ -96,6 +96,11 @@
                 </Setter.Value>
             </Setter>
             <Style.Triggers>
+                <DataTrigger Binding="{Binding IsStartupDefault}" Value="True">
+                    <Setter Property="Background" Value="#2D220E" />
+                    <Setter Property="BorderBrush" Value="#F59E0B" />
+                    <Setter Property="Foreground" Value="#FDE68A" />
+                </DataTrigger>
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="Background" Value="#1E3A33" />
                     <Setter Property="BorderBrush" Value="#34D399" />
@@ -105,6 +110,15 @@
                     <Setter Property="BorderBrush" Value="#6EE7B7" />
                     <Setter Property="Foreground" Value="#FFFFFF" />
                 </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsSelected}" Value="True" />
+                        <Condition Binding="{Binding IsStartupDefault}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Background" Value="#059669" />
+                    <Setter Property="BorderBrush" Value="#FBBF24" />
+                    <Setter Property="Foreground" Value="#FFFFFF" />
+                </MultiDataTrigger>
             </Style.Triggers>
         </Style>
 
@@ -337,7 +351,7 @@
                                     <DockPanel Margin="0,0,0,6">
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                             <TextBox Text="{Binding SpeakerPresetNameInput, UpdateSourceTrigger=PropertyChanged}"
-                                                     Width="175"
+                                                     Width="155"
                                                      Padding="7,3"
                                                      FontSize="11.5"
                                                      Background="#0F131C"
@@ -363,6 +377,28 @@
                                                     Padding="10,4"
                                                     Margin="0,0,6,0"
                                                     ToolTip="Saves (or updates) the current 10-band EQ + Preamp/Bass/Clarity curve for this speaker" />
+                                            <Button Content="{Binding SpeakerStartupButtonText}"
+                                                    Command="{Binding ToggleSpeakerStartupPresetCommand}"
+                                                    FontWeight="SemiBold"
+                                                    FontSize="11.5"
+                                                    Padding="10,4"
+                                                    Margin="0,0,6,0"
+                                                    ToolTip="{Binding SpeakerStartupButtonTooltip}">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                        <Setter Property="Background" Value="#3B280C" />
+                                                        <Setter Property="BorderBrush" Value="#F59E0B" />
+                                                        <Setter Property="Foreground" Value="#FDE68A" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsSelectedSpeakerPresetBootDefault}" Value="True">
+                                                                <Setter Property="Background" Value="#112E25" />
+                                                                <Setter Property="BorderBrush" Value="#34D399" />
+                                                                <Setter Property="Foreground" Value="#6EE7B7" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
                                             <Button Content="🗑 Delete"
                                                     Command="{Binding DeleteSpeakerDevicePresetCommand}"
                                                     Background="#3B1D24"
@@ -373,11 +409,26 @@
                                                     ToolTip="Deletes the currently selected saved preset for this speaker" />
                                         </StackPanel>
 
-                                        <TextBlock VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold" Foreground="#93C5FD" TextTrimming="CharacterEllipsis" Margin="0,0,10,0">
-                                            <Run Text="Saved Presets for " />
-                                            <Run Text="{Binding SelectedSpeakerNameLabel, Mode=OneWay}" Foreground="#F9FAFB" />
-                                            <Run Text=":" />
-                                        </TextBlock>
+                                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold" Foreground="#93C5FD" TextTrimming="CharacterEllipsis" Margin="0,0,8,0">
+                                                <Run Text="Saved Presets for " />
+                                                <Run Text="{Binding SelectedSpeakerNameLabel, Mode=OneWay}" Foreground="#F9FAFB" />
+                                                <Run Text=":" />
+                                            </TextBlock>
+                                            <Border Background="#2D220E"
+                                                    BorderBrush="#F59E0B"
+                                                    BorderThickness="1"
+                                                    CornerRadius="4"
+                                                    Padding="8,2"
+                                                    Margin="0,0,6,0"
+                                                    VerticalAlignment="Center"
+                                                    Visibility="{Binding HasCurrentSpeakerBootDefault, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Text="{Binding CurrentSpeakerBootDefaultBadge, Mode=OneWay}"
+                                                           FontSize="10.5"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="#FCD34D" />
+                                            </Border>
+                                        </WrapPanel>
                                     </DockPanel>
 
                                     <ItemsControl ItemsSource="{Binding CurrentSpeakerSavedPresets}"
@@ -398,7 +449,7 @@
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
 
-                                    <TextBlock Text="No custom presets saved for this speaker yet — adjust any slider, type a name (optional), and click '💾 Save for Device'. Each speaker remembers its own presets &amp; active EQ automatically."
+                                    <TextBlock Text="No custom presets saved for this speaker yet — adjust any slider, type a name (optional), and click '💾 Save for Device' (or '⚡ Set Boot Default' to apply automatically when Windows turns on)."
                                                Visibility="{Binding HasCurrentSpeakerSavedPresets, Converter={StaticResource InverseBoolToVis}}"
                                                FontSize="11"
                                                Foreground="#6B7280"
@@ -556,7 +607,7 @@
                                     <DockPanel Margin="0,0,0,6">
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                             <TextBox Text="{Binding MicPresetNameInput, UpdateSourceTrigger=PropertyChanged}"
-                                                     Width="170"
+                                                     Width="150"
                                                      Padding="7,3"
                                                      FontSize="11.5"
                                                      Background="#0F131C"
@@ -582,6 +633,28 @@
                                                     Padding="10,4"
                                                     Margin="0,0,6,0"
                                                     ToolTip="Saves (or updates) your Studio Mic EQ and Voice FX / AI Voice settings as a named preset for this microphone" />
+                                            <Button Content="{Binding MicStartupButtonText}"
+                                                    Command="{Binding ToggleMicStartupPresetCommand}"
+                                                    FontWeight="SemiBold"
+                                                    FontSize="11.5"
+                                                    Padding="10,4"
+                                                    Margin="0,0,6,0"
+                                                    ToolTip="{Binding MicStartupButtonTooltip}">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                        <Setter Property="Background" Value="#3B280C" />
+                                                        <Setter Property="BorderBrush" Value="#F59E0B" />
+                                                        <Setter Property="Foreground" Value="#FDE68A" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsSelectedMicPresetBootDefault}" Value="True">
+                                                                <Setter Property="Background" Value="#112E25" />
+                                                                <Setter Property="BorderBrush" Value="#34D399" />
+                                                                <Setter Property="Foreground" Value="#6EE7B7" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
                                             <Button Content="🗑 Delete"
                                                     Command="{Binding DeleteMicDevicePresetCommand}"
                                                     Background="#3B1D24"
@@ -598,8 +671,20 @@
                                                 <Run Text="{Binding SelectedMicNameLabel, Mode=OneWay}" Foreground="#F9FAFB" />
                                                 <Run Text=":" />
                                             </TextBlock>
-                                            <Border Background="#172844" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="4" Padding="8,2" VerticalAlignment="Center">
+                                            <Border Background="#172844" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="4" Padding="8,2" Margin="0,0,6,0" VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding ActiveMicPresetSummaryBadge, Mode=OneWay}" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
+                                            </Border>
+                                            <Border Background="#2D220E"
+                                                    BorderBrush="#F59E0B"
+                                                    BorderThickness="1"
+                                                    CornerRadius="4"
+                                                    Padding="8,2"
+                                                    VerticalAlignment="Center"
+                                                    Visibility="{Binding HasCurrentMicBootDefault, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Text="{Binding CurrentMicBootDefaultBadge, Mode=OneWay}"
+                                                           FontSize="10.5"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="#FCD34D" />
                                             </Border>
                                         </WrapPanel>
                                     </DockPanel>
@@ -622,7 +707,7 @@
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
 
-                                    <TextBlock Text="No custom presets saved for this microphone yet — tune Studio Mic EQ or select any DSP / AI Voice and click '💾 Save for Mic'. Each microphone remembers its own presets automatically."
+                                    <TextBlock Text="No custom presets saved for this microphone yet — tune Studio Mic EQ or select any DSP / AI Voice and click '💾 Save for Mic' (or '⚡ Set Boot Default')."
                                                Visibility="{Binding HasCurrentMicSavedPresets, Converter={StaticResource InverseBoolToVis}}"
                                                FontSize="11"
                                                Foreground="#6B7280"
