@@ -11,6 +11,7 @@ public enum NavSectionKind
     DisplayLayouts,
     RgbLighting,
     SoundCustomizer,
+    CameraStudio,
     DriverUpdates,
     SystemSpeed,
     ProWindowsSetup,

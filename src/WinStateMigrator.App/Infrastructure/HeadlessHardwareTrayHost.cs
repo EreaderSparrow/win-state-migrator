@@ -75,6 +75,13 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
         }
         catch { }
 
+        // 0c. Apply Windows Boot Default Camera profiles, Virtual Firmware Overrides & Anti-Hunt Focus-Lock Guardian
+        try
+        {
+            await Task.Run(() => CameraStudioService.ApplyStartupCameraProfilesOnBoot(), ct);
+        }
+        catch { }
+
         // 1. Apply startup multi-monitor Display Layout if enabled
         try
         {
@@ -92,7 +99,7 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
         }
         catch { }
 
-        bool needsResidentLoop = false;
+        bool needsResidentLoop = CameraFirmwareAndGuardianService.IsGuardianRunning;
 
         // 2. Restore saved OpenRGB zone sizes & apply Startup RGB Profile (including motherboard cold-boot settling)
         try

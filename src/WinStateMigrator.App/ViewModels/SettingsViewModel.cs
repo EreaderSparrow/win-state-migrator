@@ -67,6 +67,7 @@ public sealed class SettingsViewModel : ObservableObject
         new("Display Layouts", "DisplayLayouts"),
         new("RGB & Lighting", "RgbLighting"),
         new("Sound & Mic", "SoundCustomizer"),
+        new("Camera Studio", "CameraStudio"),
         new("Driver Updates", "DriverUpdates"),
         new("System Speed", "SystemSpeed"),
         new("Pro OS Setup", "ProWindowsSetup"),

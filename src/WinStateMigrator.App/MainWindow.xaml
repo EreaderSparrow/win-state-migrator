@@ -108,7 +108,7 @@
                                        FontWeight="Bold"
                                        Foreground="#F9FAFB" />
                             <Border Background="#263B82F6" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v2.2.0" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
+                                <TextBlock Text="v2.3.0" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Windows All-In-One Maintenance"
@@ -986,6 +986,26 @@
                     </StackPanel>
 
                     <views:SoundCustomizerControl Grid.Row="1" DataContext="{Binding SoundCustomizer}" />
+                </Grid>
+
+                <!-- =============================================================== -->
+                <!-- VIEW 1C: CAMERA & WEBCAM STUDIO (UVC + ANKER C200/C300 + FW)    -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsCameraStudioView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="Camera &amp; Webcam Studio" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                        <TextBlock Text="Universal UVC + Native AnkerWork Replacement (C200 / C300 / C310 / B600): Permanent Focus Lock Guardian, 65°/78°/95° FOV, 90°/360° Mic Beamforming, Color Grading, Privacy Masks &amp; Firmware Override Lab."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
+
+                    <views:CameraStudioControl Grid.Row="1" DataContext="{Binding CameraStudio}" />
                 </Grid>
 
                 <!-- =============================================================== -->

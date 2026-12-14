@@ -63,6 +63,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         DisplayLayouts = new DisplayLayoutsViewModel(this);
         RgbLighting = new RgbLightingViewModel(this);
         SoundCustomizer = new SoundCustomizerViewModel(this);
+        CameraStudio = new CameraStudioViewModel(this);
         DriverUpdates = new DriverUpdatesViewModel(this);
         SystemSpeed = new SystemSpeedViewModel(this);
         ProWindowsSetup = new ProWindowsSetupViewModel(this);
@@ -87,6 +88,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             new("DisplayLayouts", "Display Layouts", "Save & auto-switch desktop icon & app window positions for 1, 2, or 3+ monitor setups", NavSectionKind.DisplayLayouts),
             new("RgbLighting", "RGB & Lighting", "Control Gigabyte, Sapphire, ASUS, MSI, PNY, Zotac, Razer, Logitech & Corsair RGB + AIO Watercooler LCD", NavSectionKind.RgbLighting),
             new("SoundCustomizer", "Sound & Mic", "Per-device 10-band Speaker EQ, Studio Mic tuning & live Discord/Game Voice Changers", NavSectionKind.SoundCustomizer),
+            new("CameraStudio", "Camera Studio", "Universal UVC & Anker C200/C300 webcam tweaker: permanent focus lock, FOV, color grading, privacy masks & firmware lab", NavSectionKind.CameraStudio),
             new("DriverUpdates", "Driver Updates", "Official WHQL & vendor driver updates for GPU, CPU, Motherboard, Sound Card, LAN/Wi-Fi & USB + Driver Backup", NavSectionKind.DriverUpdates),
             new("SystemSpeed", "System Speed", "CCleaner-style junk cleaner, Startup Apps manager, and hidden Windows 11 speed/gaming tweaks", NavSectionKind.SystemSpeed),
             new("ProWindowsSetup", "Pro OS Setup", "Essential power-user & fresh-Windows settings: classic right-click menu, show all tray icons, file extensions, hidden files, 1:1 raw mouse & more", NavSectionKind.ProWindowsSetup),
@@ -245,6 +247,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public DisplayLayoutsViewModel DisplayLayouts { get; }
     public RgbLightingViewModel RgbLighting { get; }
     public SoundCustomizerViewModel SoundCustomizer { get; }
+    public CameraStudioViewModel CameraStudio { get; }
     public DriverUpdatesViewModel DriverUpdates { get; }
     public SystemSpeedViewModel SystemSpeed { get; }
     public ProWindowsSetupViewModel ProWindowsSetup { get; }
@@ -312,6 +315,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsDisplayLayoutsView));
                 OnPropertyChanged(nameof(IsRgbLightingView));
                 OnPropertyChanged(nameof(IsSoundCustomizerView));
+                OnPropertyChanged(nameof(IsCameraStudioView));
                 OnPropertyChanged(nameof(IsDriverUpdatesView));
                 OnPropertyChanged(nameof(IsSystemSpeedView));
                 OnPropertyChanged(nameof(IsProWindowsSetupView));
@@ -337,6 +341,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 else if (_selectedSection.Kind == NavSectionKind.SoundCustomizer)
                 {
                     SoundCustomizer.OnSectionActivated();
+                }
+                else if (_selectedSection.Kind == NavSectionKind.CameraStudio)
+                {
+                    CameraStudio.OnSectionActivated();
                 }
                 else if (_selectedSection.Kind == NavSectionKind.DriverUpdates)
                 {
@@ -380,6 +388,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsDisplayLayoutsView => SelectedSection.Kind == NavSectionKind.DisplayLayouts;
     public bool IsRgbLightingView => SelectedSection.Kind == NavSectionKind.RgbLighting;
     public bool IsSoundCustomizerView => SelectedSection.Kind == NavSectionKind.SoundCustomizer;
+    public bool IsCameraStudioView => SelectedSection.Kind == NavSectionKind.CameraStudio;
     public bool IsDriverUpdatesView => SelectedSection.Kind == NavSectionKind.DriverUpdates;
     public bool IsSystemSpeedView => SelectedSection.Kind == NavSectionKind.SystemSpeed;
     public bool IsProWindowsSetupView => SelectedSection.Kind == NavSectionKind.ProWindowsSetup;
@@ -464,6 +473,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 DisplayLayouts.RefreshCommandStates();
                 RgbLighting.RefreshCommandStates();
                 SoundCustomizer.RefreshCommandStates();
+                CameraStudio.RefreshCommandStates();
                 DriverUpdates.RefreshCommandStates();
                 SystemSpeed.RefreshCommandStates();
                 ProWindowsSetup.RefreshCommandStates();
@@ -713,6 +723,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 await SoundCustomizer.ReloadAfterStartupBootInitAsync();
             }
 
+            // Apply Windows Boot Default camera profiles, Virtual Firmware Overrides & Anti-Hunt Focus-Lock Guardian
+            await Task.Run(() => CameraStudioService.ApplyStartupCameraProfilesOnBoot());
+
             await Task.Delay(1000);
 
             if (isWindowsAutoStart)
@@ -835,5 +848,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         DisplayLayouts.Dispose();
         RgbLighting.Dispose();
         SoundCustomizer.Dispose();
+        CameraStudio.Dispose();
     }
 }
