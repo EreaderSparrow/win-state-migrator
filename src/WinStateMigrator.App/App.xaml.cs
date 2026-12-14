@@ -7,8 +7,18 @@ namespace WinStateMigrator.App;
 
 public partial class App : Application
 {
+    public static bool IsExplicitShutdownRequested { get; private set; }
+
+    public static void RequestExplicitApplicationShutdown(int exitCode = 0)
+    {
+        IsExplicitShutdownRequested = true;
+        Current?.Shutdown(exitCode);
+    }
+
     protected override async void OnStartup(StartupEventArgs e)
     {
+        SessionEnding += (_, _) => IsExplicitShutdownRequested = true;
+
         DispatcherUnhandledException += (_, args) =>
         {
             var logPath = Path.Combine(Path.GetTempPath(), "WinStateMigrator_crash.log");
@@ -77,6 +87,7 @@ public partial class App : Application
                     await SaveWindowPngAsync(window, restorePng);
                 }
 
+                IsExplicitShutdownRequested = true;
                 window.Close();
                 Shutdown(0);
             }

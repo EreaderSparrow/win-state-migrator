@@ -24,6 +24,7 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
     private const uint NIF_TIP = 0x00000004;
 
     private const int WM_APP_TRAY = 0x8000 + 77;
+    private const int WM_LBUTTONUP = 0x0202;
     private const int WM_LBUTTONDBLCLK = 0x0203;
     private const int WM_RBUTTONUP = 0x0205;
     private const int WM_CONTEXTMENU = 0x007B;
@@ -64,6 +65,13 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
         try
         {
             await Task.Run(() => SoundCustomizerService.ApplyStartupAudioProfilesOnBoot(preHookAllActiveSpeakers: true), ct);
+        }
+        catch { }
+
+        // 0b. Promote system tray icons if Always Show All System Tray Icons is active
+        try
+        {
+            ProWindowsSetupService.InitializeFromSettingsOnStartup(settings);
         }
         catch { }
 
@@ -305,6 +313,12 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
             };
 
             _trayAdded = Shell_NotifyIconW(NIM_ADD, ref nid);
+            ProWindowsSetupService.PromoteOwnTrayIconInWindows11();
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(500).ConfigureAwait(false);
+                ProWindowsSetupService.PromoteOwnTrayIconInWindows11();
+            });
         });
     }
 
@@ -313,7 +327,7 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
         if (msg == WM_APP_TRAY)
         {
             int eventId = (int)(lParam & 0xFFFF);
-            if (eventId == WM_LBUTTONDBLCLK)
+            if (eventId is WM_LBUTTONUP or WM_LBUTTONDBLCLK)
             {
                 handled = true;
                 TriggerOpenMainWindow();
@@ -354,7 +368,7 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
             else if (cmd == 1003)
             {
                 Dispose();
-                Application.Current?.Shutdown(0);
+                App.RequestExplicitApplicationShutdown(0);
             }
         }
         finally

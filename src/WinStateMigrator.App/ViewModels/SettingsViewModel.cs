@@ -24,6 +24,7 @@ public sealed class SettingsViewModel : ObservableObject
     private bool _launchWithWindows;
     private bool _startMinimizedOnBoot;
     private bool _runHeadlessTrayOnStartup = true;
+    private bool _closeButtonMinimizesToTray;
     private StartupPageOption _selectedStartupPage;
     private bool _showTerminalOnStartup;
     private int _selectedMaxTerminalLines;
@@ -68,6 +69,7 @@ public sealed class SettingsViewModel : ObservableObject
         new("Sound & Mic", "SoundCustomizer"),
         new("Driver Updates", "DriverUpdates"),
         new("System Speed", "SystemSpeed"),
+        new("Pro OS Setup", "ProWindowsSetup"),
         new("Win11 Debloat", "Win11Debloat"),
         new("Settings", "Settings")
     ];
@@ -177,6 +179,12 @@ public sealed class SettingsViewModel : ObservableObject
     {
         get => _runHeadlessTrayOnStartup;
         set { if (SetProperty(ref _runHeadlessTrayOnStartup, value)) PersistCurrent(); }
+    }
+
+    public bool CloseButtonMinimizesToTray
+    {
+        get => _closeButtonMinimizesToTray;
+        set { if (SetProperty(ref _closeButtonMinimizesToTray, value)) PersistCurrent(); }
     }
 
     public StartupPageOption SelectedStartupPage
@@ -432,7 +440,7 @@ public sealed class SettingsViewModel : ObservableObject
 
             if (GitHubAutoUpdateService.LaunchAtomicSwapAndExit(stagedPath))
             {
-                Application.Current?.Dispatcher.Invoke(() => Application.Current.Shutdown());
+                Application.Current?.Dispatcher.Invoke(() => App.RequestExplicitApplicationShutdown(0));
             }
         });
     }
@@ -448,6 +456,7 @@ public sealed class SettingsViewModel : ObservableObject
             _launchWithWindows = s.LaunchWithWindows || actualTaskRegistered;
             _startMinimizedOnBoot = s.StartMinimizedOnBoot;
             _runHeadlessTrayOnStartup = s.RunHeadlessTrayOnStartup;
+            _closeButtonMinimizesToTray = s.CloseButtonMinimizesToTray;
             _selectedStartupPage = StartupPageOptions.FirstOrDefault(o => o.SectionKey.Equals(s.DefaultStartupSectionKey, StringComparison.OrdinalIgnoreCase)) ?? StartupPageOptions[0];
             _showTerminalOnStartup = s.ShowTerminalOnStartup;
             _selectedMaxTerminalLines = MaxTerminalLineOptions.Contains(s.MaxTerminalLines) ? s.MaxTerminalLines : 600;
@@ -487,6 +496,7 @@ public sealed class SettingsViewModel : ObservableObject
             LaunchWithWindows = _launchWithWindows,
             StartMinimizedOnBoot = _startMinimizedOnBoot,
             RunHeadlessTrayOnStartup = _runHeadlessTrayOnStartup,
+            CloseButtonMinimizesToTray = _closeButtonMinimizesToTray,
             DefaultStartupSectionKey = _selectedStartupPage.SectionKey,
             ShowTerminalOnStartup = _showTerminalOnStartup,
             MaxTerminalLines = _selectedMaxTerminalLines,

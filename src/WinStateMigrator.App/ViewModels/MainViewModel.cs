@@ -65,6 +65,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         SoundCustomizer = new SoundCustomizerViewModel(this);
         DriverUpdates = new DriverUpdatesViewModel(this);
         SystemSpeed = new SystemSpeedViewModel(this);
+        ProWindowsSetup = new ProWindowsSetupViewModel(this);
         Win11Debloat = new Win11DebloatViewModel(this);
         Settings = new SettingsViewModel(this);
         _selectedLayoutMode = LayoutModeOptions[0];
@@ -88,6 +89,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             new("SoundCustomizer", "Sound & Mic", "Per-device 10-band Speaker EQ, Studio Mic tuning & live Discord/Game Voice Changers", NavSectionKind.SoundCustomizer),
             new("DriverUpdates", "Driver Updates", "Official WHQL & vendor driver updates for GPU, CPU, Motherboard, Sound Card, LAN/Wi-Fi & USB + Driver Backup", NavSectionKind.DriverUpdates),
             new("SystemSpeed", "System Speed", "CCleaner-style junk cleaner, Startup Apps manager, and hidden Windows 11 speed/gaming tweaks", NavSectionKind.SystemSpeed),
+            new("ProWindowsSetup", "Pro OS Setup", "Essential power-user & fresh-Windows settings: classic right-click menu, show all tray icons, file extensions, hidden files, 1:1 raw mouse & more", NavSectionKind.ProWindowsSetup),
             new("Win11Debloat", "Win11 Debloat", "1-click safe Windows 11 debloat: Copilot, OneDrive, telemetry, ads, background apps & bloatware", NavSectionKind.Win11Debloat),
             new("FullSnapshotTools", "Full Snapshot & Apps", "Multi-category backup/restore, Dry-Run Diff Preview, Winget app reinstall & Watch Mode", NavSectionKind.FullTools),
             new("ActivityLog", "Activity Log", "Complete timestamped audit log of scans, backups, restores & file moves", NavSectionKind.ActivityLog),
@@ -245,6 +247,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public SoundCustomizerViewModel SoundCustomizer { get; }
     public DriverUpdatesViewModel DriverUpdates { get; }
     public SystemSpeedViewModel SystemSpeed { get; }
+    public ProWindowsSetupViewModel ProWindowsSetup { get; }
     public Win11DebloatViewModel Win11Debloat { get; }
     public SettingsViewModel Settings { get; }
     public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
@@ -311,6 +314,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsSoundCustomizerView));
                 OnPropertyChanged(nameof(IsDriverUpdatesView));
                 OnPropertyChanged(nameof(IsSystemSpeedView));
+                OnPropertyChanged(nameof(IsProWindowsSetupView));
                 OnPropertyChanged(nameof(IsWin11DebloatView));
                 OnPropertyChanged(nameof(IsFullToolsView));
                 OnPropertyChanged(nameof(IsActivityLogView));
@@ -341,6 +345,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 else if (_selectedSection.Kind == NavSectionKind.SystemSpeed)
                 {
                     SystemSpeed.OnSectionActivated();
+                }
+                else if (_selectedSection.Kind == NavSectionKind.ProWindowsSetup)
+                {
+                    ProWindowsSetup.OnSectionActivated();
                 }
                 else if (_selectedSection.Kind == NavSectionKind.Settings)
                 {
@@ -374,6 +382,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsSoundCustomizerView => SelectedSection.Kind == NavSectionKind.SoundCustomizer;
     public bool IsDriverUpdatesView => SelectedSection.Kind == NavSectionKind.DriverUpdates;
     public bool IsSystemSpeedView => SelectedSection.Kind == NavSectionKind.SystemSpeed;
+    public bool IsProWindowsSetupView => SelectedSection.Kind == NavSectionKind.ProWindowsSetup;
     public bool IsWin11DebloatView => SelectedSection.Kind == NavSectionKind.Win11Debloat;
     public bool IsFullToolsView => SelectedSection.Kind == NavSectionKind.FullTools;
     public bool IsActivityLogView => SelectedSection.Kind == NavSectionKind.ActivityLog;
@@ -457,6 +466,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 SoundCustomizer.RefreshCommandStates();
                 DriverUpdates.RefreshCommandStates();
                 SystemSpeed.RefreshCommandStates();
+                ProWindowsSetup.RefreshCommandStates();
                 Win11Debloat.RefreshCommandStates();
                 Settings.RefreshCommandStates();
                 RefreshActiveCategoryCommands();
@@ -693,6 +703,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         try
         {
+            // Ensure Windows 11 system tray auto-promoter runs if enabled
+            await Task.Run(() => ProWindowsSetupService.InitializeFromSettingsOnStartup());
+
             // Apply per-device Windows Boot Default audio profiles & pre-hook physical speakers on startup
             if (IsElevated)
             {

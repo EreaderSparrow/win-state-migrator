@@ -108,7 +108,7 @@
                                        FontWeight="Bold"
                                        Foreground="#F9FAFB" />
                             <Border Background="#263B82F6" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v2.1.1" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
+                                <TextBlock Text="v2.2.0" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Windows All-In-One Maintenance"
@@ -1026,6 +1026,26 @@
                     </StackPanel>
 
                     <views:SystemSpeedControl Grid.Row="1" DataContext="{Binding SystemSpeed}" />
+                </Grid>
+
+                <!-- =============================================================== -->
+                <!-- VIEW 1P: PRO WINDOWS SETUP (POWER-USER & FRESH OS ESSENTIALS)   -->
+                <!-- =============================================================== -->
+                <Grid Visibility="{Binding IsProWindowsSetupView, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="Pro Windows Setup (Fresh OS Essentials)" FontSize="24" FontWeight="SemiBold" Foreground="#F9FAFB" />
+                        <TextBlock Text="All the Windows 11 settings enthusiasts always configure on a new PC: Classic Right-Click Menu, Always Show All Tray Icons, File Extensions, Hidden Files, 1:1 Raw Mouse Aim &amp; more."
+                                   Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12.5"
+                                   Margin="0,3,0,0" />
+                    </StackPanel>
+
+                    <views:ProWindowsSetupControl Grid.Row="1" DataContext="{Binding ProWindowsSetup}" />
                 </Grid>
 
                 <!-- =============================================================== -->

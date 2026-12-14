@@ -13,6 +13,7 @@ public enum NavSectionKind
     SoundCustomizer,
     DriverUpdates,
     SystemSpeed,
+    ProWindowsSetup,
     Win11Debloat,
     FullTools,
     ActivityLog,

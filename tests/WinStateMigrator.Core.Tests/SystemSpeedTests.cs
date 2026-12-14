@@ -41,12 +41,86 @@ public sealed class SystemSpeedTests : IDisposable
     [Fact]
     public void AllPerformanceTweaks_ContainsExpectedProOptimizations()
     {
-        var ids = SystemSpeedService.AllPerformanceTweaks.Select(t => t.Id).ToHashSet();
-        Assert.Contains("ultimate-power", ids);
-        Assert.Contains("hags", ids);
-        Assert.Contains("mmcss-gaming", ids);
-        Assert.Contains("no-power-throttling", ids);
-        Assert.Contains("ntfs-no-lastaccess", ids);
+        var byId = SystemSpeedService.AllPerformanceTweaks.ToDictionary(t => t.Id, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("ultimate-power", byId.Keys);
+        Assert.Contains("hags", byId.Keys);
+        Assert.Contains("mmcss-gaming", byId.Keys);
+        Assert.Contains("no-power-throttling", byId.Keys);
+        Assert.Contains("ntfs-no-lastaccess", byId.Keys);
+        Assert.Contains("show-all-tray-icons", byId.Keys);
+        Assert.Contains("raw-mouse", byId.Keys);
+
+        // Both Always Show All System Tray Icons and Disable Mouse Acceleration (1:1 Raw Aim) must be ticked by default
+        Assert.True(byId["show-all-tray-icons"].IsRecommendedDefault);
+        Assert.True(byId["raw-mouse"].IsRecommendedDefault);
+    }
+
+    [Fact]
+    public void ProWindowsSetup_ContainsFreshOsEssentialsAndPromotesTrayIconsCleanly()
+    {
+        var tweaks = ProWindowsSetupService.AllTweaks;
+        Assert.True(tweaks.Count >= 14);
+
+        var byId = tweaks.ToDictionary(t => t.Id, StringComparer.OrdinalIgnoreCase);
+        Assert.True(byId["show-all-tray-icons"].IsRecommendedDefault);
+        Assert.True(byId["raw-mouse"].IsRecommendedDefault);
+        Assert.True(byId["classic-context-menu"].IsRecommendedDefault);
+        Assert.True(byId["show-file-extensions"].IsRecommendedDefault);
+        Assert.True(byId["show-hidden-files"].IsRecommendedDefault);
+        Assert.True(byId["explorer-open-this-pc"].IsRecommendedDefault);
+        Assert.True(byId["end-task-on-taskbar"].IsRecommendedDefault);
+
+        // Verify live state probe runs safely across all tweaks without throwing
+        var liveStates = ProWindowsSetupService.QueryAllLiveStates();
+        Assert.Equal(tweaks.Count, liveStates.Count);
+        Assert.All(liveStates, s => Assert.False(string.IsNullOrWhiteSpace(s.StatusBadgeText)));
+
+        // Verify NotifyIconSettings promotion & backup restoration in an isolated scratch HKCU key
+        string scratchKeyPath = $@"Software\WAOM_UnitTest_Tray_{Guid.NewGuid():N}";
+        try
+        {
+            using (var root = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(scratchKeyPath, writable: true)!)
+            {
+                using (var icon1 = root.CreateSubKey("10001", writable: true)!)
+                {
+                    icon1.SetValue("ExecutablePath", @"C:\Apps\Discord\Discord.exe");
+                    icon1.SetValue("IsPromoted", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                }
+                using (var icon2 = root.CreateSubKey("10002", writable: true)!)
+                {
+                    icon2.SetValue("ExecutablePath", @"C:\Program Files\WAOM\WAOM.exe");
+                    icon2.SetValue("IsPromoted", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                }
+                using (var icon3 = root.CreateSubKey("10003", writable: true)!)
+                {
+                    icon3.SetValue("ExecutablePath", @"C:\Games\Steam\steam.exe");
+                }
+
+                var (promotedNow, total, originals) = ProWindowsSetupService.PromoteIconsInRegistryKey(root);
+                Assert.Equal(3, total);
+                Assert.Equal(2, promotedNow);
+                Assert.Equal(0, originals["10001"]);
+                Assert.Equal(1, originals["10002"]);
+                Assert.Equal(0, originals["10003"]);
+
+                foreach (var sub in root.GetSubKeyNames())
+                {
+                    using var check = root.OpenSubKey(sub, writable: false)!;
+                    Assert.Equal(1, check.GetValue("IsPromoted"));
+                }
+
+                int restored = ProWindowsSetupService.RestoreIconsInRegistryKey(root, originals);
+                Assert.Equal(3, restored);
+                using var r1 = root.OpenSubKey("10001", writable: false)!;
+                using var r2 = root.OpenSubKey("10002", writable: false)!;
+                Assert.Equal(0, r1.GetValue("IsPromoted"));
+                Assert.Equal(1, r2.GetValue("IsPromoted"));
+            }
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(scratchKeyPath, throwOnMissingSubKey: false);
+        }
     }
 
     [Fact]

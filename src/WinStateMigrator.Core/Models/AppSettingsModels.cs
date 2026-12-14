@@ -15,6 +15,8 @@ public sealed record AppSettings
     public bool LaunchWithWindows { get; init; } = false;
     public bool StartMinimizedOnBoot { get; init; } = false;
     public bool RunHeadlessTrayOnStartup { get; init; } = true;
+    public bool CloseButtonMinimizesToTray { get; init; } = false;
+    public bool AlwaysPromoteNewTrayIcons { get; init; } = false;
     public string DefaultStartupSectionKey { get; init; } = CategoryMapper.Gaming;
     public bool ShowTerminalOnStartup { get; init; } = true;
     public int MaxTerminalLines { get; init; } = 600;

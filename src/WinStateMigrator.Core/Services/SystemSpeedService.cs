@@ -167,9 +167,12 @@ public static partial class SystemSpeedService
         new("snappy-ui", "Snappier Menus & Faster Shutdown", "UI & Responsiveness",
             "Reduces MenuShowDelay from 400ms to 20ms and trims WaitToKillAppTimeout for noticeably snappier menus and faster shutdowns.",
             RequiresAdmin: false, IsRecommendedDefault: true),
+        new("show-all-tray-icons", "Always Show All System Tray Icons (No Hidden '^' Overflow)", "UI & Taskbar",
+            "Promotes every Windows 11 taskbar tray icon out of the hidden '^' overflow menu immediately — and auto-promotes new apps automatically without manual ticking.",
+            RequiresAdmin: false, IsRecommendedDefault: true),
         new("raw-mouse", "Disable Mouse Acceleration (1:1 Raw Aim)", "GPU & Gaming",
-            "Disables 'Enhance Pointer Precision' so cursor movement is 1:1 linear — essential for FPS gaming and precision editing.",
-            RequiresAdmin: false, IsRecommendedDefault: false),
+            "Disables 'Enhance Pointer Precision' live (zero sign-out required) so cursor movement is 1:1 linear — essential for FPS gaming and precision editing.",
+            RequiresAdmin: false, IsRecommendedDefault: true),
         new("flush-dns", "Flush DNS Resolver Cache", "Network",
             "Clears stale DNS entries to resolve sluggish page loads and connection hiccups.",
             RequiresAdmin: false, IsRecommendedDefault: true)
@@ -2448,7 +2451,7 @@ public static partial class SystemSpeedService
                 SetRegDwordSafe(Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "SystemResponsiveness", 20);
                 SetRegDwordSafe(Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "NetworkThrottlingIndex", 10);
                 SetRegStringSafe(Registry.CurrentUser, @"Control Panel\Desktop", "MenuShowDelay", "400");
-                SetRegStringSafe(Registry.CurrentUser, @"Control Panel\Mouse", "MouseSpeed", "1");
+                ProWindowsSetupService.SetRawMouseInput(disableAcceleration: false);
                 return new PerformanceTweakResult("restore", "Restore Performance Defaults", true,
                     "Reverted power plan to Balanced, restored MMCSS defaults, Power Throttling, menu delay, and mouse precision.");
             }
@@ -2507,11 +2510,15 @@ public static partial class SystemSpeedService
                     SetRegStringSafe(Registry.CurrentUser, @"Control Panel\Desktop", "HungAppTimeout", "1000");
                     return new PerformanceTweakResult(tweakId, "Snappier Menus & Faster Shutdown", true, "Set MenuShowDelay=20ms and faster shutdown timeouts.");
 
+                case "show-all-tray-icons":
+                {
+                    var detail = ProWindowsSetupService.SetAlwaysShowAllTrayIcons(enable: true);
+                    return new PerformanceTweakResult(tweakId, "Always Show All System Tray Icons", true, detail);
+                }
+
                 case "raw-mouse":
-                    SetRegStringSafe(Registry.CurrentUser, @"Control Panel\Mouse", "MouseSpeed", "0");
-                    SetRegStringSafe(Registry.CurrentUser, @"Control Panel\Mouse", "MouseThreshold1", "0");
-                    SetRegStringSafe(Registry.CurrentUser, @"Control Panel\Mouse", "MouseThreshold2", "0");
-                    return new PerformanceTweakResult(tweakId, "Disable Mouse Acceleration (1:1 Raw)", true, "Disabled Enhance Pointer Precision (takes effect on next sign-in).");
+                    ProWindowsSetupService.SetRawMouseInput(disableAcceleration: true);
+                    return new PerformanceTweakResult(tweakId, "Disable Mouse Acceleration (1:1 Raw)", true, "Disabled Enhance Pointer Precision live via SPI_SETMOUSE (active immediately!).");
 
                 case "flush-dns":
                     TryRun("ipconfig.exe", ["/flushdns"]);

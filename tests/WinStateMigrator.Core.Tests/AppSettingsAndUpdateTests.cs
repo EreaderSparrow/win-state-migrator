@@ -19,7 +19,9 @@ public sealed class AppSettingsAndUpdateTests
             {
                 LaunchWithWindows = true,
                 StartMinimizedOnBoot = true,
-                DefaultStartupSectionKey = "DriverUpdates",
+                CloseButtonMinimizesToTray = true,
+                AlwaysPromoteNewTrayIcons = true,
+                DefaultStartupSectionKey = "ProWindowsSetup",
                 ShowTerminalOnStartup = false,
                 MaxTerminalLines = 1500,
                 AutoUpdateMode = GitHubAutoUpdateMode.PromptBeforeInstall,
@@ -42,7 +44,9 @@ public sealed class AppSettingsAndUpdateTests
 
             Assert.True(loaded.LaunchWithWindows);
             Assert.True(loaded.StartMinimizedOnBoot);
-            Assert.Equal("DriverUpdates", loaded.DefaultStartupSectionKey);
+            Assert.True(loaded.CloseButtonMinimizesToTray);
+            Assert.True(loaded.AlwaysPromoteNewTrayIcons);
+            Assert.Equal("ProWindowsSetup", loaded.DefaultStartupSectionKey);
             Assert.False(loaded.ShowTerminalOnStartup);
             Assert.Equal(1500, loaded.MaxTerminalLines);
             Assert.Equal(GitHubAutoUpdateMode.PromptBeforeInstall, loaded.AutoUpdateMode);

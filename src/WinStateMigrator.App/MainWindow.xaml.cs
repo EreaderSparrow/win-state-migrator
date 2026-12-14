@@ -4,8 +4,10 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using WinStateMigrator.App.Infrastructure;
 using WinStateMigrator.App.ViewModels;
 using WinStateMigrator.App.Views;
+using WinStateMigrator.Core.Services;
 
 namespace WinStateMigrator.App;
 
@@ -15,6 +17,7 @@ public partial class MainWindow : Window
     private readonly List<PopOutToolWindow> _popOutWindows = [];
     private PopOutToolWindow? _explorerPopOut;
     private PopOutToolWindow? _searchPopOut;
+    private MainWindowTrayHost? _trayHost;
     private GridLength _savedTerminalHeight = new(150);
 
     public MainWindow()
@@ -278,8 +281,67 @@ public partial class MainWindow : Window
         }
     }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        EnsureTrayHostInitialized();
+    }
+
+    private MainWindowTrayHost EnsureTrayHostInitialized()
+    {
+        _trayHost ??= new MainWindowTrayHost(
+            onRestoreWindowRequested: RestoreFromSystemTray,
+            onRgbLightsOutRequested: () => _viewModel.RgbLighting.LightsOutCommand.Execute(null),
+            onExitApplicationRequested: () => App.RequestExplicitApplicationShutdown(0));
+        return _trayHost;
+    }
+
+    public void RestoreFromSystemTray()
+    {
+        _trayHost?.HideTrayIcon();
+
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Activate();
+        Topmost = true;
+        Topmost = false;
+        Focus();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (!App.IsExplicitShutdownRequested && AppSettingsService.Load().CloseButtonMinimizesToTray)
+        {
+            e.Cancel = true;
+
+            foreach (var win in _popOutWindows.ToList())
+            {
+                win.Close();
+            }
+
+            EnsureTrayHostInitialized().ShowTrayIcon();
+            Hide();
+            LiveTerminalBus.Info("Minimized WAOM to system tray (click tray icon to reopen, or right-click tray icon → Exit WAOM).");
+            return;
+        }
+
+        base.OnClosing(e);
+    }
+
     protected override void OnClosed(EventArgs e)
     {
+        ProWindowsSetupService.StopLiveTrayAutoPromoter();
+        _trayHost?.Dispose();
+        _trayHost = null;
+
         foreach (var win in _popOutWindows.ToList())
         {
             win.Close();
