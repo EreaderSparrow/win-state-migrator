@@ -24,5 +24,6 @@
   <ItemGroup>
     <EmbeddedResource Include="..\..\config\signatures.toml" LogicalName="WinStateMigrator.Core.DefaultSignatures.toml" />
     <EmbeddedResource Include="..\..\assets\waom_apo_engine.zip" LogicalName="WinStateMigrator.Core.WaomApoEngine.zip" />
+    <EmbeddedResource Include="..\..\assets\waom_selfie_seg.onnx" LogicalName="WinStateMigrator.Core.WaomSelfieSeg.onnx" />
   </ItemGroup>
 </Project>

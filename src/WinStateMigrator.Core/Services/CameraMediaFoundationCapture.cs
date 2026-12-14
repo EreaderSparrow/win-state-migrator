@@ -61,9 +61,14 @@ public sealed unsafe class CameraMediaFoundationCapture : IDisposable
     public bool IsStreaming => _isStreaming;
     public int ActiveWidth => _activeWidth;
     public int ActiveHeight => _activeHeight;
+    public string AiAccelerationBadge => _isp.AiAccelerationBadge;
+    public string LatestSampledCornerColorHex => _isp.LatestSampledCornerColorHex;
 
     public void UpdateLiveIspSettings(CameraIspSettings settings) =>
         _liveIspSettings = settings;
+
+    public void SetCustomBackgroundBgraFrame(byte[]? bgraPixels, int width, int height) =>
+        _isp.SetCustomBackgroundBgraFrame(bgraPixels, width, height);
 
     public static Dictionary<string, string> EnumerateMediaFoundationSymbolicLinks()
     {
@@ -704,6 +709,7 @@ public sealed unsafe class CameraMediaFoundationCapture : IDisposable
         if (_disposed) return;
         _disposed = true;
         StopPreview();
+        _isp.Dispose();
     }
 
     // =========================================================================

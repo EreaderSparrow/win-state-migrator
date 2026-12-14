@@ -78,6 +78,28 @@ public sealed class CameraMaskShapeChipViewModel : ObservableObject
 }
 
 public sealed record CameraMaskOutsideChoice(CameraMaskOutsideMode Mode, string Label);
+public sealed record CameraVirtualBgChoice(CameraVirtualBackgroundEffect Effect, string Label);
+
+public sealed class CameraGreenScreenModeChipViewModel : ObservableObject
+{
+    private bool _isSelected;
+
+    public CameraGreenScreenModeChipViewModel(CameraGreenScreenKeyMode mode, string label, bool isSelected = false)
+    {
+        Mode = mode;
+        Label = label;
+        _isSelected = isSelected;
+    }
+
+    public CameraGreenScreenKeyMode Mode { get; }
+    public string Label { get; }
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+}
 
 public sealed class SavedCameraPresetChipViewModel : ObservableObject
 {
@@ -202,6 +224,17 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
     private double _privacyZoneWidthPercent = 25.0;
     private double _privacyZoneHeightPercent = 40.0;
 
+    // ── Green Screen & Virtual Background State ───────────────────────────────────
+    private CameraGreenScreenKeyMode _greenScreenMode = CameraGreenScreenKeyMode.Off;
+    private CameraVirtualBgChoice _selectedVirtualBgChoice;
+    private bool _ecoLowResourceAi = true;
+    private string _chromaKeyColorHex = "#00B140";
+    private double _greenScreenThreshold = 42.0;
+    private double _greenScreenFeather = 20.0;
+    private double _greenScreenSpillSuppression = 55.0;
+    private double _backgroundBlurStrength = 65.0;
+    private string _customBackgroundImagePath = string.Empty;
+
     // ── Firmware & Custom Override Lab State ──────────────────────────────────────
     private FirmwareBinaryAnalysisReport? _loadedFirmwareReport;
     private bool _confirmCustomFirmwareFlashRisk;
@@ -217,6 +250,16 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
         new(CameraMaskOutsideMode.TransparentCutout, "Transparent Alpha Cutout (PNG Snapshots)")
     ];
 
+    public static IReadOnlyList<CameraVirtualBgChoice> VirtualBgChoices { get; } =
+    [
+        new(CameraVirtualBackgroundEffect.VirtualGreenScreen, "🟩 Pure Broadcast Green Screen (#00FF00)"),
+        new(CameraVirtualBackgroundEffect.StudioBokehBlur, "🌫 DSLR Portrait Bokeh Background Blur"),
+        new(CameraVirtualBackgroundEffect.CyberNeonStudio, "🌌 Cyber Neon Studio Backdrop"),
+        new(CameraVirtualBackgroundEffect.ExecutiveDarkLounge, "🎙 Warm Podcast Studio Backdrop"),
+        new(CameraVirtualBackgroundEffect.CustomImage, "🖼 Custom Background Image (.png / .jpg / .webp)"),
+        new(CameraVirtualBackgroundEffect.TransparentCutout, "⬛ Transparent Alpha Cutout (PNG Overlay)")
+    ];
+
     public static IReadOnlyList<string> BorderColorSwatches { get; } =
         ["#3B82F6", "#10B981", "#F59E0B", "#EC4899", "#8B5CF6", "#FFFFFF"];
 
@@ -225,11 +268,19 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
         _main = main;
         _savedState = CameraStudioService.LoadState();
         _selectedMaskOutsideChoice = MaskOutsideChoices[0];
+        _selectedVirtualBgChoice = VirtualBgChoices[0];
 
         Cameras = [];
         ResolutionChips = [];
         SavedPresets = [];
         InstalledVirtualOverrides = new ObservableCollection<VirtualFirmwareOverridePackage>(_savedState.SafeVirtualOverrides);
+
+        GreenScreenModeChips =
+        [
+            new(CameraGreenScreenKeyMode.Off, "Off", isSelected: true),
+            new(CameraGreenScreenKeyMode.AiPersonNoCloth, "✨ AI Person Cutout (No Cloth)"),
+            new(CameraGreenScreenKeyMode.ChromaColorKey, "🟢 Chroma Key (Cloth / Wall)")
+        ];
 
         ColorLookChips =
         [
@@ -362,6 +413,45 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
             }
         });
 
+        SelectGreenScreenModeCommand = new RelayCommand(p =>
+        {
+            if (p is CameraGreenScreenModeChipViewModel chip)
+            {
+                GreenScreenMode = chip.Mode;
+            }
+        });
+
+        SetChromaKeyPresetCommand = new RelayCommand(p =>
+        {
+            if (p is string cmd)
+            {
+                if (cmd.Equals("AUTO", StringComparison.OrdinalIgnoreCase))
+                {
+                    ChromaKeyColorHex = _capture.LatestSampledCornerColorHex;
+                    if (GreenScreenMode == CameraGreenScreenKeyMode.Off)
+                    {
+                        GreenScreenMode = CameraGreenScreenKeyMode.ChromaColorKey;
+                    }
+                    StatusMessage = $"🎯 Sampled background corner color {ChromaKeyColorHex} from live camera feed for Chroma Key!";
+                }
+                else if (cmd.StartsWith('#'))
+                {
+                    ChromaKeyColorHex = cmd;
+                    if (GreenScreenMode == CameraGreenScreenKeyMode.Off)
+                    {
+                        GreenScreenMode = CameraGreenScreenKeyMode.ChromaColorKey;
+                    }
+                }
+            }
+        });
+
+        BrowseCustomBackgroundCommand = new RelayCommand(BrowseCustomBackgroundImage);
+        ClearCustomBackgroundCommand = new RelayCommand(() =>
+        {
+            CustomBackgroundImagePath = string.Empty;
+            _capture.SetCustomBackgroundBgraFrame(null, 0, 0);
+        });
+
         ExportAiOverrideTemplateCommand = new RelayCommand(ExportAiVirtualOverrideTemplate, () => SelectedCamera is not null);
         ImportVirtualOverrideCommand = new RelayCommand(ImportVirtualOverridePackage);
         RemoveVirtualOverrideCommand = new RelayCommand(p =>
@@ -396,6 +486,7 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
     public ObservableCollection<SavedCameraPresetChipViewModel> SavedPresets { get; }
     public ObservableCollection<CameraColorLookChipViewModel> ColorLookChips { get; }
     public ObservableCollection<CameraMaskShapeChipViewModel> MaskShapeChips { get; }
+    public ObservableCollection<CameraGreenScreenModeChipViewModel> GreenScreenModeChips { get; }
     public ObservableCollection<VirtualFirmwareOverridePackage> InstalledVirtualOverrides { get; }
 
     public AsyncRelayCommand RefreshCamerasCommand { get; }
@@ -419,6 +510,10 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
     public RelayCommand SelectColorLookCommand { get; }
     public RelayCommand SelectMaskShapeCommand { get; }
     public RelayCommand SelectBorderColorCommand { get; }
+    public RelayCommand SelectGreenScreenModeCommand { get; }
+    public RelayCommand SetChromaKeyPresetCommand { get; }
+    public RelayCommand BrowseCustomBackgroundCommand { get; }
+    public RelayCommand ClearCustomBackgroundCommand { get; }
     public RelayCommand ExportAiOverrideTemplateCommand { get; }
     public RelayCommand ImportVirtualOverrideCommand { get; }
     public RelayCommand RemoveVirtualOverrideCommand { get; }
@@ -1146,6 +1241,106 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
         set { if (SetProperty(ref _privacyZoneHeightPercent, Math.Round(value, 0))) PushLiveIspAndScheduleSave(); }
     }
 
+    // ── Green Screen & Virtual Background Properties ──────────────────────────────
+
+    public CameraGreenScreenKeyMode GreenScreenMode
+    {
+        get => _greenScreenMode;
+        set
+        {
+            if (SetProperty(ref _greenScreenMode, value))
+            {
+                foreach (var c in GreenScreenModeChips) c.IsSelected = c.Mode == value;
+                OnPropertyChanged(nameof(IsGreenScreenActive));
+                OnPropertyChanged(nameof(IsAiGreenScreenMode));
+                OnPropertyChanged(nameof(IsChromaKeyMode));
+                PushLiveIspAndScheduleSave();
+                StatusMessage = value switch
+                {
+                    CameraGreenScreenKeyMode.AiPersonNoCloth => "✨ Enabled AI Person Cutout (No Green Cloth Needed • DirectML/SIMD Eco Engine)!",
+                    CameraGreenScreenKeyMode.ChromaColorKey => $"🟢 Enabled Physical Chroma Key ({ChromaKeyColorHex}) with automatic edge Spill Suppression!",
+                    _ => "Disabled Green Screen / Virtual Background."
+                };
+            }
+        }
+    }
+
+    public bool IsGreenScreenActive => _greenScreenMode != CameraGreenScreenKeyMode.Off;
+    public bool IsAiGreenScreenMode => _greenScreenMode == CameraGreenScreenKeyMode.AiPersonNoCloth;
+    public bool IsChromaKeyMode => _greenScreenMode == CameraGreenScreenKeyMode.ChromaColorKey;
+
+    public CameraVirtualBgChoice SelectedVirtualBgChoice
+    {
+        get => _selectedVirtualBgChoice;
+        set
+        {
+            if (value is not null && SetProperty(ref _selectedVirtualBgChoice, value))
+            {
+                OnPropertyChanged(nameof(IsBokehBlurBgSelected));
+                OnPropertyChanged(nameof(IsCustomImageBgSelected));
+                PushLiveIspAndScheduleSave();
+            }
+        }
+    }
+
+    public bool IsBokehBlurBgSelected => _selectedVirtualBgChoice.Effect == CameraVirtualBackgroundEffect.StudioBokehBlur;
+    public bool IsCustomImageBgSelected => _selectedVirtualBgChoice.Effect == CameraVirtualBackgroundEffect.CustomImage;
+
+    public bool EcoLowResourceAi
+    {
+        get => _ecoLowResourceAi;
+        set { if (SetProperty(ref _ecoLowResourceAi, value)) PushLiveIspAndScheduleSave(); }
+    }
+
+    public string ChromaKeyColorHex
+    {
+        get => _chromaKeyColorHex;
+        set { if (SetProperty(ref _chromaKeyColorHex, string.IsNullOrWhiteSpace(value) ? "#00B140" : value.Trim())) PushLiveIspAndScheduleSave(); }
+    }
+
+    public double GreenScreenThreshold
+    {
+        get => _greenScreenThreshold;
+        set { if (SetProperty(ref _greenScreenThreshold, Math.Round(Math.Clamp(value, 5, 95), 0))) PushLiveIspAndScheduleSave(); }
+    }
+
+    public double GreenScreenFeather
+    {
+        get => _greenScreenFeather;
+        set { if (SetProperty(ref _greenScreenFeather, Math.Round(Math.Clamp(value, 1, 60), 0))) PushLiveIspAndScheduleSave(); }
+    }
+
+    public double GreenScreenSpillSuppression
+    {
+        get => _greenScreenSpillSuppression;
+        set { if (SetProperty(ref _greenScreenSpillSuppression, Math.Round(Math.Clamp(value, 0, 100), 0))) PushLiveIspAndScheduleSave(); }
+    }
+
+    public double BackgroundBlurStrength
+    {
+        get => _backgroundBlurStrength;
+        set { if (SetProperty(ref _backgroundBlurStrength, Math.Round(Math.Clamp(value, 15, 100), 0))) PushLiveIspAndScheduleSave(); }
+    }
+
+    public string CustomBackgroundImagePath
+    {
+        get => _customBackgroundImagePath;
+        set
+        {
+            if (SetProperty(ref _customBackgroundImagePath, value ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(CustomBackgroundFileLabel));
+                LoadCustomBackgroundPixelsIntoEngine(_customBackgroundImagePath);
+                PushLiveIspAndScheduleSave();
+            }
+        }
+    }
+
+    public string CustomBackgroundFileLabel =>
+        string.IsNullOrWhiteSpace(_customBackgroundImagePath)
+            ? "No custom backdrop image selected"
+            : Path.GetFileName(_customBackgroundImagePath);
+
     // ── Firmware & Custom Override Lab Properties ─────────────────────────────────
 
     public FirmwareBinaryAnalysisReport? LoadedFirmwareReport
@@ -1316,12 +1511,37 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
 
         RebuildResolutionChips(caps);
 
-        // Load saved last state for this camera (or live hardware state if first time)
-        var savedForCam = _savedState.SafeLastStates.FirstOrDefault(s => s.BelongsToCamera(cam))
-                          ?? _savedState.SafePresets.FirstOrDefault(p => p.IsStartupDefault && p.BelongsToCamera(cam))
-                          ?? CameraStudioService.CreateCurrentSnapshotProfile(cam, caps);
+        // If a Windows Boot Default preset exists for this camera, honor it;
+        // otherwise read the camera's TRUE live hardware UVC/XU values directly from the sensor
+        // while preserving any saved Software Studio (Grading / Green Screen / Masking / Resolution) preferences!
+        var bootPreset = _savedState.SafePresets.FirstOrDefault(p => p.IsStartupDefault && p.BelongsToCamera(cam));
+        var lastSaved = _savedState.SafeLastStates.FirstOrDefault(s => s.BelongsToCamera(cam));
+        var liveHardware = CameraStudioService.CreateCurrentSnapshotProfile(cam, caps);
 
-        LoadProfileIntoUiSilent(savedForCam);
+        SavedCameraProfile initialProfile;
+        if (bootPreset is not null)
+        {
+            initialProfile = bootPreset;
+        }
+        else if (lastSaved is not null)
+        {
+            var bestRes = caps.SupportedResolutions.Any(r => r.Tier == lastSaved.PreferredResolution)
+                ? lastSaved.PreferredResolution
+                : liveHardware.PreferredResolution;
+
+            initialProfile = liveHardware with
+            {
+                PreferredResolution = bestRes,
+                LockFocusGuardian = lastSaved.LockFocusGuardian,
+                IspSettings = lastSaved.SafeIsp
+            };
+        }
+        else
+        {
+            initialProfile = liveHardware;
+        }
+
+        LoadProfileIntoUiSilent(initialProfile);
         RefreshSavedPresetsForSelectedCamera();
         EnsureGuardianStateMatchesUi();
 
@@ -1371,6 +1591,16 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
 
         IsPreviewRunning = ok && _capture.IsStreaming;
         StatusMessage = msg;
+        if (IsPreviewRunning && !_autoFocus)
+        {
+            // Defeat Anker C200 firmware stream-open focus jump (+280ms after stream starts)
+            int lockedFocus = _manualFocusValue;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(280).ConfigureAwait(false);
+                CameraDirectShowInterop.SetCameraControlProperty(cam, CameraDirectShowInterop.CamCtrlFocus, lockedFocus, autoMode: false);
+            });
+        }
         if (!IsPreviewRunning)
         {
             LiveStreamBadge = "Preview Unavailable (Hardware Controls Still Active!)";
@@ -1608,7 +1838,16 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
         PrivacyZoneTopPercent: _privacyZoneTopPercent,
         PrivacyZoneWidthPercent: _privacyZoneWidthPercent,
         PrivacyZoneHeightPercent: _privacyZoneHeightPercent,
-        SplitBeforeAfterCompare: _splitBeforeAfterCompare);
+        SplitBeforeAfterCompare: _splitBeforeAfterCompare,
+        GreenScreenMode: _greenScreenMode,
+        VirtualBackgroundEffect: _selectedVirtualBgChoice.Effect,
+        EcoLowResourceAi: _ecoLowResourceAi,
+        ChromaKeyColorHex: _chromaKeyColorHex,
+        GreenScreenThreshold: _greenScreenThreshold,
+        GreenScreenFeather: _greenScreenFeather,
+        GreenScreenSpillSuppression: _greenScreenSpillSuppression,
+        BackgroundBlurStrength: _backgroundBlurStrength,
+        CustomBackgroundImagePath: _customBackgroundImagePath);
 
     private SavedCameraProfile BuildCurrentProfileSnapshot(string name, string? existingId = null, bool isStartup = false) => new(
         Id: existingId ?? Guid.NewGuid().ToString("N"),
@@ -1870,6 +2109,15 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
             _spotlightOutsideBrightness = 0.24;
             _maskPixelateBlockSize = 18;
             _enablePrivacyCensorZone = false;
+            _greenScreenMode = CameraGreenScreenKeyMode.Off;
+            foreach (var g in GreenScreenModeChips) g.IsSelected = g.Mode == _greenScreenMode;
+            _selectedVirtualBgChoice = VirtualBgChoices[0];
+            _ecoLowResourceAi = true;
+            _chromaKeyColorHex = "#00B140";
+            _greenScreenThreshold = 42;
+            _greenScreenFeather = 20;
+            _greenScreenSpillSuppression = 55;
+            _backgroundBlurStrength = 65;
             _digitalZoomFactor = 1.0;
             _digitalPanX = 0;
             _digitalPanY = 0;
@@ -1884,7 +2132,54 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
             _suppressUpdates = false;
         }
         PushLiveIspAndScheduleSave();
-        StatusMessage = "Cleared shape masking, privacy zones, and digital zoom.";
+        StatusMessage = "Cleared green screen, shape masking, privacy zones, and digital zoom.";
+    }
+
+    private void BrowseCustomBackgroundImage()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Select Custom Virtual Background Image",
+            Filter = "Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif|All Files (*.*)|*.*"
+        };
+
+        if (dlg.ShowDialog() != true) return;
+
+        _selectedVirtualBgChoice = VirtualBgChoices.First(c => c.Effect == CameraVirtualBackgroundEffect.CustomImage);
+        OnPropertyChanged(nameof(SelectedVirtualBgChoice));
+        OnPropertyChanged(nameof(IsBokehBlurBgSelected));
+        OnPropertyChanged(nameof(IsCustomImageBgSelected));
+
+        if (_greenScreenMode == CameraGreenScreenKeyMode.Off)
+        {
+            GreenScreenMode = CameraGreenScreenKeyMode.AiPersonNoCloth;
+        }
+
+        CustomBackgroundImagePath = dlg.FileName;
+        StatusMessage = $"🖼 Loaded custom virtual background '{Path.GetFileName(dlg.FileName)}'.";
+    }
+
+    private void LoadCustomBackgroundPixelsIntoEngine(string? imagePath)
+    {
+        if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
+        {
+            _capture.SetCustomBackgroundBgraFrame(null, 0, 0);
+            return;
+        }
+
+        try
+        {
+            var frames = AioLcdFrameRenderer.LoadRawMediaFrames(imagePath);
+            if (frames.Count > 0)
+            {
+                var first = frames[0];
+                _capture.SetCustomBackgroundBgraFrame(first.BgraPixels, first.Width, first.Height);
+            }
+        }
+        catch
+        {
+            _capture.SetCustomBackgroundBgraFrame(null, 0, 0);
+        }
     }
 
     // =========================================================================
@@ -2233,6 +2528,18 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
             _privacyZoneTopPercent = isp.PrivacyZoneTopPercent;
             _privacyZoneWidthPercent = isp.PrivacyZoneWidthPercent;
             _privacyZoneHeightPercent = isp.PrivacyZoneHeightPercent;
+
+            _greenScreenMode = isp.GreenScreenMode;
+            foreach (var g in GreenScreenModeChips) g.IsSelected = g.Mode == _greenScreenMode;
+            _selectedVirtualBgChoice = VirtualBgChoices.FirstOrDefault(c => c.Effect == isp.VirtualBackgroundEffect) ?? VirtualBgChoices[0];
+            _ecoLowResourceAi = isp.EcoLowResourceAi;
+            _chromaKeyColorHex = string.IsNullOrWhiteSpace(isp.ChromaKeyColorHex) ? "#00B140" : isp.ChromaKeyColorHex;
+            _greenScreenThreshold = isp.GreenScreenThreshold;
+            _greenScreenFeather = isp.GreenScreenFeather;
+            _greenScreenSpillSuppression = isp.GreenScreenSpillSuppression;
+            _backgroundBlurStrength = isp.BackgroundBlurStrength;
+            _customBackgroundImagePath = isp.CustomBackgroundImagePath ?? string.Empty;
+            LoadCustomBackgroundPixelsIntoEngine(_customBackgroundImagePath);
 
             _capture.UpdateLiveIspSettings(BuildCurrentIspSettings());
             NotifyAllUiProperties();

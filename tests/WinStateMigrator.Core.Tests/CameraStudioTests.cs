@@ -354,4 +354,111 @@ public sealed class CameraStudioTests
             }
         }
     }
+
+    [Fact]
+    public void GreenScreenEngine_ChromaKey_CustomImage_BokehBlur_AndEmbeddedAiSegmentation_WorkCleanly()
+    {
+        const int w = 64;
+        const int h = 64;
+        byte[] src = new byte[w * h * 4];
+        byte[] dst = new byte[w * h * 4];
+
+        // Fill outer background with green cloth (#00B140 -> R=0, G=177, B=64)
+        // and inner person box (16..48, 16..48) with warm skin tone (R=215, G=160, B=130)
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                int idx = ((y * w) + x) * 4;
+                bool isSubject = x >= 16 && x < 48 && y >= 16 && y < 48;
+                src[idx + 0] = isSubject ? (byte)130 : (byte)64;  // B
+                src[idx + 1] = isSubject ? (byte)160 : (byte)177; // G
+                src[idx + 2] = isSubject ? (byte)215 : (byte)0;   // R
+                src[idx + 3] = 255;
+            }
+        }
+
+        using var pipeline = new CameraIspPipeline();
+
+        // 1. Chroma Key -> Custom Background Image (solid deep red R=200, G=20, B=30)
+        byte[] customBg = new byte[32 * 32 * 4];
+        for (int i = 0; i < customBg.Length; i += 4)
+        {
+            customBg[i + 0] = 30;  // B
+            customBg[i + 1] = 20;  // G
+            customBg[i + 2] = 200; // R
+            customBg[i + 3] = 255;
+        }
+        pipeline.SetCustomBackgroundBgraFrame(customBg, 32, 32);
+
+        var chromaCustomImg = CameraIspSettings.Default with
+        {
+            GreenScreenMode = CameraGreenScreenKeyMode.ChromaColorKey,
+            VirtualBackgroundEffect = CameraVirtualBackgroundEffect.CustomImage,
+            ChromaKeyColorHex = "#00B140",
+            GreenScreenThreshold = 40,
+            GreenScreenFeather = 10,
+            GreenScreenSpillSuppression = 60
+        };
+        pipeline.ProcessFrameBgra32(src, dst, w, h, chromaCustomImg);
+
+        // Upper-right sampled corner color should match #00B140
+        Assert.Equal("#00B140", pipeline.LatestSampledCornerColorHex);
+
+        // Background corner (2,2) is replaced by Custom Image (B=30, G=20, R=200)
+        int bgCorner = ((2 * w) + 2) * 4;
+        Assert.Equal(30, dst[bgCorner + 0]);
+        Assert.Equal(20, dst[bgCorner + 1]);
+        Assert.Equal(200, dst[bgCorner + 2]);
+
+        // Subject center (32,32) preserves warm skin tone (B=130, G=160, R=215)
+        int fgCenter = ((32 * w) + 32) * 4;
+        Assert.Equal(130, dst[fgCenter + 0]);
+        Assert.Equal(160, dst[fgCenter + 1]);
+        Assert.Equal(215, dst[fgCenter + 2]);
+
+        // 2. Chroma Key -> Pure Broadcast #00FF00 Virtual Green Screen
+        var chromaPureGreen = chromaCustomImg with
+        {
+            VirtualBackgroundEffect = CameraVirtualBackgroundEffect.VirtualGreenScreen
+        };
+        pipeline.ProcessFrameBgra32(src, dst, w, h, chromaPureGreen);
+        Assert.Equal(0, dst[bgCorner + 0]);
+        Assert.Equal(255, dst[bgCorner + 1]);
+        Assert.Equal(0, dst[bgCorner + 2]);
+
+        // 3. Embedded 451 KB AI Person Cutout + DSLR Bokeh Blur runs cleanly offline (Eco 2-frame cadence)
+        var aiBokeh = CameraIspSettings.Default with
+        {
+            GreenScreenMode = CameraGreenScreenKeyMode.AiPersonNoCloth,
+            VirtualBackgroundEffect = CameraVirtualBackgroundEffect.StudioBokehBlur,
+            EcoLowResourceAi = true,
+            BackgroundBlurStrength = 70
+        };
+        pipeline.ProcessFrameBgra32(src, dst, w, h, aiBokeh);
+        pipeline.ProcessFrameBgra32(src, dst, w, h, aiBokeh); // Eco alternate-frame reuse pass
+        Assert.NotEqual("Model Resource Unavailable", pipeline.AiAccelerationBadge);
+        Assert.NotEqual("Unavailable", pipeline.AiAccelerationBadge);
+    }
+
+    [Fact]
+    public void SavedCameraStudioState_SchemaMigration_DiscardsLegacyV230LastStates_WhileKeepingNamedPresets()
+    {
+        var c200 = CreateMockAnkerC200();
+        var namedPreset = new SavedCameraProfile("id1", "My Named Preset", c200.DeviceId, c200.FriendlyName, c200.SerialNumber);
+        var staleLastState = new SavedCameraProfile("id2", "Live Hardware", c200.DeviceId, c200.FriendlyName, null, Gamma: 800, ManualExposureValue: -1);
+
+        var legacyV230 = new SavedCameraStudioState(
+            SavedProfiles: [namedPreset],
+            LastActiveDeviceStates: [staleLastState],
+            SchemaVersion: 0);
+
+        Assert.Single(legacyV230.SafePresets);
+        Assert.Empty(legacyV230.SafeLastStates);
+
+        var normalizedV2 = legacyV230.Normalize();
+        Assert.Equal(SavedCameraStudioState.CurrentSchemaVersion, normalizedV2.SchemaVersion);
+        Assert.Single(normalizedV2.SafePresets);
+        Assert.Empty(normalizedV2.SafeLastStates);
+    }
 }

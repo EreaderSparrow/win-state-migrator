@@ -106,7 +106,7 @@ public static partial class CameraDirectShowInterop
                     string friendlyName = ReadBagString(bag, "FriendlyName") ?? $"USB Camera {idx}";
                     string devicePath = ReadBagString(bag, "DevicePath") ?? string.Empty;
                     string clsidStr = ReadBagString(bag, "CLSID") ?? string.Empty;
-                    ReleaseComSafe(bagObj);
+                    ReleaseComIfDistinct(bagObj, moniker);
 
                     ParseVidPid(devicePath, out string? vid, out string? pid);
                     bool isAnker = string.Equals(vid, "291A", StringComparison.OrdinalIgnoreCase);
@@ -144,7 +144,7 @@ public static partial class CameraDirectShowInterop
                                     }
                                     finally
                                     {
-                                        ReleaseComSafe(ksCtrl);
+                                        ReleaseComIfDistinct(ksCtrl, filter);
                                     }
                                 }
                             }
@@ -299,7 +299,7 @@ public static partial class CameraDirectShowInterop
                 }
                 finally
                 {
-                    ReleaseComSafe(ksCtrl);
+                    ReleaseComIfDistinct(ksCtrl, filter);
                 }
             }
 
@@ -393,7 +393,7 @@ public static partial class CameraDirectShowInterop
                 }
                 finally
                 {
-                    ReleaseComSafe(ksCtrl);
+                    ReleaseComIfDistinct(ksCtrl, filter);
                 }
             }
 
@@ -450,7 +450,7 @@ public static partial class CameraDirectShowInterop
             }
             finally
             {
-                ReleaseComSafe(ksCtrl);
+                ReleaseComIfDistinct(ksCtrl, filter);
             }
         });
     }
@@ -492,7 +492,7 @@ public static partial class CameraDirectShowInterop
             }
             finally
             {
-                ReleaseComSafe(ksCtrl);
+                ReleaseComIfDistinct(ksCtrl, filter);
             }
         });
     }
@@ -522,7 +522,7 @@ public static partial class CameraDirectShowInterop
             }
             finally
             {
-                ReleaseComSafe(ksCtrl);
+                ReleaseComIfDistinct(ksCtrl, filter);
             }
         });
     }
@@ -549,7 +549,7 @@ public static partial class CameraDirectShowInterop
             }
             finally
             {
-                ReleaseComSafe(ksCtrl);
+                ReleaseComIfDistinct(ksCtrl, filter);
             }
         });
     }
@@ -572,7 +572,7 @@ public static partial class CameraDirectShowInterop
             }
             finally
             {
-                ReleaseComSafe(ksCtrl);
+                ReleaseComIfDistinct(ksCtrl, filter);
             }
         });
     }
@@ -595,7 +595,7 @@ public static partial class CameraDirectShowInterop
             }
             finally
             {
-                ReleaseComSafe(ksCtrl);
+                ReleaseComIfDistinct(ksCtrl, filter);
             }
         });
     }
@@ -635,7 +635,7 @@ public static partial class CameraDirectShowInterop
 
                     string name = ReadBagString(bag, "FriendlyName") ?? string.Empty;
                     string path = ReadBagString(bag, "DevicePath") ?? string.Empty;
-                    ReleaseComSafe(bagObj);
+                    ReleaseComIfDistinct(bagObj, moniker);
 
                     bool pathMatches = !string.IsNullOrWhiteSpace(target.DirectShowDevicePath) &&
                                        path.Equals(target.DirectShowDevicePath, StringComparison.OrdinalIgnoreCase);
@@ -1058,11 +1058,19 @@ public static partial class CameraDirectShowInterop
         return bag.Read(propName, ref val, nint.Zero) == 0 ? val?.ToString() : null;
     }
 
+    internal static void ReleaseComIfDistinct(object? secondary, object? primaryOwner)
+    {
+        if (secondary is not null && !ReferenceEquals(secondary, primaryOwner))
+        {
+            ReleaseComSafe(secondary);
+        }
+    }
+
     internal static void ReleaseComSafe(object? comObj)
     {
         if (comObj is not null && Marshal.IsComObject(comObj))
         {
-            try { Marshal.FinalReleaseComObject(comObj); } catch { }
+            try { Marshal.ReleaseComObject(comObj); } catch { }
         }
     }
 

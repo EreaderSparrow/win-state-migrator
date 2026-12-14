@@ -52,6 +52,23 @@ public enum CameraMaskOutsideMode
     TransparentCutout
 }
 
+public enum CameraGreenScreenKeyMode
+{
+    Off,
+    AiPersonNoCloth,
+    ChromaColorKey
+}
+
+public enum CameraVirtualBackgroundEffect
+{
+    VirtualGreenScreen,
+    StudioBokehBlur,
+    CyberNeonStudio,
+    ExecutiveDarkLounge,
+    CustomImage,
+    TransparentCutout
+}
+
 public sealed record CameraResolutionOption(
     CameraResolutionTier Tier,
     string Label,
@@ -240,7 +257,16 @@ public sealed record CameraIspSettings(
     double PrivacyZoneTopPercent = 10.0,
     double PrivacyZoneWidthPercent = 25.0,
     double PrivacyZoneHeightPercent = 40.0,
-    bool SplitBeforeAfterCompare = false)
+    bool SplitBeforeAfterCompare = false,
+    CameraGreenScreenKeyMode GreenScreenMode = CameraGreenScreenKeyMode.Off,
+    CameraVirtualBackgroundEffect VirtualBackgroundEffect = CameraVirtualBackgroundEffect.VirtualGreenScreen,
+    bool EcoLowResourceAi = true,
+    string ChromaKeyColorHex = "#00B140",
+    double GreenScreenThreshold = 42.0,
+    double GreenScreenFeather = 20.0,
+    double GreenScreenSpillSuppression = 55.0,
+    double BackgroundBlurStrength = 65.0,
+    string CustomBackgroundImagePath = "")
 {
     public static CameraIspSettings Default { get; } = new();
 
@@ -260,7 +286,9 @@ public sealed record CameraIspSettings(
         !SoftwareMirrorHorizontal &&
         !SoftwareFlipVertical &&
         MaskShape == CameraMaskShape.None &&
-        !EnablePrivacyCensorZone;
+        !EnablePrivacyCensorZone &&
+        GreenScreenMode == CameraGreenScreenKeyMode.Off &&
+        !SplitBeforeAfterCompare;
 }
 
 public sealed record SavedCameraProfile(
@@ -384,20 +412,24 @@ public sealed record SavedCameraStudioState(
     List<SavedCameraProfile>? SavedProfiles = null,
     List<SavedCameraProfile>? LastActiveDeviceStates = null,
     List<VirtualFirmwareOverridePackage>? InstalledVirtualFirmwareOverrides = null,
-    bool EnableFocusLockGuardianDaemon = true)
+    bool EnableFocusLockGuardianDaemon = true,
+    int SchemaVersion = 0)
 {
+    public const int CurrentSchemaVersion = 2;
+
     [JsonIgnore]
     public List<SavedCameraProfile> SafePresets => SavedProfiles ?? [];
 
     [JsonIgnore]
-    public List<SavedCameraProfile> SafeLastStates => LastActiveDeviceStates ?? [];
+    public List<SavedCameraProfile> SafeLastStates => SchemaVersion >= CurrentSchemaVersion ? (LastActiveDeviceStates ?? []) : [];
 
     [JsonIgnore]
     public List<VirtualFirmwareOverridePackage> SafeVirtualOverrides => InstalledVirtualFirmwareOverrides ?? [];
 
     public SavedCameraStudioState Normalize() => new(
         SavedProfiles: (SavedProfiles ?? []).Where(p => !string.IsNullOrWhiteSpace(p.ProfileName)).ToList(),
-        LastActiveDeviceStates: (LastActiveDeviceStates ?? []).ToList(),
+        LastActiveDeviceStates: SchemaVersion >= CurrentSchemaVersion ? (LastActiveDeviceStates ?? []).ToList() : [],
         InstalledVirtualFirmwareOverrides: (InstalledVirtualFirmwareOverrides ?? []).Where(o => !string.IsNullOrWhiteSpace(o.PackageName)).ToList(),
-        EnableFocusLockGuardianDaemon: EnableFocusLockGuardianDaemon);
+        EnableFocusLockGuardianDaemon: EnableFocusLockGuardianDaemon,
+        SchemaVersion: CurrentSchemaVersion);
 }

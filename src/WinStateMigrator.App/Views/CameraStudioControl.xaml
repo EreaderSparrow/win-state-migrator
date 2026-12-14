@@ -742,17 +742,111 @@
                 </TabItem>
 
                 <!-- =========================================================== -->
-                <!-- TAB 3: MASKING, PRIVACY ZONES & DIGITAL ZOOM                -->
+                <!-- TAB 3: GREEN SCREEN, VIRTUAL BACKGROUNDS, MASKING & ZOOM    -->
                 <!-- =========================================================== -->
-                <TabItem Header=" 🎭 Masking &amp; Zoom ">
+                <TabItem Header=" 🟩 Green Screen &amp; Mask ">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10,10,12,10">
                         <StackPanel>
+
+                            <!-- Ultra-Low-Resource Green Screen & Virtual Background Studio -->
+                            <Border Background="#182235" BorderBrush="#10B981" BorderThickness="1" CornerRadius="7" Padding="12,10" Margin="0,0,0,9">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,6">
+                                        <Button DockPanel.Dock="Right" Content="↺ Reset All" Command="{Binding ResetMaskingCommand}" FontSize="11" Padding="9,3" Background="#232938" />
+                                        <TextBlock Text="Green Screen &amp; Virtual Background (Low-Resource)" FontWeight="SemiBold" FontSize="13" Foreground="#6EE7B7" VerticalAlignment="Center" />
+                                    </DockPanel>
+
+                                    <TextBlock Text="Remove your room background without a green cloth using WAOM's 451 KB DirectML AI engine (&lt;1% load), or use Chroma Key with any physical green/blue screen or wall."
+                                               FontSize="11"
+                                               Foreground="#9CA3AF"
+                                               TextWrapping="Wrap"
+                                               Margin="0,0,0,7" />
+
+                                    <ItemsControl ItemsSource="{Binding GreenScreenModeChips}" Margin="0,0,0,8">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel Orientation="Horizontal" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:CameraGreenScreenModeChipViewModel}">
+                                                <Button Content="{Binding Label}"
+                                                        Style="{StaticResource CamOptionPillButtonStyle}"
+                                                        Command="{Binding DataContext.SelectGreenScreenModeCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <TextBlock Text="Replacement Backdrop Effect:" FontSize="11.5" Foreground="#D1D5DB" Margin="0,0,0,4" />
+                                    <ComboBox ItemsSource="{x:Static vm:CameraStudioViewModel.VirtualBgChoices}"
+                                              SelectedItem="{Binding SelectedVirtualBgChoice}"
+                                              DisplayMemberPath="Label"
+                                              Margin="0,0,0,8" />
+
+                                    <!-- Custom Backdrop Image Picker (Visible when Custom Image selected) -->
+                                    <Border Background="#131823" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="6" Padding="8,6" Margin="0,0,0,8"
+                                            Visibility="{Binding IsCustomImageBgSelected, Converter={StaticResource BoolToVis}}">
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                <Button Content="Browse Image..." Command="{Binding BrowseCustomBackgroundCommand}" FontSize="11" Padding="9,3" Background="#2563EB" Foreground="#FFFFFF" Margin="6,0,4,0" />
+                                                <Button Content="Clear" Command="{Binding ClearCustomBackgroundCommand}" FontSize="11" Padding="7,3" Background="#232938" />
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding CustomBackgroundFileLabel}" FontSize="11.5" Foreground="#93C5FD" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        </DockPanel>
+                                    </Border>
+
+                                    <!-- Bokeh Blur Radius Slider (Visible when DSLR Bokeh Blur selected) -->
+                                    <DockPanel Margin="0,0,0,6"
+                                               Visibility="{Binding IsBokehBlurBgSelected, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock DockPanel.Dock="Left" Text="Bokeh Blur" Width="105" Foreground="#D1D5DB" FontSize="12" />
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding BackgroundBlurStrength, StringFormat={}{0:0}%}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="48" TextAlignment="Right" />
+                                        <Slider Minimum="15" Maximum="100" Value="{Binding BackgroundBlurStrength}" />
+                                    </DockPanel>
+
+                                    <!-- AI Eco Mode Toggle -->
+                                    <CheckBox Content="⚡ Eco Low-Resource AI (~15 Hz Temporal DirectML • &lt;1% GPU/CPU)"
+                                              IsChecked="{Binding EcoLowResourceAi}"
+                                              Visibility="{Binding IsAiGreenScreenMode, Converter={StaticResource BoolToVis}}"
+                                              Foreground="#A7F3D0"
+                                              FontSize="11.5"
+                                              Margin="0,0,0,7" />
+
+                                    <!-- Physical Chroma Key Color Picker & Spill Suppression -->
+                                    <StackPanel Visibility="{Binding IsChromaKeyMode, Converter={StaticResource BoolToVis}}" Margin="0,0,0,6">
+                                        <WrapPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                            <TextBlock Text="Key Color:" FontSize="11.5" Foreground="#D1D5DB" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                            <TextBox Text="{Binding ChromaKeyColorHex, UpdateSourceTrigger=PropertyChanged}" Width="74" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="5,2" Margin="0,0,6,2" />
+                                            <Button Content="🟢 Green" Command="{Binding SetChromaKeyPresetCommand}" CommandParameter="#00B140" FontSize="11" Padding="7,2" Margin="0,0,4,2" Background="#14532D" BorderBrush="#10B981" />
+                                            <Button Content="🔵 Blue" Command="{Binding SetChromaKeyPresetCommand}" CommandParameter="#0047BB" FontSize="11" Padding="7,2" Margin="0,0,4,2" Background="#1E3A8A" BorderBrush="#3B82F6" />
+                                            <Button Content="🎯 Pick Wall" Command="{Binding SetChromaKeyPresetCommand}" CommandParameter="AUTO" FontSize="11" Padding="7,2" Margin="0,0,0,2" Background="#232938" ToolTip="Samples the upper-right background corner color from your live camera feed!" />
+                                        </WrapPanel>
+
+                                        <DockPanel Margin="0,0,0,4">
+                                            <TextBlock DockPanel.Dock="Left" Text="Spill Removal" Width="105" Foreground="#D1D5DB" FontSize="12" />
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding GreenScreenSpillSuppression, StringFormat={}{0:0}%}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="48" TextAlignment="Right" />
+                                            <Slider Minimum="0" Maximum="100" Value="{Binding GreenScreenSpillSuppression}" />
+                                        </DockPanel>
+                                    </StackPanel>
+
+                                    <!-- Shared Key Cutoff & Edge Feather Sliders -->
+                                    <DockPanel Margin="0,0,0,6">
+                                        <TextBlock DockPanel.Dock="Left" Text="Key Cutoff" Width="105" Foreground="#D1D5DB" FontSize="12" />
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding GreenScreenThreshold, StringFormat={}{0:0}%}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="48" TextAlignment="Right" />
+                                        <Slider Minimum="5" Maximum="95" Value="{Binding GreenScreenThreshold}" />
+                                    </DockPanel>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Left" Text="Edge Smooth" Width="105" Foreground="#D1D5DB" FontSize="12" />
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding GreenScreenFeather, StringFormat={}{0:0}%}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Width="48" TextAlignment="Right" />
+                                        <Slider Minimum="1" Maximum="60" Value="{Binding GreenScreenFeather}" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
 
                             <!-- Facecam Shape Masking Card -->
                             <Border Background="#1A1F2B" BorderBrush="#2D3444" BorderThickness="1" CornerRadius="7" Padding="12,9" Margin="0,0,0,9">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,6">
-                                        <Button DockPanel.Dock="Right" Content="↺ Clear Masks" Command="{Binding ResetMaskingCommand}" FontSize="11" Padding="9,3" Background="#232938" />
                                         <TextBlock Text="Facecam Shape &amp; Room Spotlight Masking" FontWeight="SemiBold" FontSize="13" Foreground="#F9FAFB" VerticalAlignment="Center" />
                                     </DockPanel>
 
