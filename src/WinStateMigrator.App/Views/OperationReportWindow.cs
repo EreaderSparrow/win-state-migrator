@@ -1,17 +1,22 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Threading;
+using WinStateMigrator.App.Infrastructure;
 using WinStateMigrator.App.ViewModels;
+using WinStateMigrator.Core.Models;
 
 namespace WinStateMigrator.App.Views;
 
 /// <summary>
-/// Dark-mode post-operation QA & assurance popup shown after Backup, Restore, Combine,
-/// and Integrity Verification runs. Displays exact verified file counts, any warnings/errors,
-/// direct links to saved log files, and a 1-click "Copy for AI" troubleshooting prompt.
+/// Dark-mode Live Progress &amp; Post-Operation QA Report window.
+/// Opens immediately when a Backup, Restore, Combine, or Verification starts so the user sees
+/// live progress, throughput, elapsed time, and milestones — then seamlessly transitions in-place
+/// into the full SHA-256 QA Assurance Report with log links and a 1-click "Copy for AI" helper.
 /// </summary>
 public sealed class OperationReportWindow : Window
 {
@@ -22,16 +27,255 @@ public sealed class OperationReportWindow : Window
     private static readonly SolidColorBrush InputBgBrush = FreezeBrush(0x14, 0x18, 0x22);
     private static readonly SolidColorBrush PrimaryBrush = FreezeBrush(0x25, 0x63, 0xEB);
     private static readonly SolidColorBrush PrimaryBorderBrush = FreezeBrush(0x3B, 0x82, 0xF6);
+    private static readonly SolidColorBrush DangerBgBrush = FreezeBrush(0x3B, 0x1D, 0x24);
+    private static readonly SolidColorBrush DangerBorderBrush = FreezeBrush(0x99, 0x1B, 0x1B);
+    private static readonly SolidColorBrush DangerTextBrush = FreezeBrush(0xFC, 0xA5, 0xA5);
     private static readonly SolidColorBrush TextPrimaryBrush = FreezeBrush(0xF3, 0xF4, 0xF6);
     private static readonly SolidColorBrush TextMutedBrush = FreezeBrush(0x9C, 0xA3, 0xAF);
     private static readonly SolidColorBrush AccentBrush = FreezeBrush(0x93, 0xC5, 0xFD);
 
+    private readonly Action? _onCancelRequested;
+    private readonly Stopwatch _elapsedStopwatch = Stopwatch.StartNew();
+    private readonly DispatcherTimer _elapsedTimer;
+    private readonly List<string> _liveFeedLines = [];
+
+    private bool _isLiveRunning;
+    private long _lastProgressTickMs;
+
+    // Live UI controls (nullable when created directly in final report mode)
+    private TextBlock? _livePhaseText;
+    private TextBlock? _liveCurrentItemText;
+    private ProgressBar? _liveProgressBar;
+    private TextBlock? _livePercentText;
+    private TextBlock? _liveFilesTileValue;
+    private TextBlock? _liveSpeedTileValue;
+    private TextBlock? _liveDataTileValue;
+    private TextBlock? _liveElapsedTileValue;
+    private TextBlock? _liveVssTileValue;
+    private TextBlock? _liveSkippedTileValue;
+    private TextBox? _liveFeedBox;
+    private Button? _cancelBtn;
+
+    /// <summary>
+    /// Creates the window directly in Live Progress mode (for Backup / Restore / Combine / Verify).
+    /// </summary>
+    public OperationReportWindow(string operationTitle, string initialSubtitle, Action onCancelRequested)
+    {
+        _onCancelRequested = onCancelRequested;
+        _isLiveRunning = true;
+
+        ConfigureWindowChrome($"WAOM — {operationTitle}");
+
+        _elapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _elapsedTimer.Tick += (_, _) =>
+        {
+            if (_liveElapsedTileValue is not null)
+            {
+                _liveElapsedTileValue.Text = FormatClock(_elapsedStopwatch.Elapsed);
+            }
+        };
+        _elapsedTimer.Start();
+
+        Closing += (_, e) =>
+        {
+            if (_isLiveRunning)
+            {
+                // Closing the popup while running hides it to background instead of killing the backup!
+                e.Cancel = true;
+                Hide();
+            }
+        };
+
+        Closed += (_, _) => _elapsedTimer.Stop();
+
+        BuildLiveProgressContent(operationTitle, initialSubtitle);
+    }
+
+    /// <summary>
+    /// Creates the window directly in Final QA Report mode.
+    /// </summary>
     public OperationReportWindow(OperationReportData data)
     {
+        _isLiveRunning = false;
+        _elapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        ConfigureWindowChrome(data.WindowTitle);
+        BuildFinalReportContent(data);
+    }
+
+    public void UpdateLiveStage(string phase, string detail)
+    {
+        if (!_isLiveRunning) return;
+
+        if (_livePhaseText is not null && !string.IsNullOrWhiteSpace(phase))
+        {
+            _livePhaseText.Text = phase;
+        }
+        if (_liveCurrentItemText is not null && !string.IsNullOrWhiteSpace(detail))
+        {
+            _liveCurrentItemText.Text = detail;
+        }
+    }
+
+    public void UpdateLiveProgress(OperationProgress progress)
+    {
+        if (!_isLiveRunning) return;
+
+        var nowMs = _elapsedStopwatch.ElapsedMilliseconds;
+        var isImportant = progress.LatestLog is not null ||
+                          (progress.TotalFiles > 0 && progress.ProcessedFiles >= progress.TotalFiles);
+
+        // Throttle rapid UI repaints (~15 fps) so 75,000+ file loops stay silky smooth
+        if (!isImportant && nowMs - _lastProgressTickMs < 65)
+        {
+            return;
+        }
+        _lastProgressTickMs = nowMs;
+
+        if (_livePhaseText is not null && !string.IsNullOrWhiteSpace(progress.Phase))
+        {
+            _livePhaseText.Text = progress.Phase;
+        }
+        if (_liveCurrentItemText is not null && !string.IsNullOrWhiteSpace(progress.CurrentItem))
+        {
+            _liveCurrentItemText.Text = progress.CurrentItem;
+        }
+
+        if (_liveProgressBar is not null)
+        {
+            if (progress.TotalFiles <= 0)
+            {
+                _liveProgressBar.IsIndeterminate = true;
+                if (_livePercentText is not null) _livePercentText.Text = "Working...";
+            }
+            else
+            {
+                _liveProgressBar.IsIndeterminate = false;
+                var pct = Math.Clamp((progress.ProcessedFiles * 100.0) / progress.TotalFiles, 0, 100);
+                _liveProgressBar.Value = pct;
+                if (_livePercentText is not null) _livePercentText.Text = $"{pct:F0}%";
+            }
+        }
+
+        if (_liveFilesTileValue is not null)
+        {
+            _liveFilesTileValue.Text = progress.TotalFiles > 0
+                ? $"{progress.ProcessedFiles:N0} / {progress.TotalFiles:N0}"
+                : $"{progress.ProcessedFiles:N0}";
+        }
+
+        if (_liveSpeedTileValue is not null)
+        {
+            _liveSpeedTileValue.Text = $"{progress.ThroughputMegabytesPerSec:F1} MB/s";
+        }
+
+        if (_liveDataTileValue is not null)
+        {
+            _liveDataTileValue.Text = progress.TotalBytes > 0
+                ? $"{ByteSizeFormatter.Format(progress.ProcessedBytes)} / {ByteSizeFormatter.Format(progress.TotalBytes)}"
+                : ByteSizeFormatter.Format(progress.ProcessedBytes);
+        }
+
+        if (_liveElapsedTileValue is not null)
+        {
+            _liveElapsedTileValue.Text = FormatClock(_elapsedStopwatch.Elapsed);
+        }
+
+        if (_liveVssTileValue is not null)
+        {
+            _liveVssTileValue.Text = $"{progress.VssFilesRead:N0} recovered";
+        }
+
+        if (_liveSkippedTileValue is not null)
+        {
+            _liveSkippedTileValue.Text = $"{progress.SkippedLockedFiles:N0} skipped";
+            _liveSkippedTileValue.Foreground = ParseBrush(progress.SkippedLockedFiles > 0 ? "#FBBF24" : "#34D399");
+        }
+    }
+
+    public void AppendLiveLog(AuditLogEntry entry)
+    {
+        if (!_isLiveRunning || _liveFeedBox is null) return;
+
+        var line = $"[{entry.Timestamp.ToLocalTime():HH:mm:ss}] [{entry.Stage}] {entry.Message}";
+        _liveFeedLines.Add(line);
+        if (_liveFeedLines.Count > 120)
+        {
+            _liveFeedLines.RemoveAt(0);
+        }
+
+        _liveFeedBox.Text = string.Join(Environment.NewLine, _liveFeedLines);
+        _liveFeedBox.ScrollToEnd();
+    }
+
+    public void TransitionToFinalReport(OperationReportData data)
+    {
+        _isLiveRunning = false;
+        _elapsedTimer.Stop();
+        _elapsedStopwatch.Stop();
+
         Title = data.WindowTitle;
+        BuildFinalReportContent(data);
+        RevealAndFocus();
+    }
+
+    public void TransitionToCancelledOrError(string operationTitle, string detailMessage, bool isCancelled)
+    {
+        var elapsed = _elapsedStopwatch.Elapsed;
+        var outcome = isCancelled ? OperationOutcomeKind.PassedWithWarnings : OperationOutcomeKind.Failed;
+        var badge = isCancelled ? "CANCELLED" : "OPERATION FAILED";
+        var headline = isCancelled
+            ? $"{operationTitle} was cancelled before completion."
+            : $"{operationTitle} encountered an error and could not finish.";
+
+        var issues = new List<OperationReportIssue>
+        {
+            new(isCancelled ? "WARN" : "ERROR", isCancelled ? "Cancelled" : "Error", detailMessage, null)
+        };
+
+        var metrics = new List<OperationReportMetric>
+        {
+            new("Status", isCancelled ? "Cancelled by user" : "Failed", isCancelled ? "#FBBF24" : "#F87171"),
+            new("Elapsed Time", FormatClock(elapsed), "#60A5FA")
+        };
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"I ran '{operationTitle}' in WAOM (WinState Migrator) and it {(isCancelled ? "was cancelled" : "failed")}:");
+        sb.AppendLine($"- Detail: {detailMessage}");
+        sb.AppendLine($"- Elapsed: {FormatClock(elapsed)}");
+        if (_liveFeedLines.Count > 0)
+        {
+            sb.AppendLine("- Recent activity log:");
+            foreach (var l in _liveFeedLines.TakeLast(15))
+            {
+                sb.AppendLine($"  {l}");
+            }
+        }
+        sb.AppendLine("Can you help explain what happened and how to resolve it?");
+
+        var data = new OperationReportData(
+            WindowTitle: $"{operationTitle} — {(isCancelled ? "Cancelled" : "Error Report")}",
+            BadgeText: badge,
+            Headline: headline,
+            QaSummaryLine: detailMessage,
+            Outcome: outcome,
+            Metrics: metrics,
+            Highlights: isCancelled
+                ? ["You can safely re-run this operation at any time — previously completed files can be reused incrementally."]
+                : ["Inspect the error message below or click 'Copy for AI' to troubleshoot with an AI assistant."],
+            Issues: issues,
+            OutputDirectoryPath: null,
+            LogFilePath: null,
+            AiTroubleshootingPrompt: sb.ToString().TrimEnd());
+
+        TransitionToFinalReport(data);
+    }
+
+    private void ConfigureWindowChrome(string title)
+    {
+        Title = title;
         Width = 680;
         MinWidth = 600;
-        MaxHeight = 780;
+        MaxHeight = 790;
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.CanResize;
@@ -39,7 +283,203 @@ public sealed class OperationReportWindow : Window
         UseLayoutRounding = true;
         Background = BgBrush;
         Foreground = TextPrimaryBrush;
+    }
 
+    private void RevealAndFocus()
+    {
+        if (!IsVisible)
+        {
+            Show();
+        }
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+        Activate();
+        Focus();
+    }
+
+    private void BuildLiveProgressContent(string operationTitle, string initialSubtitle)
+    {
+        var accentBrush = ParseBrush("#60A5FA");
+        var bannerBgBrush = ParseBrush("#162136");
+
+        var root = new Grid { Margin = new Thickness(16) };
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var body = new StackPanel();
+
+        // 1. Live Running Banner
+        var headerCard = new Border
+        {
+            Background = bannerBgBrush,
+            BorderBrush = PrimaryBorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(16, 14, 16, 14),
+            Margin = new Thickness(0, 0, 0, 12)
+        };
+
+        var headerStack = new StackPanel();
+        var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        _livePercentText = new TextBlock
+        {
+            Text = "Working...",
+            FontSize = 14,
+            FontWeight = FontWeights.Bold,
+            Foreground = accentBrush,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        DockPanel.SetDock(_livePercentText, Dock.Right);
+        topRow.Children.Add(_livePercentText);
+
+        var badgePill = new Border
+        {
+            Background = BgBrush,
+            BorderBrush = PrimaryBorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(7, 2, 7, 2),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = new TextBlock
+            {
+                Text = "LIVE PROGRESS • RUNNING",
+                FontSize = 10.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = accentBrush
+            }
+        };
+        topRow.Children.Add(badgePill);
+        headerStack.Children.Add(topRow);
+
+        headerStack.Children.Add(new TextBlock
+        {
+            Text = operationTitle,
+            FontSize = 15.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = TextPrimaryBrush,
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        _livePhaseText = new TextBlock
+        {
+            Text = initialSubtitle,
+            FontSize = 12,
+            Foreground = AccentBrush,
+            Margin = new Thickness(0, 4, 0, 8),
+            TextWrapping = TextWrapping.Wrap
+        };
+        headerStack.Children.Add(_livePhaseText);
+
+        _liveProgressBar = new ProgressBar
+        {
+            Height = 10,
+            Minimum = 0,
+            Maximum = 100,
+            IsIndeterminate = true,
+            Background = InputBgBrush,
+            Foreground = PrimaryBorderBrush,
+            BorderThickness = new Thickness(0)
+        };
+        headerStack.Children.Add(_liveProgressBar);
+
+        _liveCurrentItemText = new TextBlock
+        {
+            Text = "Preparing files...",
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 11,
+            Foreground = TextMutedBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+        headerStack.Children.Add(_liveCurrentItemText);
+
+        headerCard.Child = headerStack;
+        body.Children.Add(headerCard);
+
+        // 2. Live KPI Tiles
+        var metricsGrid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 10) };
+        (_liveFilesTileValue, _) = AddMetricTile(metricsGrid, "Files Processed", "0", "#34D399");
+        (_liveSpeedTileValue, _) = AddMetricTile(metricsGrid, "Throughput", "0.0 MB/s", "#60A5FA");
+        (_liveElapsedTileValue, _) = AddMetricTile(metricsGrid, "Elapsed Time", "00:00", "#93C5FD");
+        (_liveDataTileValue, _) = AddMetricTile(metricsGrid, "Data Processed", "0 B", "#A78BFA");
+        (_liveVssTileValue, _) = AddMetricTile(metricsGrid, "Locked via VSS", "0 recovered", "#22D3EE");
+        (_liveSkippedTileValue, _) = AddMetricTile(metricsGrid, "Skipped / Locked", "0 skipped", "#34D399");
+        body.Children.Add(metricsGrid);
+
+        // 3. Live Activity Feed
+        var feedCard = CreateCard("LIVE ACTIVITY & QA MILESTONES");
+        var feedStack = (StackPanel)feedCard.Child;
+        _liveFeedBox = new TextBox
+        {
+            Text = $"[{DateTime.Now:HH:mm:ss}] Started: {operationTitle}",
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Height = 150,
+            Background = InputBgBrush,
+            Foreground = TextPrimaryBrush,
+            BorderBrush = BorderBrushDef,
+            BorderThickness = new Thickness(1),
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 11,
+            Padding = new Thickness(8)
+        };
+        _liveFeedLines.Add(_liveFeedBox.Text);
+        feedStack.Children.Add(_liveFeedBox);
+
+        feedStack.Children.Add(new TextBlock
+        {
+            Text = "This window will automatically turn into the final SHA-256 QA Report as soon as the operation finishes. Closing or hiding it keeps the job running in the background.",
+            FontSize = 11,
+            Foreground = TextMutedBrush,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 6, 0, 0)
+        });
+        body.Children.Add(feedCard);
+
+        Grid.SetRow(body, 0);
+        root.Children.Add(body);
+
+        // 4. Live Footer (Hide to Background + Cancel)
+        var footer = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+
+        var hideBtn = CreateButton("Hide to Background", isPrimary: false);
+        hideBtn.Click += (_, _) => Hide();
+        DockPanel.SetDock(hideBtn, Dock.Right);
+        footer.Children.Add(hideBtn);
+
+        _cancelBtn = new Button
+        {
+            Content = "Cancel Operation",
+            Background = DangerBgBrush,
+            BorderBrush = DangerBorderBrush,
+            BorderThickness = new Thickness(1),
+            Foreground = DangerTextBrush,
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            Padding = new Thickness(14, 7, 14, 7),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        _cancelBtn.Click += (_, _) =>
+        {
+            _cancelBtn.IsEnabled = false;
+            _cancelBtn.Content = "Cancelling...";
+            _onCancelRequested?.Invoke();
+        };
+        footer.Children.Add(_cancelBtn);
+
+        Grid.SetRow(footer, 1);
+        root.Children.Add(footer);
+
+        Content = root;
+    }
+
+    private void BuildFinalReportContent(OperationReportData data)
+    {
         var (accentHex, bannerBgHex, iconGlyph) = data.Outcome switch
         {
             OperationOutcomeKind.AllPassed => ("#34D399", "#132A24", "✓"),
@@ -151,35 +591,7 @@ public sealed class OperationReportWindow : Window
 
             foreach (var metric in data.Metrics)
             {
-                var tile = new Border
-                {
-                    Background = CardBrush,
-                    BorderBrush = BorderBrushDef,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(8),
-                    Padding = new Thickness(12, 9, 12, 9),
-                    Margin = new Thickness(3)
-                };
-
-                var tileStack = new StackPanel();
-                tileStack.Children.Add(new TextBlock
-                {
-                    Text = metric.Label.ToUpperInvariant(),
-                    FontSize = 10,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = TextMutedBrush
-                });
-                tileStack.Children.Add(new TextBlock
-                {
-                    Text = metric.Value,
-                    FontSize = 13.5,
-                    FontWeight = FontWeights.Bold,
-                    Foreground = ParseBrush(metric.AccentHex),
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 3, 0, 0)
-                });
-                tile.Child = tileStack;
-                metricsGrid.Children.Add(tile);
+                AddMetricTile(metricsGrid, metric.Label, metric.Value, metric.AccentHex);
             }
 
             body.Children.Add(metricsGrid);
@@ -360,6 +772,41 @@ public sealed class OperationReportWindow : Window
         Content = root;
     }
 
+    private static (TextBlock ValueBlock, Border Tile) AddMetricTile(UniformGrid grid, string label, string value, string accentHex)
+    {
+        var tile = new Border
+        {
+            Background = CardBrush,
+            BorderBrush = BorderBrushDef,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 9, 12, 9),
+            Margin = new Thickness(3)
+        };
+
+        var tileStack = new StackPanel();
+        tileStack.Children.Add(new TextBlock
+        {
+            Text = label.ToUpperInvariant(),
+            FontSize = 10,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = TextMutedBrush
+        });
+        var valBlock = new TextBlock
+        {
+            Text = value,
+            FontSize = 13.5,
+            FontWeight = FontWeights.Bold,
+            Foreground = ParseBrush(accentHex),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 3, 0, 0)
+        };
+        tileStack.Children.Add(valBlock);
+        tile.Child = tileStack;
+        grid.Children.Add(tile);
+        return (valBlock, tile);
+    }
+
     private static Border CreateCard(string header)
     {
         var stack = new StackPanel();
@@ -428,6 +875,11 @@ public sealed class OperationReportWindow : Window
         Padding = new Thickness(14, 7, 14, 7),
         Cursor = System.Windows.Input.Cursors.Hand
     };
+
+    private static string FormatClock(TimeSpan ts) =>
+        ts.TotalHours >= 1.0
+            ? $"{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}"
+            : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
 
     private static void TryOpenShellPath(string path)
     {

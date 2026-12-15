@@ -468,8 +468,10 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
             return;
         }
 
-        RestoreSummary? completedRestore = null;
-        await _shell.ExecuteManagedOperationAsync(operationTitle, async token =>
+        await _shell.ExecuteManagedOperationWithLiveReportAsync(
+            operationTitle,
+            $"Restoring from '{options.SnapshotDirectory}'...",
+            async token =>
         {
             var summary = await _restoreEngine.ExecuteRestoreAsync(
                 _loadedManifest,
@@ -477,16 +479,12 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
                 _shell.CreateProgressReporter(),
                 token);
 
-            completedRestore = summary;
             _shell.RunOnUiThread(RefreshInstallStatuses);
-        });
 
-        if (completedRestore is not null)
-        {
-            _shell.ShowOperationReport(OperationReportFactory.FromRestoreSummary(
+            return OperationReportFactory.FromRestoreSummary(
                 operationTitle,
-                completedRestore));
-        }
+                summary);
+        });
     }
 
     private async Task BatchInstallSelectedWingetAsync()

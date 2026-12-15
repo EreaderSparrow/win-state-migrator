@@ -19,6 +19,7 @@ public sealed record TerminalLineItemViewModel(
 public sealed class MainViewModel : ObservableObject, IDisposable
 {
     private CancellationTokenSource? _activeCts;
+    private Views.OperationReportWindow? _activeLiveReportWindow;
     private bool _isBusy;
     private double _progressPercent;
     private bool _isIndeterminate;
@@ -686,6 +687,109 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public async Task ExecuteManagedOperationWithLiveReportAsync(
+        string operationTitle,
+        string initialSubtitle,
+        Func<CancellationToken, Task<OperationReportData?>> work)
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        Views.OperationReportWindow? liveWin = null;
+        RunOnUiThread(() =>
+        {
+            liveWin = new Views.OperationReportWindow(operationTitle, initialSubtitle, CancelActiveOperation);
+            var owner = Application.Current?.MainWindow;
+            if (owner is not null && owner.IsLoaded && owner.IsVisible)
+            {
+                liveWin.Owner = owner;
+            }
+            liveWin.Show();
+            _activeLiveReportWindow = liveWin;
+        });
+
+        OperationReportData? completedReport = null;
+        string? cancelledMsg = null;
+        string? errorMsg = null;
+
+        _activeCts = new CancellationTokenSource();
+        IsBusy = true;
+        IsIndeterminate = true;
+        ProgressPercent = 0;
+        CurrentPhase = operationTitle;
+        CurrentItem = initialSubtitle;
+        ThroughputText = "0.0 MB/s";
+        LiveTerminalBus.Info($"── Starting: {operationTitle} ──");
+
+        try
+        {
+            completedReport = await work(_activeCts.Token);
+            if (!_activeCts.IsCancellationRequested)
+            {
+                ProgressPercent = 100;
+                CurrentPhase = "Ready";
+                CurrentItem = $"{operationTitle} completed.";
+                LiveTerminalBus.Success($"── Completed: {operationTitle} ──");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            CurrentPhase = "Cancelled";
+            cancelledMsg = $"{operationTitle} was cancelled by user.";
+            CurrentItem = cancelledMsg;
+            AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Warning, "Cancelled", cancelledMsg));
+        }
+        catch (Exception ex)
+        {
+            errorMsg = ex.Message;
+            AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Error, "Error", ex.Message));
+            RunOnUiThread(() =>
+            {
+                CurrentPhase = "Error";
+                CurrentItem = ex.Message;
+            });
+        }
+        finally
+        {
+            IsIndeterminate = false;
+            _activeCts.Dispose();
+            _activeCts = null;
+            _activeLiveReportWindow = null;
+            IsBusy = false;
+        }
+
+        if (liveWin is not null)
+        {
+            RunOnUiThread(() =>
+            {
+                var owner = Application.Current?.MainWindow;
+                if (owner is not null && owner.WindowState == WindowState.Minimized)
+                {
+                    owner.WindowState = WindowState.Normal;
+                }
+
+                if (completedReport is not null)
+                {
+                    liveWin.TransitionToFinalReport(completedReport);
+                }
+                else if (cancelledMsg is not null)
+                {
+                    liveWin.TransitionToCancelledOrError(operationTitle, cancelledMsg, isCancelled: true);
+                }
+                else if (errorMsg is not null)
+                {
+                    liveWin.TransitionToCancelledOrError(operationTitle, errorMsg, isCancelled: false);
+                }
+                else
+                {
+                    liveWin.TransitionToCancelledOrError(operationTitle, "No items were processed.", isCancelled: true);
+                }
+            });
+        }
+    }
+
     public IProgress<OperationProgress> CreateProgressReporter() =>
         new Progress<OperationProgress>(p =>
         {
@@ -697,6 +801,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             CountersText = $"{p.ProcessedFiles:N0} / {p.TotalFiles:N0} files";
             VssCount = p.VssFilesRead;
             SkippedWarningCount = p.SkippedLockedFiles;
+
+            _activeLiveReportWindow?.UpdateLiveProgress(p);
 
             if (p.LatestLog is not null)
             {
@@ -710,6 +816,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             CurrentPhase = phase;
             CurrentItem = detail;
+            _activeLiveReportWindow?.UpdateLiveStage(phase, detail);
         });
     }
 
@@ -717,6 +824,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         RunOnUiThread(() =>
         {
+            _activeLiveReportWindow?.AppendLiveLog(entry);
+
             AuditLogs.Insert(0, new AuditLogItemViewModel(
                 TimeText: entry.Timestamp.ToLocalTime().ToString("HH:mm:ss"),
                 Severity: entry.Severity,

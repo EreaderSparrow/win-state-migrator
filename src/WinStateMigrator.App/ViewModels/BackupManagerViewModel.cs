@@ -267,8 +267,11 @@ public sealed class BackupManagerViewModel : ObservableObject
         }
 
         var dirs = selected.Select(s => s.SnapshotDirectory).ToList();
-        SnapshotMergeSummary? completedMerge = null;
-        await _shell.ExecuteManagedOperationAsync("Combining Snapshots", async token =>
+        var label = filterSet is not null ? $"Backup Manager ({SelectedCategoryFilter})" : "Backup Manager";
+        await _shell.ExecuteManagedOperationWithLiveReportAsync(
+            "Combining Snapshots",
+            $"Merging {dirs.Count} snapshot(s) into '{MergeOutputPath}'...",
+            async token =>
         {
             var progress = new Progress<string>(msg => _shell.SetStatusPhase("Combining Backups", msg));
             var summary = await BackupManagerService.MergeSnapshotsAsync(
@@ -283,8 +286,6 @@ public sealed class BackupManagerViewModel : ObservableObject
                 cancellationToken: token,
                 operationProgress: _shell.CreateProgressReporter());
 
-            completedMerge = summary;
-
             _shell.RunOnUiThread(() =>
             {
                 var renamedNote = summary.RenamedConflictsKept > 0
@@ -297,24 +298,22 @@ public sealed class BackupManagerViewModel : ObservableObject
                 StatusText = msg;
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "BackupManager", msg, summary.OutputSnapshotDirectory));
             });
+
+            return OperationReportFactory.FromMergeSummary(label, summary);
         });
 
         await ScanBackupsAsync();
-
-        if (completedMerge is not null)
-        {
-            var label = filterSet is not null ? $"Backup Manager ({SelectedCategoryFilter})" : "Backup Manager";
-            _shell.ShowOperationReport(OperationReportFactory.FromMergeSummary(label, completedMerge));
-        }
     }
 
     private async Task VerifyFocusedAsync()
     {
         if (FocusedSnapshot is null) return;
         var dir = FocusedSnapshot.SnapshotDirectory;
-        OperationReportData? verifyReport = null;
 
-        await _shell.ExecuteManagedOperationAsync("Verifying Snapshot SHA-256", async token =>
+        await _shell.ExecuteManagedOperationWithLiveReportAsync(
+            "Verifying Snapshot SHA-256",
+            $"Checking archived checksums in '{dir}'...",
+            async token =>
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var auditLog = new List<AuditLogEntry>();
@@ -340,14 +339,6 @@ public sealed class BackupManagerViewModel : ObservableObject
                 });
             sw.Stop();
 
-            verifyReport = OperationReportFactory.FromVerification(
-                manifest.SnapshotId,
-                snapDir,
-                manifest.Files.Count,
-                ok,
-                auditLog,
-                sw.Elapsed);
-
             _shell.RunOnUiThread(() =>
             {
                 var msg = ok
@@ -356,12 +347,15 @@ public sealed class BackupManagerViewModel : ObservableObject
                 StatusText = msg;
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, ok ? AuditSeverity.Success : AuditSeverity.Warning, "Verify", msg, snapDir));
             });
-        });
 
-        if (verifyReport is not null)
-        {
-            _shell.ShowOperationReport(verifyReport);
-        }
+            return OperationReportFactory.FromVerification(
+                manifest.SnapshotId,
+                snapDir,
+                manifest.Files.Count,
+                ok,
+                auditLog,
+                sw.Elapsed);
+        });
     }
 
     private async Task LoadFocusedIntoRestoreAsync()
