@@ -834,7 +834,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             if (owner is not null && owner.IsLoaded && owner.IsVisible)
             {
                 win.Owner = owner;
+                if (owner.WindowState == WindowState.Minimized)
+                {
+                    owner.WindowState = WindowState.Normal;
+                }
             }
+
+            win.Loaded += (_, _) =>
+            {
+                win.Activate();
+                win.Focus();
+            };
+
             win.ShowDialog();
         });
     }

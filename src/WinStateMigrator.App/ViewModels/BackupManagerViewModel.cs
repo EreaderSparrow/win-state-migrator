@@ -280,7 +280,8 @@ public sealed class BackupManagerViewModel : ObservableObject
                     DuplicatePolicy: SelectedMergePolicy.Policy,
                     FilterCategories: filterSet),
                 statusProgress: progress,
-                cancellationToken: token);
+                cancellationToken: token,
+                operationProgress: _shell.CreateProgressReporter());
 
             completedMerge = summary;
 
@@ -318,7 +319,25 @@ public sealed class BackupManagerViewModel : ObservableObject
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var auditLog = new List<AuditLogEntry>();
             var (snapDir, manifest) = await SmartRestoreEngine.LoadSnapshotAsync(dir, token);
-            var ok = await BackupEngine.VerifySnapshotAsync(snapDir, manifest, auditLog, token);
+            var reporter = _shell.CreateProgressReporter();
+            var ok = await BackupEngine.VerifySnapshotAsync(
+                snapDir,
+                manifest,
+                auditLog,
+                token,
+                onProgress: (verifiedCount, totalCount) =>
+                {
+                    reporter.Report(new OperationProgress(
+                        Phase: "Verifying SHA-256 Integrity",
+                        CurrentItem: $"{verifiedCount:N0} / {totalCount:N0} files verified",
+                        ProcessedFiles: verifiedCount,
+                        TotalFiles: totalCount,
+                        ProcessedBytes: 0,
+                        TotalBytes: 0,
+                        ThroughputMegabytesPerSec: 0,
+                        VssFilesRead: 0,
+                        SkippedLockedFiles: 0));
+                });
             sw.Stop();
 
             verifyReport = OperationReportFactory.FromVerification(

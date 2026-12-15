@@ -1041,7 +1041,8 @@ public sealed class BackupViewModel : ObservableObject
                         DuplicatePolicy: SelectedCombinePolicy.Policy,
                         FilterCategories: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { categoryName }),
                     new Progress<string>(msg => _shell.SetStatusPhase($"Combining {categoryName}", msg)),
-                    token);
+                    token,
+                    _shell.CreateProgressReporter());
 
                 var capturedMerge = combinedSummary;
                 _shell.RunOnUiThread(() =>
@@ -1089,10 +1090,10 @@ public sealed class BackupViewModel : ObservableObject
 
         var categoryRoot = Path.Combine(DestinationPath, folderSlug);
         var combinedOut = Path.Combine(categoryRoot, "Combined");
-        var discovered = BackupManagerService.DiscoverSnapshots(categoryRoot, maxDepth: 2)
+        var discovered = await Task.Run(() => BackupManagerService.DiscoverSnapshots(categoryRoot, maxDepth: 2)
             .Where(s => !PathTokenizer.NormalizePath(s.SnapshotDirectory)
                 .Equals(PathTokenizer.NormalizePath(combinedOut), StringComparison.OrdinalIgnoreCase))
-            .ToList();
+            .ToList());
 
         if (discovered.Count < 2)
         {
@@ -1132,7 +1133,8 @@ public sealed class BackupViewModel : ObservableObject
                     DuplicatePolicy: SelectedCombinePolicy.Policy,
                     FilterCategories: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { categoryName }),
                 new Progress<string>(msg => _shell.SetStatusPhase($"Combining {categoryName}", msg)),
-                token);
+                token,
+                _shell.CreateProgressReporter());
 
             completedMerge = mergeSummary;
 

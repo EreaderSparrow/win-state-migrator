@@ -379,7 +379,26 @@ public sealed class BackupEngine
         if (options.VerifyIntegrityAfterBackup)
         {
             LogAudit(AuditSeverity.Info, "Verify", $"Verifying integrity of {manifest.Files.Count} archived file(s)...");
-            verificationPassed = await VerifySnapshotAsync(snapshotDir, manifest, auditLog, cancellationToken);
+            verificationPassed = await VerifySnapshotAsync(
+                snapshotDir,
+                manifest,
+                auditLog,
+                cancellationToken,
+                onProgress: (verifiedCount, totalCount) =>
+                {
+                    ReportFileProgress(
+                        progress,
+                        "Verifying SHA-256 Integrity",
+                        $"{verifiedCount:N0} / {totalCount:N0} files verified",
+                        verifiedCount,
+                        totalCount,
+                        processedUncompressedBytes,
+                        totalBytes,
+                        stopwatch.Elapsed,
+                        vssCount,
+                        skippedLockedCount,
+                        null);
+                });
         }
 
         stopwatch.Stop();
@@ -405,53 +424,90 @@ public sealed class BackupEngine
             AuditLog: auditLog);
     }
 
-    public static async Task<bool> VerifySnapshotAsync(
+    public static Task<bool> VerifySnapshotAsync(
         string snapshotDirectory,
         BackupManifest manifest,
         List<AuditLogEntry>? auditLog = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<int, int>? onProgress = null)
     {
-        var allValid = true;
-        var isZstd = string.Equals(manifest.Compression, "zstd", StringComparison.OrdinalIgnoreCase);
+        return Task.Run(
+            () => VerifySnapshotInternalAsync(snapshotDirectory, manifest, auditLog, onProgress, cancellationToken),
+            cancellationToken);
+    }
 
-        foreach (var file in manifest.Files)
+    private static async Task<bool> VerifySnapshotInternalAsync(
+        string snapshotDirectory,
+        BackupManifest manifest,
+        List<AuditLogEntry>? auditLog,
+        Action<int, int>? onProgress,
+        CancellationToken cancellationToken)
+    {
+        var isZstd = string.Equals(manifest.Compression, "zstd", StringComparison.OrdinalIgnoreCase);
+        var total = manifest.Files.Count;
+        var verified = 0;
+        var failures = 0;
+        var errorEntries = new System.Collections.Concurrent.ConcurrentBag<AuditLogEntry>();
+
+        var parallelOptions = new ParallelOptions
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 2, 6),
+            CancellationToken = cancellationToken
+        };
+
+        await Parallel.ForEachAsync(manifest.Files, parallelOptions, async (file, ct) =>
+        {
             var archivePath = Path.Combine(snapshotDirectory, file.RelativeArchivePath.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(archivePath))
             {
-                allValid = false;
-                auditLog?.Add(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Error, "Verify", $"Missing archive payload: {file.RelativeArchivePath}", archivePath));
-                continue;
+                Interlocked.Increment(ref failures);
+                errorEntries.Add(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Error, "Verify", $"Missing archive payload: {file.RelativeArchivePath}", archivePath));
             }
-
-            try
+            else
             {
-                await using var raw = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
-                Stream readStream = isZstd ? new DecompressionStream(raw) : raw;
-                await using (readStream)
+                try
                 {
-                    var hashBytes = await SHA256.HashDataAsync(readStream, cancellationToken);
-                    var actualHex = Convert.ToHexStringLower(hashBytes);
-                    if (!string.Equals(actualHex, file.Sha256, StringComparison.OrdinalIgnoreCase))
+                    await using var raw = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan | FileOptions.Asynchronous);
+                    Stream readStream = isZstd ? new DecompressionStream(raw) : raw;
+                    await using (readStream)
                     {
-                        allValid = false;
-                        auditLog?.Add(new AuditLogEntry(
-                            DateTimeOffset.UtcNow,
-                            AuditSeverity.Error,
-                            "Verify",
-                            $"SHA-256 mismatch for {file.RelativeArchivePath} (expected {file.Sha256}, got {actualHex}).",
-                            archivePath));
+                        var hashBytes = await SHA256.HashDataAsync(readStream, ct).ConfigureAwait(false);
+                        var actualHex = Convert.ToHexStringLower(hashBytes);
+                        if (!string.Equals(actualHex, file.Sha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Interlocked.Increment(ref failures);
+                            errorEntries.Add(new AuditLogEntry(
+                                DateTimeOffset.UtcNow,
+                                AuditSeverity.Error,
+                                "Verify",
+                                $"SHA-256 mismatch for {file.RelativeArchivePath} (expected {file.Sha256}, got {actualHex}).",
+                                archivePath));
+                        }
                     }
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Interlocked.Increment(ref failures);
+                    errorEntries.Add(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Error, "Verify", $"Corrupt archive payload {file.RelativeArchivePath}: {ex.Message}", archivePath));
+                }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+
+            var current = Interlocked.Increment(ref verified);
+            if (onProgress is not null && (current % 100 == 0 || current == total))
             {
-                allValid = false;
-                auditLog?.Add(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Error, "Verify", $"Corrupt archive payload {file.RelativeArchivePath}: {ex.Message}", archivePath));
+                onProgress(current, total);
+            }
+        }).ConfigureAwait(false);
+
+        if (auditLog is not null)
+        {
+            foreach (var err in errorEntries)
+            {
+                auditLog.Add(err);
             }
         }
 
+        var allValid = failures == 0;
         if (allValid)
         {
             auditLog?.Add(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "Verify", $"Verified SHA-256 checksums for all {manifest.Files.Count} archived file(s)."));

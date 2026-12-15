@@ -123,10 +123,22 @@ public static class BackupManagerService
             statusProgress,
             cancellationToken);
 
-    public static async Task<SnapshotMergeSummary> MergeSnapshotsAsync(
+    public static Task<SnapshotMergeSummary> MergeSnapshotsAsync(
         SnapshotMergeOptions options,
         IProgress<string>? statusProgress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<OperationProgress>? operationProgress = null)
+    {
+        return Task.Run(
+            () => MergeSnapshotsInternalAsync(options, statusProgress, operationProgress, cancellationToken),
+            cancellationToken);
+    }
+
+    private static async Task<SnapshotMergeSummary> MergeSnapshotsInternalAsync(
+        SnapshotMergeOptions options,
+        IProgress<string>? statusProgress,
+        IProgress<OperationProgress>? operationProgress,
+        CancellationToken cancellationToken)
     {
         if (options.SourceSnapshotDirectories.Count < 2)
         {
@@ -144,7 +156,8 @@ public static class BackupManagerService
         var loadedSnapshots = new List<(string Dir, BackupManifest Manifest)>();
         foreach (var dir in options.SourceSnapshotDirectories)
         {
-            var (snapDir, manifest) = await SmartRestoreEngine.LoadSnapshotAsync(dir, cancellationToken);
+            statusProgress?.Report($"Loading snapshot manifest from '{Path.GetFileName(dir)}'...");
+            var (snapDir, manifest) = await SmartRestoreEngine.LoadSnapshotAsync(dir, cancellationToken).ConfigureAwait(false);
             loadedSnapshots.Add((snapDir, manifest));
         }
 
@@ -236,23 +249,39 @@ public static class BackupManagerService
 
         var useZstdCompression = options.UseZstdCompression;
         var targetCompression = useZstdCompression ? "zstd" : "none";
-        var mergedFiles = new List<ManifestFileEntry>(winnersByDest.Count);
+        var winnersList = winnersByDest.Values.ToList();
+        var totalMergeCount = winnersList.Count;
+        var totalMergeBytes = winnersList.Sum(w => w.Entry.SizeBytes);
+        var mergedFilesBag = new System.Collections.Concurrent.ConcurrentBag<ManifestFileEntry>();
         var processed = 0;
+        long processedBytes = 0;
 
-        foreach (var (_, (srcDir, srcManifest, entry)) in winnersByDest)
+        // Pre-create all destination parent directories cleanly before parallel file copy (zero race conditions)
+        var uniqueParentDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var winner in winnersList)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            processed++;
-            if (processed % 25 == 0 || processed == winnersByDest.Count)
+            var destRelArchive = PathTokenizer.ToArchiveRelativePath(winner.Entry.TokenizedDestination, zstdCompressed: useZstdCompression);
+            var destFullArchive = Path.Combine(workingDir, destRelArchive.Replace('/', Path.DirectorySeparatorChar));
+            var parent = Path.GetDirectoryName(destFullArchive);
+            if (!string.IsNullOrEmpty(parent) && uniqueParentDirs.Add(parent))
             {
-                statusProgress?.Report($"Merging files ({processed:N0} / {winnersByDest.Count:N0})...");
+                Directory.CreateDirectory(parent);
             }
+        }
 
+        var copyParallelOptions = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 2, 4),
+            CancellationToken = cancellationToken
+        };
+
+        await Parallel.ForEachAsync(winnersList, copyParallelOptions, async (winner, ct) =>
+        {
+            var (srcDir, srcManifest, entry) = winner;
             var srcArchive = Path.Combine(srcDir, entry.RelativeArchivePath.Replace('/', Path.DirectorySeparatorChar));
             var srcIsZstd = string.Equals(srcManifest.Compression, "zstd", StringComparison.OrdinalIgnoreCase);
             var destRelArchive = PathTokenizer.ToArchiveRelativePath(entry.TokenizedDestination, zstdCompressed: useZstdCompression);
             var destFullArchive = Path.Combine(workingDir, destRelArchive.Replace('/', Path.DirectorySeparatorChar));
-            Directory.CreateDirectory(Path.GetDirectoryName(destFullArchive)!);
 
             if (srcIsZstd == useZstdCompression)
             {
@@ -260,16 +289,39 @@ public static class BackupManagerService
             }
             else
             {
-                await TranscodePayloadAsync(srcArchive, srcIsZstd, destFullArchive, useZstdCompression, cancellationToken);
+                await TranscodePayloadAsync(srcArchive, srcIsZstd, destFullArchive, useZstdCompression, ct).ConfigureAwait(false);
             }
 
-            mergedFiles.Add(entry with
+            mergedFilesBag.Add(entry with
             {
                 RelativeArchivePath = destRelArchive,
                 Category = CategoryMapper.Normalize(entry.Category),
                 SourceInstanceId = entry.SourceInstanceId ?? srcManifest.SourceMachine.InstanceId
             });
-        }
+
+            var curCount = Interlocked.Increment(ref processed);
+            var curBytes = Interlocked.Add(ref processedBytes, entry.SizeBytes);
+            if (curCount % 50 == 0 || curCount == totalMergeCount)
+            {
+                var secs = Math.Max(stopwatch.Elapsed.TotalSeconds, 0.05);
+                var mbPerSec = (curBytes / (1024.0 * 1024.0)) / secs;
+                statusProgress?.Report($"Combining files ({curCount:N0} / {totalMergeCount:N0})...");
+                operationProgress?.Report(new OperationProgress(
+                    Phase: "Combining Snapshots",
+                    CurrentItem: entry.TokenizedDestination,
+                    ProcessedFiles: curCount,
+                    TotalFiles: totalMergeCount,
+                    ProcessedBytes: curBytes,
+                    TotalBytes: totalMergeBytes,
+                    ThroughputMegabytesPerSec: mbPerSec,
+                    VssFilesRead: 0,
+                    SkippedLockedFiles: 0));
+            }
+        }).ConfigureAwait(false);
+
+        var mergedFiles = mergedFilesBag
+            .OrderBy(f => f.TokenizedDestination, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         // Merge HKCU Registry Keys (skip when combining a non-registry category like Downloads)
         var regMap = new Dictionary<string, ManifestRegistryKey>(StringComparer.OrdinalIgnoreCase);
@@ -358,7 +410,27 @@ public static class BackupManagerService
             cancellationToken);
 
         statusProgress?.Report($"Verifying SHA-256 integrity of {mergedFiles.Count:N0} merged file(s)...");
-        var verified = await BackupEngine.VerifySnapshotAsync(workingDir, mergedManifest, auditLog, cancellationToken);
+        var verified = await BackupEngine.VerifySnapshotAsync(
+            workingDir,
+            mergedManifest,
+            auditLog,
+            cancellationToken,
+            onProgress: (verifiedCount, totalCount) =>
+            {
+                var secs = Math.Max(stopwatch.Elapsed.TotalSeconds, 0.05);
+                var mbPerSec = (totalMergeBytes / (1024.0 * 1024.0)) / secs;
+                statusProgress?.Report($"Verifying SHA-256 ({verifiedCount:N0} / {totalCount:N0})...");
+                operationProgress?.Report(new OperationProgress(
+                    Phase: "Verifying Combined SHA-256",
+                    CurrentItem: $"{verifiedCount:N0} / {totalCount:N0} files verified",
+                    ProcessedFiles: verifiedCount,
+                    TotalFiles: totalCount,
+                    ProcessedBytes: totalMergeBytes,
+                    TotalBytes: totalMergeBytes,
+                    ThroughputMegabytesPerSec: mbPerSec,
+                    VssFilesRead: 0,
+                    SkippedLockedFiles: 0));
+            }).ConfigureAwait(false);
 
         stopwatch.Stop();
         auditLog.Add(new AuditLogEntry(
