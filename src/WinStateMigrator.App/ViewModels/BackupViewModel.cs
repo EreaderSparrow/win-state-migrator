@@ -63,7 +63,6 @@ public sealed class BackupViewModel : ObservableObject
         DriveContexts = [];
 
         LoadPersistedDriveOverrides();
-        RefreshAvailableDrives();
 
         ScanSystemCommand = new AsyncRelayCommand(ScanSystemAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
         AddCustomFolderCommand = new AsyncRelayCommand(AddCustomFolderAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
@@ -71,7 +70,7 @@ public sealed class BackupViewModel : ObservableObject
         SelectAllCommand = new RelayCommand(() => SetAllChecked(true), () => Categories.Count > 0 && !_shell.IsBusy);
         ClearSelectionCommand = new RelayCommand(() => SetAllChecked(false), () => Categories.Count > 0 && !_shell.IsBusy);
         StartBackupCommand = new AsyncRelayCommand(StartBackupAsync, CanStartBackup, _shell.HandleUnhandledError);
-        RefreshDrivesCommand = new RelayCommand(RefreshAvailableDrives, () => !_shell.IsBusy);
+        RefreshDrivesCommand = new RelayCommand(() => RefreshAvailableDrives(notifyShell: true), () => !_shell.IsBusy);
         UpdateLudusaviDbCommand = new AsyncRelayCommand(UpdateLudusaviDatabaseAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
         SelectDriveContextCommand = new RelayCommand(param =>
         {
@@ -82,20 +81,21 @@ public sealed class BackupViewModel : ObservableObject
         }, _ => !_shell.IsBusy);
         PointMissingFolderCommand = new AsyncRelayCommand(PointFolderForActiveCategoryAsync, () => !_shell.IsBusy && SelectedDriveContext is not null, _shell.HandleUnhandledError);
         UseExplorerFolderAsTargetCommand = new AsyncRelayCommand(UseExplorerFolderForActiveCategoryAsync, CanUseExplorerFolderForActiveCategory, _shell.HandleUnhandledError);
-        OpenActiveSourceInExplorerCommand = new RelayCommand(OpenActiveSourceInExplorer, () => !string.IsNullOrWhiteSpace(GetResolvedFolderForCategory(_shell.SelectedSection.Key)));
+        OpenActiveSourceInExplorerCommand = new RelayCommand(OpenActiveSourceInExplorer, () => _shell.SelectedSection is not null && !string.IsNullOrWhiteSpace(GetResolvedFolderForCategory(_shell.SelectedSection.Key)));
         BackupAllWindowsInstancesCommand = new AsyncRelayCommand(
             () => BackupAllWindowsInstancesForCategoryAsync(_shell.SelectedSection.Key, _shell.SelectedSection.FolderSlug, combineAfter: false),
-            () => !_shell.IsBusy && HasMultipleWindowsInstances && !string.IsNullOrWhiteSpace(DestinationPath),
+            () => !_shell.IsBusy && HasMultipleWindowsInstances && !string.IsNullOrWhiteSpace(DestinationPath) && _shell.SelectedSection is not null,
             _shell.HandleUnhandledError);
         CombineWindowsBackupsCommand = new AsyncRelayCommand(
             () => CombineCategoryInstanceBackupsAsync(_shell.SelectedSection.Key, _shell.SelectedSection.FolderSlug),
-            () => !_shell.IsBusy && HasMultipleWindowsInstances && !string.IsNullOrWhiteSpace(DestinationPath),
+            () => !_shell.IsBusy && HasMultipleWindowsInstances && !string.IsNullOrWhiteSpace(DestinationPath) && _shell.SelectedSection is not null,
             _shell.HandleUnhandledError);
         BackupAndCombineWindowsCommand = new AsyncRelayCommand(
             () => BackupAllWindowsInstancesForCategoryAsync(_shell.SelectedSection.Key, _shell.SelectedSection.FolderSlug, combineAfter: true),
-            () => !_shell.IsBusy && HasMultipleWindowsInstances && !string.IsNullOrWhiteSpace(DestinationPath),
+            () => !_shell.IsBusy && HasMultipleWindowsInstances && !string.IsNullOrWhiteSpace(DestinationPath) && _shell.SelectedSection is not null,
             _shell.HandleUnhandledError);
 
+        RefreshAvailableDrives(notifyShell: false);
         RefreshLudusaviStatusText();
     }
 
@@ -279,7 +279,7 @@ public sealed class BackupViewModel : ObservableObject
         private set => SetProperty(ref _formattedSelectedSize, value);
     }
 
-    public void RefreshAvailableDrives()
+    public void RefreshAvailableDrives(bool notifyShell = true)
     {
         var previousSelectedGameDrives = AvailableDrives
             .Where(d => d.IsSelected)
@@ -333,8 +333,11 @@ public sealed class BackupViewModel : ObservableObject
         OnPropertyChanged(nameof(DetectedWindowsInstances));
         OnPropertyChanged(nameof(HasMultipleWindowsInstances));
         OnPropertyChanged(nameof(MultiWindowsBannerText));
-        RefreshCommandStates();
-        NotifyActiveDriveContextVisualsChanged();
+        if (notifyShell)
+        {
+            RefreshCommandStates();
+            NotifyActiveDriveContextVisualsChanged();
+        }
     }
 
     public IReadOnlyList<string> GetSelectedGameDrives() =>
@@ -466,21 +469,21 @@ public sealed class BackupViewModel : ObservableObject
 
     public void RefreshCommandStates()
     {
-        ScanSystemCommand.RaiseCanExecuteChanged();
-        AddCustomFolderCommand.RaiseCanExecuteChanged();
-        BrowseDestinationCommand.RaiseCanExecuteChanged();
-        SelectAllCommand.RaiseCanExecuteChanged();
-        ClearSelectionCommand.RaiseCanExecuteChanged();
-        StartBackupCommand.RaiseCanExecuteChanged();
-        RefreshDrivesCommand.RaiseCanExecuteChanged();
-        UpdateLudusaviDbCommand.RaiseCanExecuteChanged();
-        SelectDriveContextCommand.RaiseCanExecuteChanged();
-        PointMissingFolderCommand.RaiseCanExecuteChanged();
-        UseExplorerFolderAsTargetCommand.RaiseCanExecuteChanged();
-        OpenActiveSourceInExplorerCommand.RaiseCanExecuteChanged();
-        BackupAllWindowsInstancesCommand.RaiseCanExecuteChanged();
-        CombineWindowsBackupsCommand.RaiseCanExecuteChanged();
-        BackupAndCombineWindowsCommand.RaiseCanExecuteChanged();
+        ScanSystemCommand?.RaiseCanExecuteChanged();
+        AddCustomFolderCommand?.RaiseCanExecuteChanged();
+        BrowseDestinationCommand?.RaiseCanExecuteChanged();
+        SelectAllCommand?.RaiseCanExecuteChanged();
+        ClearSelectionCommand?.RaiseCanExecuteChanged();
+        StartBackupCommand?.RaiseCanExecuteChanged();
+        RefreshDrivesCommand?.RaiseCanExecuteChanged();
+        UpdateLudusaviDbCommand?.RaiseCanExecuteChanged();
+        SelectDriveContextCommand?.RaiseCanExecuteChanged();
+        PointMissingFolderCommand?.RaiseCanExecuteChanged();
+        UseExplorerFolderAsTargetCommand?.RaiseCanExecuteChanged();
+        OpenActiveSourceInExplorerCommand?.RaiseCanExecuteChanged();
+        BackupAllWindowsInstancesCommand?.RaiseCanExecuteChanged();
+        CombineWindowsBackupsCommand?.RaiseCanExecuteChanged();
+        BackupAndCombineWindowsCommand?.RaiseCanExecuteChanged();
     }
 
     public void RefreshLudusaviStatusText()
@@ -1231,10 +1234,13 @@ public sealed class BackupViewModel : ObservableObject
 
     private void NotifyActiveDriveContextVisualsChanged()
     {
-        UseExplorerFolderAsTargetCommand.RaiseCanExecuteChanged();
-        OpenActiveSourceInExplorerCommand.RaiseCanExecuteChanged();
-        PointMissingFolderCommand.RaiseCanExecuteChanged();
-        _shell.RefreshActiveCategoryCommands();
+        UseExplorerFolderAsTargetCommand?.RaiseCanExecuteChanged();
+        OpenActiveSourceInExplorerCommand?.RaiseCanExecuteChanged();
+        PointMissingFolderCommand?.RaiseCanExecuteChanged();
+        if (_shell.SelectedSection is not null)
+        {
+            _shell.RefreshActiveCategoryCommands();
+        }
     }
 
     private static MissingFolderPrompt? ProbeMissingFolderForContext(SourceDriveContext context, string categoryName)

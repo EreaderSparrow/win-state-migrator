@@ -248,6 +248,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             IsElevated
                 ? "WAOM running with Administrator privileges (Volume Shadow Copy ready for locked files)."
                 : "WAOM running in Standard User mode. Click 'Admin (VSS)' if you need VSS for exclusively locked files."));
+
+        Backup.RefreshDriveTabBadges(_selectedSection.Key);
+        Backup.RefreshCommandStates();
+        RefreshActiveCategoryCommands();
     }
 
     public BackupViewModel Backup { get; }
@@ -399,26 +403,26 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     public bool IsCategoryBackupMode => !IsCategoryRestoreMode;
-    public bool IsCategoryView => SelectedSection.Kind == NavSectionKind.Category;
-    public bool IsBackupManagerView => SelectedSection.Kind == NavSectionKind.BackupManager;
-    public bool IsAdvancedSearchView => SelectedSection.Kind == NavSectionKind.AdvancedSearch;
-    public bool IsFileExplorerView => SelectedSection.Kind == NavSectionKind.FileExplorer;
-    public bool IsDisplayLayoutsView => SelectedSection.Kind == NavSectionKind.DisplayLayouts;
-    public bool IsRgbLightingView => SelectedSection.Kind == NavSectionKind.RgbLighting;
-    public bool IsSoundCustomizerView => SelectedSection.Kind == NavSectionKind.SoundCustomizer;
-    public bool IsCameraStudioView => SelectedSection.Kind == NavSectionKind.CameraStudio;
-    public bool IsDriverUpdatesView => SelectedSection.Kind == NavSectionKind.DriverUpdates;
-    public bool IsSystemSpeedView => SelectedSection.Kind == NavSectionKind.SystemSpeed;
-    public bool IsProWindowsSetupView => SelectedSection.Kind == NavSectionKind.ProWindowsSetup;
-    public bool IsWin11DebloatView => SelectedSection.Kind == NavSectionKind.Win11Debloat;
-    public bool IsFullToolsView => SelectedSection.Kind == NavSectionKind.FullTools;
-    public bool IsActivityLogView => SelectedSection.Kind == NavSectionKind.ActivityLog;
-    public bool IsSettingsView => SelectedSection.Kind == NavSectionKind.Settings;
-    public bool ShowDrivePicker => IsCategoryView && IsCategoryBackupMode && SelectedSection.SupportsDrivePicker;
+    public bool IsCategoryView => SelectedSection?.Kind == NavSectionKind.Category;
+    public bool IsBackupManagerView => SelectedSection?.Kind == NavSectionKind.BackupManager;
+    public bool IsAdvancedSearchView => SelectedSection?.Kind == NavSectionKind.AdvancedSearch;
+    public bool IsFileExplorerView => SelectedSection?.Kind == NavSectionKind.FileExplorer;
+    public bool IsDisplayLayoutsView => SelectedSection?.Kind == NavSectionKind.DisplayLayouts;
+    public bool IsRgbLightingView => SelectedSection?.Kind == NavSectionKind.RgbLighting;
+    public bool IsSoundCustomizerView => SelectedSection?.Kind == NavSectionKind.SoundCustomizer;
+    public bool IsCameraStudioView => SelectedSection?.Kind == NavSectionKind.CameraStudio;
+    public bool IsDriverUpdatesView => SelectedSection?.Kind == NavSectionKind.DriverUpdates;
+    public bool IsSystemSpeedView => SelectedSection?.Kind == NavSectionKind.SystemSpeed;
+    public bool IsProWindowsSetupView => SelectedSection?.Kind == NavSectionKind.ProWindowsSetup;
+    public bool IsWin11DebloatView => SelectedSection?.Kind == NavSectionKind.Win11Debloat;
+    public bool IsFullToolsView => SelectedSection?.Kind == NavSectionKind.FullTools;
+    public bool IsActivityLogView => SelectedSection?.Kind == NavSectionKind.ActivityLog;
+    public bool IsSettingsView => SelectedSection?.Kind == NavSectionKind.Settings;
+    public bool ShowDrivePicker => IsCategoryView && IsCategoryBackupMode && (SelectedSection?.SupportsDrivePicker ?? false);
     public bool ShowGameMultiDrivePicker => IsCategoryView && IsCategoryBackupMode && IsGameSavesCategory;
     public bool ShowPerDriveTabBar => IsCategoryView && IsCategoryBackupMode && !IsGameSavesCategory;
     public bool ShowMultiWindowsBanner => IsCategoryView && IsCategoryBackupMode && !IsGameSavesCategory && Backup.HasMultipleWindowsInstances;
-    public bool IsGameSavesCategory => IsCategoryView && SelectedSection.Key.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase);
+    public bool IsGameSavesCategory => IsCategoryView && SelectedSection is not null && SelectedSection.Key.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase);
 
     public MissingFolderPrompt? ActiveCategoryMissingPrompt =>
         IsCategoryView && IsCategoryBackupMode ? Backup.GetMissingFolderPromptForCategory(SelectedSection.Key) : null;
@@ -627,13 +631,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(MissingFolderSubtitle));
         OnPropertyChanged(nameof(PointMissingFolderButtonLabel));
 
-        ScanActiveCategoryCommand.RaiseCanExecuteChanged();
-        AddCustomFolderActiveCategoryCommand.RaiseCanExecuteChanged();
-        SelectAllActiveCategoryCommand.RaiseCanExecuteChanged();
-        ClearActiveCategoryCommand.RaiseCanExecuteChanged();
-        BackupActiveCategoryCommand.RaiseCanExecuteChanged();
-        DryRunActiveCategoryCommand.RaiseCanExecuteChanged();
-        RestoreActiveCategoryCommand.RaiseCanExecuteChanged();
+        ScanActiveCategoryCommand?.RaiseCanExecuteChanged();
+        AddCustomFolderActiveCategoryCommand?.RaiseCanExecuteChanged();
+        SelectAllActiveCategoryCommand?.RaiseCanExecuteChanged();
+        ClearActiveCategoryCommand?.RaiseCanExecuteChanged();
+        BackupActiveCategoryCommand?.RaiseCanExecuteChanged();
+        DryRunActiveCategoryCommand?.RaiseCanExecuteChanged();
+        RestoreActiveCategoryCommand?.RaiseCanExecuteChanged();
     }
 
     public async Task ExecuteManagedOperationAsync(string operationTitle, Func<CancellationToken, Task> work)
