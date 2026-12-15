@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using WinStateMigrator.Core.Models;
@@ -33,7 +34,10 @@ public sealed record SnapshotMergeSummary(
     int RegistryKeysMerged,
     long TotalUncompressedBytes,
     int OldSnapshotsDeleted,
-    int RenamedConflictsKept = 0);
+    int RenamedConflictsKept = 0,
+    string? ReportLogPath = null,
+    IReadOnlyList<AuditLogEntry>? AuditLog = null,
+    TimeSpan Elapsed = default);
 
 /// <summary>
 /// Manages existing WinState Migrator backup snapshots:
@@ -128,6 +132,14 @@ public static class BackupManagerService
         {
             throw new ArgumentException("Select at least 2 backup snapshots to merge.", nameof(options));
         }
+
+        var stopwatch = Stopwatch.StartNew();
+        var auditLog = new List<AuditLogEntry>();
+        auditLog.Add(new AuditLogEntry(
+            DateTimeOffset.UtcNow,
+            AuditSeverity.Info,
+            "Combine",
+            $"Combining {options.SourceSnapshotDirectories.Count} snapshot(s) into '{options.OutputSnapshotDirectory}' (Policy: {options.DuplicatePolicy}, Compression: {(options.UseZstdCompression ? "zstd" : "none")})."));
 
         var loadedSnapshots = new List<(string Dir, BackupManifest Manifest)>();
         foreach (var dir in options.SourceSnapshotDirectories)
@@ -346,13 +358,28 @@ public static class BackupManagerService
             cancellationToken);
 
         statusProgress?.Report($"Verifying SHA-256 integrity of {mergedFiles.Count:N0} merged file(s)...");
-        var verified = await BackupEngine.VerifySnapshotAsync(workingDir, mergedManifest, null, cancellationToken);
+        var verified = await BackupEngine.VerifySnapshotAsync(workingDir, mergedManifest, auditLog, cancellationToken);
+
+        stopwatch.Stop();
+        auditLog.Add(new AuditLogEntry(
+            DateTimeOffset.UtcNow,
+            verified ? AuditSeverity.Success : AuditSeverity.Warning,
+            "Complete",
+            verified
+                ? $"Combine complete in {stopwatch.Elapsed.TotalSeconds:F1}s: {mergedFiles.Count:N0} unique files verified via SHA-256 ({duplicatesSkipped:N0} deduplicated, {renamedConflictsKept:N0} differing conflicts preserved)."
+                : "Combine finished with SHA-256 verification warnings. Check the audit log.",
+            normalizedOut));
+
+        var workingReportPath = Path.Combine(workingDir, "combine_report.log");
+        await BackupEngine.WriteAuditReportAsync(workingReportPath, auditLog, cancellationToken);
 
         if (overlapsSource && verified)
         {
             AdvancedSearchService.TryDeleteToRecycleBin(normalizedOut);
             Directory.Move(workingDir, normalizedOut);
         }
+
+        var finalReportPath = Path.Combine(normalizedOut, "combine_report.log");
 
         var deletedOld = 0;
         if (options.DeleteSourceSnapshotsAfterMerge && verified)
@@ -379,7 +406,10 @@ public static class BackupManagerService
             RegistryKeysMerged: mergedRegistry.Count,
             TotalUncompressedBytes: mergedFiles.Sum(f => f.SizeBytes),
             OldSnapshotsDeleted: deletedOld,
-            RenamedConflictsKept: renamedConflictsKept);
+            RenamedConflictsKept: renamedConflictsKept,
+            ReportLogPath: File.Exists(finalReportPath) ? finalReportPath : workingReportPath,
+            AuditLog: auditLog,
+            Elapsed: stopwatch.Elapsed);
     }
 
     internal static string BuildProvenanceTag(SourceMachineInfo src, string? sourceInstanceId)

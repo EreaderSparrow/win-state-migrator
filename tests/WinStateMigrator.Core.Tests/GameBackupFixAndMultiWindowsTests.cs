@@ -355,6 +355,10 @@ public sealed class GameBackupFixAndMultiWindowsTests : IDisposable
         Assert.Equal(6, mergeSummary.TotalUniqueFilesKept);
         Assert.Equal(1, mergeSummary.DuplicateFilesDeduplicated);
         Assert.Equal(1, mergeSummary.RenamedConflictsKept);
+        Assert.False(string.IsNullOrWhiteSpace(mergeSummary.ReportLogPath));
+        Assert.True(File.Exists(mergeSummary.ReportLogPath));
+        Assert.NotNull(mergeSummary.AuditLog);
+        Assert.Contains(mergeSummary.AuditLog!, e => e.Stage.Equals("Verify", StringComparison.OrdinalIgnoreCase) && e.Severity == AuditSeverity.Success);
 
         var (_, combinedManifest) = await SmartRestoreEngine.LoadSnapshotAsync(combinedDir);
         Assert.NotNull(combinedManifest.MergedSources);

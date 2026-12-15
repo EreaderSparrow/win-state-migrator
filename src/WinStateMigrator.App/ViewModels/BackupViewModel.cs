@@ -955,6 +955,9 @@ public sealed class BackupViewModel : ObservableObject
             ? $"Backing Up & Combining {categoryName} ({winContexts.Count} Windows Instances)"
             : $"Backing Up {categoryName} Across {winContexts.Count} Windows Instances";
 
+        var instanceResults = new List<(string InstanceLabel, BackupSummary Summary)>();
+        SnapshotMergeSummary? combinedSummary = null;
+
         await _shell.ExecuteManagedOperationAsync(title, async token =>
         {
             var createdSnapshotDirs = new List<string>();
@@ -1016,6 +1019,7 @@ public sealed class BackupViewModel : ObservableObject
                     _shell.CreateProgressReporter(),
                     token);
 
+                instanceResults.Add((ctx.DriveLabel, summary));
                 createdSnapshotDirs.Add(summary.SnapshotDirectory);
                 _shell.AppendLog(new AuditLogEntry(
                     DateTimeOffset.UtcNow,
@@ -1028,7 +1032,7 @@ public sealed class BackupViewModel : ObservableObject
             if (combineAfter && createdSnapshotDirs.Count >= 2)
             {
                 var combinedOut = Path.Combine(DestinationPath, folderSlug, "Combined");
-                var mergeSummary = await BackupManagerService.MergeSnapshotsAsync(
+                combinedSummary = await BackupManagerService.MergeSnapshotsAsync(
                     new SnapshotMergeOptions(
                         SourceSnapshotDirectories: createdSnapshotDirs,
                         OutputSnapshotDirectory: combinedOut,
@@ -1039,20 +1043,21 @@ public sealed class BackupViewModel : ObservableObject
                     new Progress<string>(msg => _shell.SetStatusPhase($"Combining {categoryName}", msg)),
                     token);
 
+                var capturedMerge = combinedSummary;
                 _shell.RunOnUiThread(() =>
                 {
-                    _shell.Restore.SnapshotPath = mergeSummary.OutputSnapshotDirectory;
-                    var conflictNote = mergeSummary.RenamedConflictsKept > 0
-                        ? $", {mergeSummary.RenamedConflictsKept} differing duplicate(s) kept with source tag"
+                    _shell.Restore.SnapshotPath = capturedMerge.OutputSnapshotDirectory;
+                    var conflictNote = capturedMerge.RenamedConflictsKept > 0
+                        ? $", {capturedMerge.RenamedConflictsKept} differing duplicate(s) kept with source tag"
                         : string.Empty;
                     _shell.AppendLog(new AuditLogEntry(
                         DateTimeOffset.UtcNow,
                         AuditSeverity.Success,
                         "Combine",
-                        $"Combined {mergeSummary.InputSnapshotsMerged} {categoryName} backups into '{mergeSummary.OutputSnapshotDirectory}': " +
-                        $"{mergeSummary.TotalUniqueFilesKept:N0} files ({ByteSizeFormatter.Format(mergeSummary.TotalUncompressedBytes)}), " +
-                        $"{mergeSummary.DuplicateFilesDeduplicated:N0} deduplicated{conflictNote}.",
-                        mergeSummary.OutputSnapshotDirectory));
+                        $"Combined {capturedMerge.InputSnapshotsMerged} {categoryName} backups into '{capturedMerge.OutputSnapshotDirectory}': " +
+                        $"{capturedMerge.TotalUniqueFilesKept:N0} files ({ByteSizeFormatter.Format(capturedMerge.TotalUncompressedBytes)}), " +
+                        $"{capturedMerge.DuplicateFilesDeduplicated:N0} deduplicated{conflictNote}.",
+                        capturedMerge.OutputSnapshotDirectory));
                 });
             }
 
@@ -1064,6 +1069,15 @@ public sealed class BackupViewModel : ObservableObject
                 NotifyActiveDriveContextVisualsChanged();
             });
         });
+
+        if (instanceResults.Count > 0)
+        {
+            _shell.ShowOperationReport(OperationReportFactory.FromMultiWindowsBackup(
+                categoryName,
+                instanceResults,
+                combinedSummary,
+                VerifyIntegrity));
+        }
     }
 
     public async Task CombineCategoryInstanceBackupsAsync(string categoryName, string folderSlug)
@@ -1106,6 +1120,7 @@ public sealed class BackupViewModel : ObservableObject
             return;
         }
 
+        SnapshotMergeSummary? completedMerge = null;
         await _shell.ExecuteManagedOperationAsync($"Combining {categoryName} Backups", async token =>
         {
             var mergeSummary = await BackupManagerService.MergeSnapshotsAsync(
@@ -1118,6 +1133,8 @@ public sealed class BackupViewModel : ObservableObject
                     FilterCategories: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { categoryName }),
                 new Progress<string>(msg => _shell.SetStatusPhase($"Combining {categoryName}", msg)),
                 token);
+
+            completedMerge = mergeSummary;
 
             _shell.RunOnUiThread(() =>
             {
@@ -1135,6 +1152,13 @@ public sealed class BackupViewModel : ObservableObject
                     mergeSummary.OutputSnapshotDirectory));
             });
         });
+
+        if (completedMerge is not null)
+        {
+            _shell.ShowOperationReport(OperationReportFactory.FromMergeSummary(
+                $"{categoryName} (Multi-Windows Combine)",
+                completedMerge));
+        }
     }
 
     private async Task StartBackupAsync()
@@ -1178,6 +1202,7 @@ public sealed class BackupViewModel : ObservableObject
             SourceContext: sourceContext,
             DuplicateDestinationPolicy: SelectedCombinePolicy.Policy);
 
+        BackupSummary? completedSummary = null;
         await _shell.ExecuteManagedOperationAsync(operationTitle, async token =>
         {
             var engine = sourceContext is not null
@@ -1190,11 +1215,21 @@ public sealed class BackupViewModel : ObservableObject
                 _shell.CreateProgressReporter(),
                 token);
 
+            completedSummary = summary;
+
             _shell.RunOnUiThread(() =>
             {
                 _shell.Restore.SnapshotPath = summary.SnapshotDirectory;
             });
         });
+
+        if (completedSummary is not null)
+        {
+            _shell.ShowOperationReport(OperationReportFactory.FromBackupSummary(
+                operationTitle,
+                completedSummary,
+                VerifyIntegrity));
+        }
     }
 
     private void SyncNonGamingCategoriesFromActiveContext()

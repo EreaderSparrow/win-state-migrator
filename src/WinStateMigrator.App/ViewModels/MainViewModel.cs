@@ -825,6 +825,20 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public void ShowOperationReport(OperationReportData report)
+    {
+        RunOnUiThread(() =>
+        {
+            var win = new Views.OperationReportWindow(report);
+            var owner = Application.Current?.MainWindow;
+            if (owner is not null && owner.IsLoaded && owner.IsVisible)
+            {
+                win.Owner = owner;
+            }
+            win.ShowDialog();
+        });
+    }
+
     public void HandleUnhandledError(Exception ex)
     {
         AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Error, "Error", ex.Message));
