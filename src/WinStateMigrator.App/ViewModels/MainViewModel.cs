@@ -223,10 +223,24 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     SelectedLayoutMode = LayoutModeOptions[0];
                 }
 
-                var resolvedPath = item.Model.Files.Count > 0
-                    ? Path.GetDirectoryName(item.Model.Files[0].SourceAbsolutePath) ?? item.TokenizedPath
-                    : Backup.GetActiveTokenizerForCategory(SelectedSection.Key).Detokenize(item.TokenizedPath);
-                FileExplorer.InspectTokenizedOrAbsolutePath(resolvedPath);
+                var isDotfileItem = item.Model.SourceKind == DiscoverySourceKind.Dotfile ||
+                                    item.TokenizedPath.EndsWith("\\.*", StringComparison.OrdinalIgnoreCase);
+
+                if (isDotfileItem)
+                {
+                    var tokenizer = Backup.GetActiveTokenizerForCategory(SelectedSection.Key);
+                    var userProfile = tokenizer.TryDetokenize("%USERPROFILE%", out var profileDir) && Directory.Exists(profileDir)
+                        ? profileDir
+                        : (item.Model.Files.Count > 0 ? Path.GetDirectoryName(item.Model.Files[0].SourceAbsolutePath) ?? item.TokenizedPath : item.TokenizedPath);
+                    FileExplorer.InspectTokenizedOrAbsolutePath(userProfile, dotfilesOnly: true);
+                }
+                else
+                {
+                    var resolvedPath = item.Model.Files.Count > 0
+                        ? Path.GetDirectoryName(item.Model.Files[0].SourceAbsolutePath) ?? item.TokenizedPath
+                        : Backup.GetActiveTokenizerForCategory(SelectedSection.Key).Detokenize(item.TokenizedPath);
+                    FileExplorer.InspectTokenizedOrAbsolutePath(resolvedPath, dotfilesOnly: false);
+                }
             }
         });
 

@@ -240,6 +240,7 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
     private string _editablePath = string.Empty;
     private string _filterText = string.Empty;
     private bool _showHidden;
+    private bool _dotfilesOnly;
     private string _selectedSort = "Size (Absolute)";
     private bool _sortDescending = true;
     private string _selectedViewMode = "Compact";
@@ -435,6 +436,21 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
     }
 
     public string HiddenToggleLabel => ShowHidden ? "👁 Hidden (Ctrl+H)" : "Hidden Off (Ctrl+H)";
+
+    public bool DotfilesOnly
+    {
+        get => _dotfilesOnly;
+        set
+        {
+            if (SetProperty(ref _dotfilesOnly, value))
+            {
+                OnPropertyChanged(nameof(DotfilesToggleLabel));
+                ApplyFilterAndSortInPlace();
+            }
+        }
+    }
+
+    public string DotfilesToggleLabel => DotfilesOnly ? ".* Dotfiles Only" : ".* Dotfiles";
 
     public string SelectedSort
     {
@@ -701,7 +717,7 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         PropertiesCommand.RaiseCanExecuteChanged();
     }
 
-    public void InspectTokenizedOrAbsolutePath(string rawPath)
+    public void InspectTokenizedOrAbsolutePath(string rawPath, bool dotfilesOnly = false)
     {
         if (string.IsNullOrWhiteSpace(rawPath))
         {
@@ -733,11 +749,11 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
         if (!string.IsNullOrWhiteSpace(targetDir) && Directory.Exists(targetDir))
         {
-            _ = NavigateToAsync(targetDir, recordHistory: true, selectFilePath: highlightFile);
+            _ = NavigateToAsync(targetDir, recordHistory: true, selectFilePath: highlightFile, dotfilesOnly: dotfilesOnly);
         }
     }
 
-    public async Task NavigateToAsync(string path, bool recordHistory = true, string? selectFilePath = null)
+    public async Task NavigateToAsync(string path, bool recordHistory = true, string? selectFilePath = null, bool? dotfilesOnly = null)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -759,10 +775,20 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
         Interlocked.Exchange(ref _initialized, 1);
         var fullDir = Path.GetFullPath(resolved);
+        var isChangingDir = !string.IsNullOrWhiteSpace(CurrentDirectory) &&
+                            !string.Equals(CurrentDirectory, fullDir, StringComparison.OrdinalIgnoreCase);
 
-        if (recordHistory &&
-            !string.IsNullOrWhiteSpace(CurrentDirectory) &&
-            !string.Equals(CurrentDirectory, fullDir, StringComparison.OrdinalIgnoreCase))
+        if (dotfilesOnly.HasValue)
+        {
+            _shell.RunOnUiThread(() => DotfilesOnly = dotfilesOnly.Value);
+        }
+        else if (isChangingDir && DotfilesOnly)
+        {
+            // Automatically clear Dotfiles Only when drilling into a dot-folder (e.g. .opensave/) or switching dirs
+            _shell.RunOnUiThread(() => DotfilesOnly = false);
+        }
+
+        if (recordHistory && isChangingDir)
         {
             _backStack.Push(CurrentDirectory);
             _forwardStack.Clear();
@@ -832,6 +858,14 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                         {
                             toSelect = vm;
                         }
+                    }
+
+                    if (DotfilesOnly && dirEntriesToMeasure.Count > 1)
+                    {
+                        // Measure dot-folders first so sizes appear immediately in Dotfiles Only view
+                        dirEntriesToMeasure = dirEntriesToMeasure
+                            .OrderByDescending(d => d.Name.StartsWith('.'))
+                            .ToList();
                     }
 
                     ApplyFilterAndSortInPlace(resetSelectionIfMissing: false);
@@ -1035,15 +1069,22 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                 continue;
             }
 
-            if (!ShowHidden && (entry.IsHidden || entry.IsSystem))
+            var trimmedName = entry.Name.TrimEnd('/');
+            if (DotfilesOnly)
+            {
+                if (!trimmedName.StartsWith('.'))
+                {
+                    continue;
+                }
+            }
+            else if (!ShowHidden && (entry.IsHidden || entry.IsSystem))
             {
                 continue;
             }
 
             if (filter is not null)
             {
-                var displayName = entry.Name.TrimEnd('/');
-                if (!displayName.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                if (!trimmedName.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
