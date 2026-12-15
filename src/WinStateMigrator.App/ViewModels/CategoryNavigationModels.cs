@@ -1,4 +1,5 @@
 using WinStateMigrator.App.Infrastructure;
+using WinStateMigrator.Core.Models;
 
 namespace WinStateMigrator.App.ViewModels;
 
@@ -32,23 +33,77 @@ public enum WorkspaceLayoutMode
 
 public sealed record LayoutModeOption(string Label, WorkspaceLayoutMode Mode);
 
+public sealed record CombinePolicyOption(string Label, MergeDuplicatePolicy Policy);
+
 public sealed class DriveSelectionOption : ObservableObject
 {
     private bool _isSelected;
 
-    public DriveSelectionOption(string driveRoot, bool isSelected)
+    public DriveSelectionOption(string driveRoot, bool isSelected, string? customLabel = null)
     {
         DriveRoot = driveRoot;
         _isSelected = isSelected;
+        Label = string.IsNullOrWhiteSpace(customLabel) ? driveRoot.TrimEnd('\\') : customLabel;
     }
 
     public string DriveRoot { get; }
-    public string Label => DriveRoot.TrimEnd('\\');
+    public string Label { get; }
 
     public bool IsSelected
     {
         get => _isSelected;
         set => SetProperty(ref _isSelected, value);
+    }
+}
+
+public sealed class DriveTabOptionViewModel : ObservableObject
+{
+    private SourceDriveContext _context;
+    private bool _isSelected;
+    private string _statusBadge = string.Empty;
+
+    public DriveTabOptionViewModel(SourceDriveContext context, bool isSelected)
+    {
+        _context = context;
+        _isSelected = isSelected;
+    }
+
+    public SourceDriveContext Context
+    {
+        get => _context;
+        set
+        {
+            if (SetProperty(ref _context, value))
+            {
+                OnPropertyChanged(nameof(PillLabel));
+                OnPropertyChanged(nameof(TooltipText));
+            }
+        }
+    }
+
+    public string ContextId => _context.ContextId;
+    public string DriveRoot => _context.DriveRoot;
+    public bool IsWindowsInstance => _context.Kind is DriveContextKind.ActiveWindows or DriveContextKind.SecondaryWindows;
+    public bool IsActiveWindows => _context.IsActiveWindows;
+    public string PillLabel => _context.DriveLabel;
+
+    public string TooltipText => _context.Kind switch
+    {
+        DriveContextKind.ActiveWindows => $"Active Windows installation on {_context.DriveRoot} (User: {_context.UserName})",
+        DriveContextKind.SecondaryWindows => $"Secondary Windows installation detected on {_context.DriveRoot} (User: {_context.UserName})",
+        _ => $"Data / Storage drive {_context.DriveRoot}"
+    };
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+
+    public string StatusBadge
+    {
+        get => _statusBadge;
+        set => SetProperty(ref _statusBadge, value);
     }
 }
 

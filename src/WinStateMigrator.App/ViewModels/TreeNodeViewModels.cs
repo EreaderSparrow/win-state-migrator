@@ -158,6 +158,8 @@ public sealed class BackupItemNodeViewModel : ObservableObject
     public string FileCountText => $"{Model.Files.Count} file(s)";
     public bool HasRegistry => Model.RegistryTargets.Count > 0;
     public string RegistryText => Model.RegistryTargets.Count > 0 ? $"+ {Model.RegistryTargets.Count} HKCU key(s)" : string.Empty;
+    public bool IsTruncated => Model.IsTruncated;
+    public string TruncationWarning => Model.TruncationWarning ?? string.Empty;
 
     public bool IsChecked
     {

@@ -11,7 +11,8 @@ public sealed record BackupManifest(
     string Compression,
     string? InstalledAppsFile,
     List<ManifestFileEntry> Files,
-    List<ManifestRegistryKey> RegistryKeys)
+    List<ManifestRegistryKey> RegistryKeys,
+    List<SourceMachineInfo>? MergedSources = null)
 {
     public const string CurrentSchemaVersion = "1.0.0";
 
@@ -28,7 +29,11 @@ public sealed record SourceMachineInfo(
     string MachineName,
     string UserName,
     string OsVersion,
-    Dictionary<string, string> Tokens);
+    Dictionary<string, string> Tokens,
+    string? InstanceId = null,
+    string? InstanceLabel = null,
+    string? DriveRoot = null,
+    bool IsActiveWindows = true);
 
 public sealed record ManifestFileEntry(
     string RelativeArchivePath,
@@ -39,7 +44,8 @@ public sealed record ManifestFileEntry(
     DateTimeOffset LastWriteUtc,
     string Sha256,
     bool UsedVss = false,
-    bool RepathEligible = false);
+    bool RepathEligible = false,
+    string? SourceInstanceId = null);
 
 public sealed record ManifestRegistryKey(
     string KeyPath,

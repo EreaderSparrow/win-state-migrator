@@ -46,6 +46,9 @@ public sealed record AppSettings
 
     // 5. File Explorer Preferences
     public bool ExplorerShowHiddenItems { get; init; } = true;
+
+    // 6. Per-Drive / Multi-Windows Custom Folder Overrides (ContextId -> { Token -> FolderPath })
+    public Dictionary<string, Dictionary<string, string>> DriveTokenOverrides { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed record GitHubReleaseCheckResult(

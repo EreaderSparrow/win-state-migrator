@@ -17,7 +17,7 @@ public sealed class PathTokenizer
     private readonly Dictionary<string, string> _tokenMap;
     private readonly IReadOnlyList<(string Token, string ResolvedPath)> _orderedTokens;
 
-    public PathTokenizer(IDictionary<string, string>? customTokens = null)
+    public PathTokenizer(IEnumerable<KeyValuePair<string, string>>? customTokens = null)
     {
         var rawMap = customTokens is not null
             ? new Dictionary<string, string>(customTokens, StringComparer.OrdinalIgnoreCase)
@@ -118,6 +118,72 @@ public sealed class PathTokenizer
         }
 
         return tokenizedPath.Replace('/', Path.DirectorySeparatorChar);
+    }
+
+    /// <summary>
+    /// Detokenizes a path and returns false if it begins with an unmapped %TOKEN%.
+    /// Prevents non-Windows / data-drive tokenizers from accidentally reading unexpanded tokens.
+    /// </summary>
+    public bool TryDetokenize(string tokenizedPath, out string resolvedPath)
+    {
+        resolvedPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(tokenizedPath))
+        {
+            return false;
+        }
+
+        foreach (var (token, resolved) in _orderedTokens)
+        {
+            if (tokenizedPath.Equals(token, StringComparison.OrdinalIgnoreCase))
+            {
+                resolvedPath = resolved;
+                return !string.IsNullOrWhiteSpace(resolvedPath);
+            }
+
+            if (tokenizedPath.StartsWith(token + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                tokenizedPath.StartsWith(token + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                resolvedPath = resolved + tokenizedPath[token.Length..].Replace('/', Path.DirectorySeparatorChar);
+                return !string.IsNullOrWhiteSpace(resolvedPath);
+            }
+        }
+
+        if (tokenizedPath.StartsWith('%') && tokenizedPath.IndexOf('%', 1) > 1)
+        {
+            return false;
+        }
+
+        resolvedPath = tokenizedPath.Replace('/', Path.DirectorySeparatorChar);
+        return true;
+    }
+
+    /// <summary>
+    /// Returns the set of shared Windows container directories (e.g. %LOCALAPPDATA%\Packages,
+    /// %DOCUMENTS%\My Games, %APPDATA%, %USERPROFILE%) that must never be swept wholesale as a single game
+    /// or added to claimedRoots.
+    /// </summary>
+    public HashSet<string> BuildProtectedSharedRoots()
+    {
+        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, value) in _tokenMap)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                roots.Add(NormalizePath(value));
+            }
+        }
+
+        if (TryDetokenize("%DOCUMENTS%", out var docs) && !string.IsNullOrWhiteSpace(docs))
+        {
+            roots.Add(NormalizePath(Path.Combine(docs, "My Games")));
+        }
+
+        if (TryDetokenize("%LOCALAPPDATA%", out var localAppData) && !string.IsNullOrWhiteSpace(localAppData))
+        {
+            roots.Add(NormalizePath(Path.Combine(localAppData, "Packages")));
+        }
+
+        return roots;
     }
 
     /// <summary>

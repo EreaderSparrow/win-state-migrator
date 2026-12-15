@@ -58,6 +58,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Backup = new BackupViewModel(this);
         Restore = new RestoreViewModel(this);
         FileExplorer = new FileExplorerViewModel(this);
+        FileExplorer.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(FileExplorerViewModel.CurrentDirectory))
+            {
+                Backup.UseExplorerFolderAsTargetCommand.RaiseCanExecuteChanged();
+            }
+        };
         AdvancedSearch = new AdvancedSearchViewModel(this);
         BackupManager = new BackupManagerViewModel(this);
         DisplayLayouts = new DisplayLayoutsViewModel(this);
@@ -214,7 +221,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 {
                     SelectedLayoutMode = LayoutModeOptions[0];
                 }
-                FileExplorer.InspectTokenizedOrAbsolutePath(item.TokenizedPath);
+
+                var resolvedPath = item.Model.Files.Count > 0
+                    ? Path.GetDirectoryName(item.Model.Files[0].SourceAbsolutePath) ?? item.TokenizedPath
+                    : Backup.GetActiveTokenizerForCategory(SelectedSection.Key).Detokenize(item.TokenizedPath);
+                FileExplorer.InspectTokenizedOrAbsolutePath(resolvedPath);
             }
         });
 
@@ -324,8 +335,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsActivityLogView));
                 OnPropertyChanged(nameof(IsSettingsView));
                 OnPropertyChanged(nameof(ShowDrivePicker));
+                OnPropertyChanged(nameof(ShowGameMultiDrivePicker));
+                OnPropertyChanged(nameof(ShowPerDriveTabBar));
+                OnPropertyChanged(nameof(ShowMultiWindowsBanner));
                 OnPropertyChanged(nameof(IsGameSavesCategory));
-        OnPropertyChanged(nameof(ActiveBackupCategory));
+                OnPropertyChanged(nameof(ActiveBackupCategory));
                 OnPropertyChanged(nameof(ActiveRestoreCategory));
                 OnPropertyChanged(nameof(HasActiveBackupItems));
                 OnPropertyChanged(nameof(HasActiveRestoreGroups));
@@ -333,6 +347,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(ScanActiveCategoryButtonLabel));
                 OnPropertyChanged(nameof(BackupActiveCategoryButtonLabel));
                 OnPropertyChanged(nameof(RestoreActiveCategoryButtonLabel));
+                Backup.RefreshDriveTabBadges(_selectedSection.Key);
                 RefreshActiveCategoryCommands();
                 if (_selectedSection.Kind == NavSectionKind.RgbLighting)
                 {
@@ -375,6 +390,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(IsCategoryBackupMode));
                 OnPropertyChanged(nameof(ShowDrivePicker));
+                OnPropertyChanged(nameof(ShowGameMultiDrivePicker));
+                OnPropertyChanged(nameof(ShowPerDriveTabBar));
+                OnPropertyChanged(nameof(ShowMultiWindowsBanner));
                 RefreshActiveCategoryCommands();
             }
         }
@@ -397,7 +415,41 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsActivityLogView => SelectedSection.Kind == NavSectionKind.ActivityLog;
     public bool IsSettingsView => SelectedSection.Kind == NavSectionKind.Settings;
     public bool ShowDrivePicker => IsCategoryView && IsCategoryBackupMode && SelectedSection.SupportsDrivePicker;
+    public bool ShowGameMultiDrivePicker => IsCategoryView && IsCategoryBackupMode && IsGameSavesCategory;
+    public bool ShowPerDriveTabBar => IsCategoryView && IsCategoryBackupMode && !IsGameSavesCategory;
+    public bool ShowMultiWindowsBanner => IsCategoryView && IsCategoryBackupMode && !IsGameSavesCategory && Backup.HasMultipleWindowsInstances;
     public bool IsGameSavesCategory => IsCategoryView && SelectedSection.Key.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase);
+
+    public MissingFolderPrompt? ActiveCategoryMissingPrompt =>
+        IsCategoryView && IsCategoryBackupMode ? Backup.GetMissingFolderPromptForCategory(SelectedSection.Key) : null;
+
+    public bool HasActiveMissingFolderPrompt => ActiveCategoryMissingPrompt is not null && !HasActiveBackupItems;
+    public bool HasEmptyNonMissingPrompt => !HasActiveBackupItems && !HasActiveMissingFolderPrompt;
+
+    public string? ActiveCategoryResolvedFolder =>
+        ShowPerDriveTabBar ? Backup.GetResolvedFolderForCategory(SelectedSection.Key) : null;
+
+    public bool HasActiveResolvedFolder => ShowPerDriveTabBar && !string.IsNullOrWhiteSpace(ActiveCategoryResolvedFolder);
+
+    public string ActiveSourceFolderLabel =>
+        Backup.SelectedDriveContext is not null && !string.IsNullOrWhiteSpace(ActiveCategoryResolvedFolder)
+            ? $"Source ({Backup.SelectedDriveContext.PillLabel}): {ActiveCategoryResolvedFolder}"
+            : string.Empty;
+
+    public string MissingFolderTitle =>
+        ActiveCategoryMissingPrompt is not null
+            ? $"Couldn't locate {ActiveCategoryMissingPrompt.DisplayName} on {ActiveCategoryMissingPrompt.DriveRoot}"
+            : string.Empty;
+
+    public string MissingFolderSubtitle =>
+        ActiveCategoryMissingPrompt is not null
+            ? $"{ActiveCategoryMissingPrompt.CheckedPathsSummary} Point WAOM to the folder on this disk, or browse to it in the Explorer pane on the right."
+            : string.Empty;
+
+    public string PointMissingFolderButtonLabel =>
+        ActiveCategoryMissingPrompt is not null
+            ? $"Point to {ActiveCategoryMissingPrompt.DisplayName} Folder..."
+            : "Point to Folder...";
 
     public LayoutModeOption SelectedLayoutMode
     {
@@ -557,11 +609,23 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public void RefreshActiveCategoryCommands()
     {
         OnPropertyChanged(nameof(IsGameSavesCategory));
+        OnPropertyChanged(nameof(ShowGameMultiDrivePicker));
+        OnPropertyChanged(nameof(ShowPerDriveTabBar));
+        OnPropertyChanged(nameof(ShowMultiWindowsBanner));
         OnPropertyChanged(nameof(ActiveBackupCategory));
         OnPropertyChanged(nameof(ActiveRestoreCategory));
         OnPropertyChanged(nameof(HasActiveBackupItems));
         OnPropertyChanged(nameof(HasActiveRestoreGroups));
         OnPropertyChanged(nameof(ActiveCategoryBackupSummary));
+        OnPropertyChanged(nameof(ActiveCategoryMissingPrompt));
+        OnPropertyChanged(nameof(HasActiveMissingFolderPrompt));
+        OnPropertyChanged(nameof(HasEmptyNonMissingPrompt));
+        OnPropertyChanged(nameof(ActiveCategoryResolvedFolder));
+        OnPropertyChanged(nameof(HasActiveResolvedFolder));
+        OnPropertyChanged(nameof(ActiveSourceFolderLabel));
+        OnPropertyChanged(nameof(MissingFolderTitle));
+        OnPropertyChanged(nameof(MissingFolderSubtitle));
+        OnPropertyChanged(nameof(PointMissingFolderButtonLabel));
 
         ScanActiveCategoryCommand.RaiseCanExecuteChanged();
         AddCustomFolderActiveCategoryCommand.RaiseCanExecuteChanged();

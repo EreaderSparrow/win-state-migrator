@@ -11,7 +11,11 @@ public sealed record ScanOptions(
     IReadOnlyList<string>? SelectedGameDrives = null,
     bool IncludeUniversalGameSaveScan = true,
     string? FilterCategory = null,
-    LudusaviManifestDatabase? LudusaviManifest = null);
+    LudusaviManifestDatabase? LudusaviManifest = null,
+    SourceDriveContext? TargetDriveContext = null,
+    IReadOnlyList<CustomPathEntry>? ScopedCustomPaths = null,
+    int MaxFilesPerGame = 25_000,
+    long MaxGameSaveFileBytes = 512L * 1024 * 1024);
 
 public sealed record DiscoveryResult(
     DateTimeOffset ScannedUtc,
@@ -19,7 +23,9 @@ public sealed record DiscoveryResult(
     long TotalBytes,
     int TotalFiles,
     int TotalRegistryKeys,
-    SignatureDatabase LoadedSignatures);
+    SignatureDatabase LoadedSignatures,
+    IReadOnlyList<MissingFolderPrompt>? MissingFolders = null,
+    IReadOnlyList<AuditLogEntry>? Warnings = null);
 
 public sealed record DiscoveredCategory(
     string Name,
@@ -52,7 +58,10 @@ public sealed record DiscoveredItem(
     string TokenizedDisplayPath,
     bool DefaultSelected,
     IReadOnlyList<DiscoveredFileEntry> Files,
-    IReadOnlyList<DiscoveredRegistryTarget> RegistryTargets)
+    IReadOnlyList<DiscoveredRegistryTarget> RegistryTargets,
+    string? SourceContextId = null,
+    bool IsTruncated = false,
+    string? TruncationWarning = null)
 {
     public long TotalBytes => Files.Sum(f => f.SizeBytes);
 }
@@ -65,7 +74,8 @@ public sealed record DiscoveredFileEntry(
     string? SignatureId,
     long SizeBytes,
     DateTimeOffset LastWriteUtc,
-    bool RepathEligible);
+    bool RepathEligible,
+    string? SourceInstanceId = null);
 
 public sealed record DiscoveredRegistryTarget(
     string KeyPath,

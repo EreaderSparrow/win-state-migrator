@@ -44,17 +44,30 @@ public sealed class ManagedSnapshotItemViewModel : ObservableObject
 
 public sealed class BackupManagerViewModel : ObservableObject
 {
+    public static IReadOnlyList<string> CategoryFilterOptions { get; } =
+    [
+        "All Categories",
+        CategoryMapper.Downloads,
+        CategoryMapper.Gaming,
+        CategoryMapper.Software,
+        CategoryMapper.Profile,
+        CategoryMapper.UserData
+    ];
+
     private readonly MainViewModel _shell;
     private string _backupRootPath;
     private string _mergeOutputPath;
-    private bool _deleteOldAfterMerge = true;
+    private bool _deleteOldAfterMerge = false;
     private bool _useZstdOnMerge = true;
-    private string _statusText = "Scan your backup folder to view, verify, merge (keep latest), or clean up snapshots.";
+    private CombinePolicyOption _selectedMergePolicy;
+    private string _selectedCategoryFilter = "All Categories";
+    private string _statusText = "Scan your backup folder to view, verify, merge (keep latest or keep both), or clean up snapshots.";
     private ManagedSnapshotItemViewModel? _focusedSnapshot;
 
     public BackupManagerViewModel(MainViewModel shell)
     {
         _shell = shell;
+        _selectedMergePolicy = BackupViewModel.CombinePolicyOptions[0];
         Snapshots = [];
         _backupRootPath = shell.Backup.DestinationPath;
         _mergeOutputPath = string.IsNullOrWhiteSpace(_backupRootPath)
@@ -120,6 +133,18 @@ public sealed class BackupManagerViewModel : ObservableObject
     {
         get => _useZstdOnMerge;
         set => SetProperty(ref _useZstdOnMerge, value);
+    }
+
+    public CombinePolicyOption SelectedMergePolicy
+    {
+        get => _selectedMergePolicy;
+        set => SetProperty(ref _selectedMergePolicy, value);
+    }
+
+    public string SelectedCategoryFilter
+    {
+        get => _selectedCategoryFilter;
+        set => SetProperty(ref _selectedCategoryFilter, value);
     }
 
     public string StatusText
@@ -217,12 +242,22 @@ public sealed class BackupManagerViewModel : ObservableObject
             return;
         }
 
+        var filterSet = !string.IsNullOrWhiteSpace(SelectedCategoryFilter) &&
+                        !SelectedCategoryFilter.Equals("All Categories", StringComparison.OrdinalIgnoreCase)
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SelectedCategoryFilter }
+            : null;
+
+        var categoryNote = filterSet is not null
+            ? $"• Category filter: ONLY '{SelectedCategoryFilter}' files will be combined.\n"
+            : "• All categories in the selected snapshots will be combined.\n";
+
         var confirm = MessageBox.Show(
-            $"Merge {selected.Count} backup snapshots into a SINGLE unified backup at:\n{MergeOutputPath}?\n\n" +
-            "• Duplicate files will be deduplicated — ONLY the latest copy (newest timestamp) is kept.\n" +
-            "• SHA-256 integrity will be verified after merging.\n" +
+            $"Combine {selected.Count} backup snapshots into a SINGLE unified backup at:\n{MergeOutputPath}?\n\n" +
+            categoryNote +
+            $"• Duplicate policy: {SelectedMergePolicy.Label}.\n" +
+            "• SHA-256 integrity will be verified after combining.\n" +
             (DeleteOldAfterMerge ? "• Old merged source snapshots will be moved to the Recycle Bin after verification." : "• Old source snapshots will be kept untouched."),
-            "Confirm Merge Snapshots (Keep Latest)",
+            "Confirm Combine Snapshots",
             MessageBoxButton.YesNo,
             MessageBoxImage.Question);
 
@@ -232,22 +267,28 @@ public sealed class BackupManagerViewModel : ObservableObject
         }
 
         var dirs = selected.Select(s => s.SnapshotDirectory).ToList();
-        await _shell.ExecuteManagedOperationAsync("Merging Snapshots (Keep Latest)", async token =>
+        await _shell.ExecuteManagedOperationAsync("Combining Snapshots", async token =>
         {
-            var progress = new Progress<string>(msg => _shell.SetStatusPhase("Merging Backups", msg));
-            var summary = await BackupManagerService.MergeSnapshotsKeepLatestAsync(
-                dirs,
-                MergeOutputPath,
-                useZstdCompression: UseZstdOnMerge,
-                deleteSourceSnapshotsAfterMerge: DeleteOldAfterMerge,
+            var progress = new Progress<string>(msg => _shell.SetStatusPhase("Combining Backups", msg));
+            var summary = await BackupManagerService.MergeSnapshotsAsync(
+                new SnapshotMergeOptions(
+                    SourceSnapshotDirectories: dirs,
+                    OutputSnapshotDirectory: MergeOutputPath,
+                    UseZstdCompression: UseZstdOnMerge,
+                    DeleteSourceSnapshotsAfterMerge: DeleteOldAfterMerge,
+                    DuplicatePolicy: SelectedMergePolicy.Policy,
+                    FilterCategories: filterSet),
                 statusProgress: progress,
                 cancellationToken: token);
 
             _shell.RunOnUiThread(() =>
             {
-                var msg = $"Merged {summary.InputSnapshotsMerged} snapshots into 1 unified backup: " +
-                          $"{summary.TotalUniqueFilesKept:N0} unique files kept ({ByteSizeFormatter.Format(summary.TotalUncompressedBytes)}), " +
-                          $"{summary.DuplicateFilesDeduplicated:N0} older duplicate(s) removed" +
+                var renamedNote = summary.RenamedConflictsKept > 0
+                    ? $", {summary.RenamedConflictsKept:N0} differing conflict(s) kept with source tag"
+                    : string.Empty;
+                var msg = $"Combined {summary.InputSnapshotsMerged} snapshots into 1 unified backup: " +
+                          $"{summary.TotalUniqueFilesKept:N0} files kept ({ByteSizeFormatter.Format(summary.TotalUncompressedBytes)}), " +
+                          $"{summary.DuplicateFilesDeduplicated:N0} duplicate(s) deduplicated{renamedNote}" +
                           (summary.OldSnapshotsDeleted > 0 ? $", {summary.OldSnapshotsDeleted} old snapshot(s) sent to Recycle Bin." : ".");
                 StatusText = msg;
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "BackupManager", msg, summary.OutputSnapshotDirectory));

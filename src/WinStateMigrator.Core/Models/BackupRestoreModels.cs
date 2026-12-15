@@ -56,7 +56,9 @@ public sealed record BackupOptions(
     CompressionKind Compression = CompressionKind.Zstd,
     bool IncludeRegistry = true,
     bool ExportInstalledApps = true,
-    bool VerifyIntegrityAfterBackup = true);
+    bool VerifyIntegrityAfterBackup = true,
+    SourceDriveContext? SourceContext = null,
+    MergeDuplicatePolicy DuplicateDestinationPolicy = MergeDuplicatePolicy.KeepLatestOnly);
 
 public sealed record BackupSummary(
     bool Succeeded,

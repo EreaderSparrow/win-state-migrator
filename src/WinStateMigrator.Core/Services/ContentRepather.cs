@@ -17,36 +17,46 @@ public sealed class ContentRepather
     public ContentRepather(
         IReadOnlyDictionary<string, string> sourceTokens,
         IReadOnlyDictionary<string, string> targetTokens)
+        : this([sourceTokens], targetTokens)
+    {
+    }
+
+    public ContentRepather(
+        IEnumerable<IReadOnlyDictionary<string, string>> sourceTokenSets,
+        IReadOnlyDictionary<string, string> targetTokens)
     {
         var rawPairs = new List<(string SourcePath, string TargetPath)>();
 
-        foreach (var (token, rawSource) in sourceTokens)
+        foreach (var sourceTokens in sourceTokenSets)
         {
-            if (token.Equals("%SYSTEMDRIVE%", StringComparison.OrdinalIgnoreCase))
+            foreach (var (token, rawSource) in sourceTokens)
             {
-                // Never blindly text-replace a bare 2-char drive letter like "C:" across config files.
-                continue;
+                if (token.Equals("%SYSTEMDRIVE%", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Never blindly text-replace a bare 2-char drive letter like "C:" across config files.
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(rawSource) || !targetTokens.TryGetValue(token, out var rawTarget) || string.IsNullOrWhiteSpace(rawTarget))
+                {
+                    continue;
+                }
+
+                var normSource = PathTokenizer.NormalizePath(rawSource);
+                var normTarget = PathTokenizer.NormalizePath(rawTarget);
+
+                if (normSource.Length < 4 || !normSource.Contains(Path.DirectorySeparatorChar))
+                {
+                    continue;
+                }
+
+                if (string.Equals(normSource, normTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                rawPairs.Add((normSource, normTarget));
             }
-
-            if (string.IsNullOrWhiteSpace(rawSource) || !targetTokens.TryGetValue(token, out var rawTarget) || string.IsNullOrWhiteSpace(rawTarget))
-            {
-                continue;
-            }
-
-            var normSource = PathTokenizer.NormalizePath(rawSource);
-            var normTarget = PathTokenizer.NormalizePath(rawTarget);
-
-            if (normSource.Length < 4 || !normSource.Contains(Path.DirectorySeparatorChar))
-            {
-                continue;
-            }
-
-            if (string.Equals(normSource, normTarget, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            rawPairs.Add((normSource, normTarget));
         }
 
         // Longest source path first so %APPDATA% rewrites before %USERPROFILE%

@@ -8,6 +8,13 @@ namespace WinStateMigrator.Core.Services;
 public interface IVssFileReader : IDisposable
 {
     (Stream Stream, bool UsedVss) OpenForBackupRead(string absoluteFilePath);
+
+    /// <summary>
+    /// Opens a file directly from a Volume Shadow Copy after a direct FileStream open succeeded
+    /// but reading failed due to an active byte-range lock (e.g. LevelDB/SQLite LockFileEx).
+    /// </summary>
+    Stream OpenFromVssFallback(string absoluteFilePath, IOException readException)
+        => throw readException;
 }
 
 /// <summary>
@@ -43,16 +50,22 @@ public sealed class VssSnapshotService : IVssFileReader
         }
         catch (IOException primaryEx)
         {
-            if (!OperatingSystem.IsWindows() || !ElevationHelper.IsProcessElevated())
-            {
-                throw new IOException(
-                    $"File is exclusively locked and VSS requires Administrator privileges: {primaryEx.Message}",
-                    primaryEx);
-            }
-
-            var vssStream = TryOpenViaShadowCopy(absoluteFilePath, primaryEx);
-            return (vssStream, true);
+            return (OpenFromVssFallback(absoluteFilePath, primaryEx), true);
         }
+    }
+
+    public Stream OpenFromVssFallback(string absoluteFilePath, IOException readException)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (!OperatingSystem.IsWindows() || !ElevationHelper.IsProcessElevated())
+        {
+            throw new IOException(
+                $"File is locked and VSS requires Administrator privileges: {readException.Message}",
+                readException);
+        }
+
+        return TryOpenViaShadowCopy(absoluteFilePath, readException);
     }
 
     private Stream TryOpenViaShadowCopy(string absoluteFilePath, IOException originalException)

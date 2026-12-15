@@ -16,6 +16,14 @@ public sealed record ManagedSnapshotInfo(
     long TotalUncompressedBytes,
     string Compression);
 
+public sealed record SnapshotMergeOptions(
+    IReadOnlyList<string> SourceSnapshotDirectories,
+    string OutputSnapshotDirectory,
+    bool UseZstdCompression = true,
+    bool DeleteSourceSnapshotsAfterMerge = false,
+    MergeDuplicatePolicy DuplicatePolicy = MergeDuplicatePolicy.KeepLatestOnly,
+    IReadOnlySet<string>? FilterCategories = null);
+
 public sealed record SnapshotMergeSummary(
     bool Succeeded,
     string OutputSnapshotDirectory,
@@ -24,7 +32,8 @@ public sealed record SnapshotMergeSummary(
     int DuplicateFilesDeduplicated,
     int RegistryKeysMerged,
     long TotalUncompressedBytes,
-    int OldSnapshotsDeleted);
+    int OldSnapshotsDeleted,
+    int RenamedConflictsKept = 0);
 
 /// <summary>
 /// Manages existing WinState Migrator backup snapshots:
@@ -92,21 +101,36 @@ public static class BackupManagerService
             .ToList();
     }
 
-    public static async Task<SnapshotMergeSummary> MergeSnapshotsKeepLatestAsync(
+    public static Task<SnapshotMergeSummary> MergeSnapshotsKeepLatestAsync(
         IReadOnlyList<string> sourceSnapshotDirectories,
         string outputSnapshotDirectory,
         bool useZstdCompression = true,
         bool deleteSourceSnapshotsAfterMerge = false,
         IProgress<string>? statusProgress = null,
+        CancellationToken cancellationToken = default) =>
+        MergeSnapshotsAsync(
+            new SnapshotMergeOptions(
+                SourceSnapshotDirectories: sourceSnapshotDirectories,
+                OutputSnapshotDirectory: outputSnapshotDirectory,
+                UseZstdCompression: useZstdCompression,
+                DeleteSourceSnapshotsAfterMerge: deleteSourceSnapshotsAfterMerge,
+                DuplicatePolicy: MergeDuplicatePolicy.KeepLatestOnly,
+                FilterCategories: null),
+            statusProgress,
+            cancellationToken);
+
+    public static async Task<SnapshotMergeSummary> MergeSnapshotsAsync(
+        SnapshotMergeOptions options,
+        IProgress<string>? statusProgress = null,
         CancellationToken cancellationToken = default)
     {
-        if (sourceSnapshotDirectories.Count < 2)
+        if (options.SourceSnapshotDirectories.Count < 2)
         {
-            throw new ArgumentException("Select at least 2 backup snapshots to merge.", nameof(sourceSnapshotDirectories));
+            throw new ArgumentException("Select at least 2 backup snapshots to merge.", nameof(options));
         }
 
         var loadedSnapshots = new List<(string Dir, BackupManifest Manifest)>();
-        foreach (var dir in sourceSnapshotDirectories)
+        foreach (var dir in options.SourceSnapshotDirectories)
         {
             var (snapDir, manifest) = await SmartRestoreEngine.LoadSnapshotAsync(dir, cancellationToken);
             loadedSnapshots.Add((snapDir, manifest));
@@ -115,15 +139,26 @@ public static class BackupManagerService
         // Order oldest -> newest so newer timestamps & newer snapshots naturally win ties
         loadedSnapshots = loadedSnapshots.OrderBy(s => s.Manifest.CreatedUtc).ToList();
 
-        statusProgress?.Report($"Comparing files across {loadedSnapshots.Count} snapshots to keep only the latest copy...");
+        var normalizedCatFilter = options.FilterCategories is { Count: > 0 }
+            ? options.FilterCategories.Select(CategoryMapper.Normalize).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : null;
+
+        statusProgress?.Report($"Comparing files across {loadedSnapshots.Count} snapshots ({options.DuplicatePolicy})...");
 
         var winnersByDest = new Dictionary<string, (string SourceDir, BackupManifest SourceManifest, ManifestFileEntry Entry)>(StringComparer.OrdinalIgnoreCase);
         var duplicatesSkipped = 0;
+        var renamedConflictsKept = 0;
 
         foreach (var (srcDir, manifest) in loadedSnapshots)
         {
             foreach (var file in manifest.Files)
             {
+                var normalizedCat = CategoryMapper.Normalize(file.Category);
+                if (normalizedCatFilter is not null && !normalizedCatFilter.Contains(normalizedCat))
+                {
+                    continue;
+                }
+
                 var srcArchive = Path.Combine(srcDir, file.RelativeArchivePath.Replace('/', Path.DirectorySeparatorChar));
                 if (!File.Exists(srcArchive))
                 {
@@ -132,12 +167,42 @@ public static class BackupManagerService
 
                 if (winnersByDest.TryGetValue(file.TokenizedDestination, out var existing))
                 {
-                    duplicatesSkipped++;
-                    // Keep strictly latest LastWriteUtc; on tie, prefer newer snapshot CreatedUtc
-                    if (file.LastWriteUtc > existing.Entry.LastWriteUtc ||
-                        (file.LastWriteUtc == existing.Entry.LastWriteUtc && manifest.CreatedUtc >= existing.SourceManifest.CreatedUtc))
+                    // Identical content (same SHA-256) always deduplicates cleanly regardless of policy
+                    var sameContent = !string.IsNullOrWhiteSpace(file.Sha256) &&
+                                      string.Equals(file.Sha256, existing.Entry.Sha256, StringComparison.OrdinalIgnoreCase);
+
+                    if (sameContent || options.DuplicatePolicy == MergeDuplicatePolicy.KeepLatestOnly)
                     {
-                        winnersByDest[file.TokenizedDestination] = (srcDir, manifest, file);
+                        duplicatesSkipped++;
+                        if (file.LastWriteUtc > existing.Entry.LastWriteUtc ||
+                            (file.LastWriteUtc == existing.Entry.LastWriteUtc && manifest.CreatedUtc >= existing.SourceManifest.CreatedUtc))
+                        {
+                            winnersByDest[file.TokenizedDestination] = (srcDir, manifest, file);
+                        }
+                    }
+                    else
+                    {
+                        // KeepBothIfContentDiffers: keep the newest copy at the canonical path and keep the other copy with provenance tag
+                        var incomingIsNewer = file.LastWriteUtc > existing.Entry.LastWriteUtc ||
+                                              (file.LastWriteUtc == existing.Entry.LastWriteUtc && manifest.CreatedUtc >= existing.SourceManifest.CreatedUtc);
+
+                        var (winner, secondary) = incomingIsNewer
+                            ? ((srcDir, manifest, file), existing)
+                            : (existing, (srcDir, manifest, file));
+
+                        winnersByDest[file.TokenizedDestination] = winner;
+
+                        var provenanceTag = BuildProvenanceTag(secondary.Item2.SourceMachine, secondary.Item3.SourceInstanceId);
+                        var renamedDest = AppendFilenameSuffix(file.TokenizedDestination, $" (from {provenanceTag})");
+                        var suffixNum = 2;
+                        while (winnersByDest.ContainsKey(renamedDest))
+                        {
+                            renamedDest = AppendFilenameSuffix(file.TokenizedDestination, $" (from {provenanceTag}_{suffixNum++})");
+                        }
+
+                        var renamedEntry = secondary.Item3 with { TokenizedDestination = renamedDest };
+                        winnersByDest[renamedDest] = (secondary.Item1, secondary.Item2, renamedEntry);
+                        renamedConflictsKept++;
                     }
                 }
                 else
@@ -148,7 +213,7 @@ public static class BackupManagerService
         }
 
         // Write into a staging directory first if output overlaps one of the source snapshots
-        var normalizedOut = PathTokenizer.NormalizePath(outputSnapshotDirectory);
+        var normalizedOut = PathTokenizer.NormalizePath(options.OutputSnapshotDirectory);
         var overlapsSource = loadedSnapshots.Any(s =>
             PathTokenizer.NormalizePath(s.Dir).Equals(normalizedOut, StringComparison.OrdinalIgnoreCase));
         var workingDir = overlapsSource
@@ -157,6 +222,7 @@ public static class BackupManagerService
 
         Directory.CreateDirectory(workingDir);
 
+        var useZstdCompression = options.UseZstdCompression;
         var targetCompression = useZstdCompression ? "zstd" : "none";
         var mergedFiles = new List<ManifestFileEntry>(winnersByDest.Count);
         var processed = 0;
@@ -167,7 +233,7 @@ public static class BackupManagerService
             processed++;
             if (processed % 25 == 0 || processed == winnersByDest.Count)
             {
-                statusProgress?.Report($"Merging latest files ({processed:N0} / {winnersByDest.Count:N0})...");
+                statusProgress?.Report($"Merging files ({processed:N0} / {winnersByDest.Count:N0})...");
             }
 
             var srcArchive = Path.Combine(srcDir, entry.RelativeArchivePath.Replace('/', Path.DirectorySeparatorChar));
@@ -188,17 +254,23 @@ public static class BackupManagerService
             mergedFiles.Add(entry with
             {
                 RelativeArchivePath = destRelArchive,
-                Category = CategoryMapper.Normalize(entry.Category)
+                Category = CategoryMapper.Normalize(entry.Category),
+                SourceInstanceId = entry.SourceInstanceId ?? srcManifest.SourceMachine.InstanceId
             });
         }
 
-        // Merge HKCU Registry Keys (newest snapshot wins per KeyPath)
+        // Merge HKCU Registry Keys (skip when combining a non-registry category like Downloads)
         var regMap = new Dictionary<string, ManifestRegistryKey>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (_, manifest) in loadedSnapshots)
+        if (normalizedCatFilter is null ||
+            normalizedCatFilter.Contains(CategoryMapper.Gaming) ||
+            normalizedCatFilter.Contains(CategoryMapper.Software))
         {
-            foreach (var reg in manifest.RegistryKeys)
+            foreach (var (_, manifest) in loadedSnapshots)
             {
-                regMap[reg.KeyPath] = reg;
+                foreach (var reg in manifest.RegistryKeys)
+                {
+                    regMap[reg.KeyPath] = reg;
+                }
             }
         }
 
@@ -210,19 +282,46 @@ public static class BackupManagerService
                 mergedRegistry);
         }
 
-        // Carry over newest installed_apps.json if present
+        // Carry over newest installed_apps.json if present (full merges)
         string? installedAppsRel = null;
-        for (var i = loadedSnapshots.Count - 1; i >= 0; i--)
+        if (normalizedCatFilter is null)
         {
-            var (srcDir, manifest) = loadedSnapshots[i];
-            if (!string.IsNullOrWhiteSpace(manifest.InstalledAppsFile))
+            for (var i = loadedSnapshots.Count - 1; i >= 0; i--)
             {
-                var srcInv = Path.Combine(srcDir, manifest.InstalledAppsFile);
-                if (File.Exists(srcInv))
+                var (srcDir, manifest) = loadedSnapshots[i];
+                if (!string.IsNullOrWhiteSpace(manifest.InstalledAppsFile))
                 {
-                    installedAppsRel = "installed_apps.json";
-                    File.Copy(srcInv, Path.Combine(workingDir, installedAppsRel), overwrite: true);
-                    break;
+                    var srcInv = Path.Combine(srcDir, manifest.InstalledAppsFile);
+                    if (File.Exists(srcInv))
+                    {
+                        installedAppsRel = "installed_apps.json";
+                        File.Copy(srcInv, Path.Combine(workingDir, installedAppsRel), overwrite: true);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Collect all distinct source machines/Windows instances for provenance & ContentRepather
+        var allSources = new List<SourceMachineInfo>();
+        var seenSourceKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddSource(SourceMachineInfo src)
+        {
+            var key = $"{src.MachineName}|{src.UserName}|{src.InstanceId ?? src.DriveRoot ?? ""}";
+            if (seenSourceKeys.Add(key))
+            {
+                allSources.Add(src);
+            }
+        }
+
+        foreach (var (_, m) in loadedSnapshots)
+        {
+            AddSource(m.SourceMachine);
+            if (m.MergedSources is { Count: > 0 })
+            {
+                foreach (var nested in m.MergedSources)
+                {
+                    AddSource(nested);
                 }
             }
         }
@@ -236,7 +335,8 @@ public static class BackupManagerService
             Compression: targetCompression,
             InstalledAppsFile: installedAppsRel,
             Files: mergedFiles,
-            RegistryKeys: mergedRegistry);
+            RegistryKeys: mergedRegistry,
+            MergedSources: allSources.Count > 1 ? allSources : null);
 
         var manifestPath = Path.Combine(workingDir, "manifest.json");
         await File.WriteAllTextAsync(
@@ -255,7 +355,7 @@ public static class BackupManagerService
         }
 
         var deletedOld = 0;
-        if (deleteSourceSnapshotsAfterMerge && verified)
+        if (options.DeleteSourceSnapshotsAfterMerge && verified)
         {
             foreach (var (srcDir, _) in loadedSnapshots)
             {
@@ -278,7 +378,49 @@ public static class BackupManagerService
             DuplicateFilesDeduplicated: duplicatesSkipped,
             RegistryKeysMerged: mergedRegistry.Count,
             TotalUncompressedBytes: mergedFiles.Sum(f => f.SizeBytes),
-            OldSnapshotsDeleted: deletedOld);
+            OldSnapshotsDeleted: deletedOld,
+            RenamedConflictsKept: renamedConflictsKept);
+    }
+
+    internal static string BuildProvenanceTag(SourceMachineInfo src, string? sourceInstanceId)
+    {
+        if (!string.IsNullOrWhiteSpace(sourceInstanceId))
+        {
+            return SanitizeCollisionTag(sourceInstanceId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(src.InstanceId))
+        {
+            return SanitizeCollisionTag(src.InstanceId);
+        }
+
+        var drive = src.DriveRoot?.TrimEnd('\\', '/', ':');
+        var raw = !string.IsNullOrWhiteSpace(drive)
+            ? $"{drive}_{src.UserName}"
+            : src.UserName;
+        return SanitizeCollisionTag(raw);
+    }
+
+    internal static string SanitizeCollisionTag(string raw)
+    {
+        var chars = raw.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) || c == '-' ? c : '_').ToArray();
+        var s = new string(chars);
+        while (s.Contains("__", StringComparison.Ordinal))
+        {
+            s = s.Replace("__", "_", StringComparison.Ordinal);
+        }
+        s = s.Trim('_');
+        return string.IsNullOrWhiteSpace(s) ? "other" : s;
+    }
+
+    internal static string AppendFilenameSuffix(string tokenizedPath, string suffix)
+    {
+        var lastSep = tokenizedPath.LastIndexOfAny(['\\', '/']);
+        var dir = lastSep >= 0 ? tokenizedPath[..(lastSep + 1)] : string.Empty;
+        var fileName = lastSep >= 0 ? tokenizedPath[(lastSep + 1)..] : tokenizedPath;
+        var ext = Path.GetExtension(fileName);
+        var stem = string.IsNullOrEmpty(ext) ? fileName : fileName[..^ext.Length];
+        return $"{dir}{stem}{suffix}{ext}";
     }
 
     private static async Task TranscodePayloadAsync(
@@ -322,11 +464,19 @@ public static class BackupManagerService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            var sourceSummary = !string.IsNullOrWhiteSpace(manifest.SourceMachine.InstanceLabel)
+                ? manifest.SourceMachine.InstanceLabel
+                : $"{manifest.SourceMachine.UserName}@{manifest.SourceMachine.MachineName}";
+            if (manifest.MergedSources is { Count: > 1 })
+            {
+                sourceSummary = $"Merged ({manifest.MergedSources.Count} Windows instances)";
+            }
+
             info = new ManagedSnapshotInfo(
                 SnapshotDirectory: dir,
                 SnapshotId: manifest.SnapshotId,
                 CreatedUtc: manifest.CreatedUtc,
-                SourceMachineSummary: $"{manifest.SourceMachine.UserName}@{manifest.SourceMachine.MachineName}",
+                SourceMachineSummary: sourceSummary,
                 CategoriesSummary: cats.Count > 0 ? string.Join(", ", cats) : "Registry / Apps",
                 FileCount: manifest.Files.Count,
                 RegistryKeyCount: manifest.RegistryKeys.Count,

@@ -74,6 +74,48 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <Style x:Key="DriveTabButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#1E2330" />
+            <Setter Property="BorderBrush" Value="#2E3648" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="#D1D5DB" />
+            <Setter Property="Padding" Value="11,5" />
+            <Setter Property="Margin" Value="0,0,7,4" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsWindowsInstance}" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1C273D" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#334B75" />
+                                <Setter Property="Foreground" Value="#BFDBFE" />
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#26324A" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#60A5FA" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2563EB" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#60A5FA" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid>
@@ -108,7 +150,7 @@
                                        FontWeight="Bold"
                                        Foreground="#F9FAFB" />
                             <Border Background="#263B82F6" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v2.3.1" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
+                                <TextBlock Text="v2.4.0" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Windows All-In-One Maintenance"
@@ -336,87 +378,256 @@
                         </Border>
                     </Grid>
 
-                    <!-- Drive Picker & Ludusavi 20,000+ Game DB Card (Shown for Game Saves & Emulators in Backup mode) -->
-                    <Border Grid.Row="1"
-                            Style="{StaticResource CardBorderStyle}"
-                            Padding="14,10"
-                            Margin="0,0,0,12"
-                            Visibility="{Binding ShowDrivePicker, Converter={StaticResource BoolToVis}}">
-                        <StackPanel>
+                    <!-- Drive Switcher / Multi-Windows Banner / Gaming Multi-Drive Card -->
+                    <StackPanel Grid.Row="1">
+                        <!-- Multi-Windows Auto-Detection & Combine Banner (Shown on non-Gaming categories when 2+ Windows SSDs detected) -->
+                        <Border Background="#182236"
+                                BorderBrush="#3B82F6"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="12,9"
+                                Margin="0,0,0,10"
+                                Visibility="{Binding ShowMultiWindowsBanner, Converter={StaticResource BoolToVis}}">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-
-                                <TextBlock Grid.Column="0"
-                                           Text="Drives to search for saves:"
-                                           FontSize="12.5"
-                                           FontWeight="Medium"
-                                           Foreground="#D1D5DB"
-                                           VerticalAlignment="Center"
-                                           Margin="0,0,14,0" />
-
-                                <ItemsControl Grid.Column="1"
-                                              ItemsSource="{Binding Backup.AvailableDrives}"
-                                              VerticalAlignment="Center">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <WrapPanel Orientation="Horizontal" />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate DataType="{x:Type vm:DriveSelectionOption}">
-                                            <Border Background="#252A36"
-                                                    BorderBrush="#333A4B"
-                                                    BorderThickness="1"
-                                                    CornerRadius="6"
-                                                    Padding="10,4"
-                                                    Margin="0,0,8,0">
-                                                <CheckBox Content="{Binding Label}"
-                                                          IsChecked="{Binding IsSelected}"
-                                                          FontFamily="Cascadia Mono, Consolas"
-                                                          FontWeight="SemiBold"
-                                                          FontSize="12"
-                                                          VerticalAlignment="Center" />
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-
-                                <Button Grid.Column="2"
-                                        Content="+ Pin Game Folder..."
-                                        Command="{Binding AddCustomFolderActiveCategoryCommand}"
-                                        Padding="10,5"
-                                        FontSize="12"
-                                        VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="{Binding Backup.MultiWindowsBannerText}"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="#93C5FD"
+                                               TextWrapping="Wrap" />
+                                    <TextBlock Text="Each Windows installation backs up into its own folder so you can keep them separate or combine them into 1 unified backup."
+                                               FontSize="11"
+                                               Foreground="#9CA3AF"
+                                               Margin="0,2,0,0"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                                <WrapPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal">
+                                    <ComboBox ItemsSource="{x:Static vm:BackupViewModel.CombinePolicyOptions}"
+                                              SelectedItem="{Binding Backup.SelectedCombinePolicy}"
+                                              DisplayMemberPath="Label"
+                                              Width="195"
+                                              FontSize="11"
+                                              Margin="0,0,6,0"
+                                              ToolTip="Choose how duplicate filenames are handled when combining backups from multiple Windows drives." />
+                                    <Button Content="Backup Each Windows"
+                                            Command="{Binding Backup.BackupAllWindowsInstancesCommand}"
+                                            Background="#24324D"
+                                            Foreground="#E5E7EB"
+                                            BorderBrush="#3B82F6"
+                                            Padding="10,5"
+                                            FontSize="11.5"
+                                            Margin="0,0,6,0"
+                                            ToolTip="Creates a separate backup for each detected Windows SSD for this category." />
+                                    <Button Content="Combine into 1"
+                                            Command="{Binding Backup.CombineWindowsBackupsCommand}"
+                                            Background="#1E293B"
+                                            Foreground="#E5E7EB"
+                                            BorderBrush="#475569"
+                                            Padding="10,5"
+                                            FontSize="11.5"
+                                            Margin="0,0,6,0"
+                                            ToolTip="Combines already-created per-Windows backups for this category into 1 unified backup." />
+                                    <Button Content="Backup &amp; Combine"
+                                            Command="{Binding Backup.BackupAndCombineWindowsCommand}"
+                                            Background="#2563EB"
+                                            Foreground="#FFFFFF"
+                                            BorderBrush="#60A5FA"
+                                            FontWeight="SemiBold"
+                                            Padding="11,5"
+                                            FontSize="11.5"
+                                            ToolTip="Backs up each Windows installation and immediately combines them into 1 unified backup." />
+                                </WrapPanel>
                             </Grid>
+                        </Border>
 
-                            <!-- Ludusavi / PCGamingWiki 20,000+ Game DB Bar (Game Saves only) -->
-                            <Grid Margin="0,8,0,0"
-                                  Visibility="{Binding IsGameSavesCategory, Converter={StaticResource BoolToVis}}">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0"
-                                           Text="{Binding Backup.LudusaviDbStatusText}"
-                                           Foreground="{StaticResource MutedTextBrush}"
-                                           FontSize="11.5"
-                                           VerticalAlignment="Center" />
-                                <Button Grid.Column="1"
-                                        Content="Update 20,000+ Game DB (Ludusavi)"
-                                        Command="{Binding Backup.UpdateLudusaviDbCommand}"
-                                        Background="#24324D"
-                                        Foreground="#E5E7EB"
-                                        BorderBrush="#3B82F6"
-                                        Padding="11,4"
-                                        FontSize="11.5"
-                                        ToolTip="Downloads the open-source Ludusavi / PCGamingWiki manifest (20,000+ games &amp; Steam AppID names) to local cache." />
-                            </Grid>
-                        </StackPanel>
-                    </Border>
+                        <!-- Per-Drive / Windows-Instance Tab Bar (Shown for Software, Downloads, Profile, User Data) -->
+                        <Border Style="{StaticResource CardBorderStyle}"
+                                Padding="12,9"
+                                Margin="0,0,0,10"
+                                Visibility="{Binding ShowPerDriveTabBar, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock Grid.Column="0"
+                                               Text="Source Disk / OS:"
+                                               FontSize="12"
+                                               FontWeight="Medium"
+                                               Foreground="#D1D5DB"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,12,4" />
+
+                                    <ItemsControl Grid.Column="1"
+                                                  ItemsSource="{Binding Backup.DriveContexts}"
+                                                  VerticalAlignment="Center">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel Orientation="Horizontal" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:DriveTabOptionViewModel}">
+                                                <Button Style="{StaticResource DriveTabButtonStyle}"
+                                                        Command="{Binding DataContext.Backup.SelectDriveContextCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}"
+                                                        ToolTip="{Binding TooltipText}">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding PillLabel}"
+                                                                   FontFamily="Cascadia Mono, Consolas"
+                                                                   FontSize="11.5"
+                                                                   VerticalAlignment="Center" />
+                                                        <Border Background="#33000000"
+                                                                CornerRadius="8"
+                                                                Padding="5,0"
+                                                                Margin="6,0,0,0"
+                                                                VerticalAlignment="Center">
+                                                            <Border.Style>
+                                                                <Style TargetType="Border">
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding StatusBadge}" Value="">
+                                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Border.Style>
+                                                            <TextBlock Text="{Binding StatusBadge}"
+                                                                       FontSize="10.5"
+                                                                       FontWeight="SemiBold" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <Button Grid.Column="2"
+                                            Content="Refresh Disks"
+                                            Command="{Binding Backup.RefreshDrivesCommand}"
+                                            Padding="9,4"
+                                            FontSize="11"
+                                            Margin="6,0,0,4"
+                                            VerticalAlignment="Center" />
+                                </Grid>
+
+                                <!-- Resolved Source Folder Strip -->
+                                <Grid Margin="0,6,0,0"
+                                      Visibility="{Binding HasActiveResolvedFolder, Converter={StaticResource BoolToVis}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               Text="{Binding ActiveSourceFolderLabel}"
+                                               FontFamily="Cascadia Mono, Consolas"
+                                               FontSize="11"
+                                               Foreground="#93C5FD"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" />
+                                    <Button Grid.Column="1"
+                                            Content="Change Folder..."
+                                            Command="{Binding Backup.PointMissingFolderCommand}"
+                                            Padding="9,3"
+                                            FontSize="11"
+                                            Margin="8,0,6,0" />
+                                    <Button Grid.Column="2"
+                                            Content="Browse in Explorer"
+                                            Command="{Binding Backup.OpenActiveSourceInExplorerCommand}"
+                                            Padding="9,3"
+                                            FontSize="11" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Drive Picker & Ludusavi 20,000+ Game DB Card (Shown for Gaming in Backup mode — detects all disks) -->
+                        <Border Style="{StaticResource CardBorderStyle}"
+                                Padding="14,10"
+                                Margin="0,0,0,12"
+                                Visibility="{Binding ShowGameMultiDrivePicker, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock Grid.Column="0"
+                                               Text="Drives to search for saves:"
+                                               FontSize="12.5"
+                                               FontWeight="Medium"
+                                               Foreground="#D1D5DB"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,14,0" />
+
+                                    <ItemsControl Grid.Column="1"
+                                                  ItemsSource="{Binding Backup.AvailableDrives}"
+                                                  VerticalAlignment="Center">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel Orientation="Horizontal" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:DriveSelectionOption}">
+                                                <Border Background="#252A36"
+                                                        BorderBrush="#333A4B"
+                                                        BorderThickness="1"
+                                                        CornerRadius="6"
+                                                        Padding="10,4"
+                                                        Margin="0,0,8,4">
+                                                    <CheckBox Content="{Binding Label}"
+                                                              IsChecked="{Binding IsSelected}"
+                                                              FontFamily="Cascadia Mono, Consolas"
+                                                              FontWeight="SemiBold"
+                                                              FontSize="12"
+                                                              VerticalAlignment="Center" />
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <Button Grid.Column="2"
+                                            Content="+ Pin Game Folder..."
+                                            Command="{Binding AddCustomFolderActiveCategoryCommand}"
+                                            Padding="10,5"
+                                            FontSize="12"
+                                            VerticalAlignment="Center" />
+                                </Grid>
+
+                                <!-- Ludusavi / PCGamingWiki 20,000+ Game DB Bar (Game Saves only) -->
+                                <Grid Margin="0,8,0,0"
+                                      Visibility="{Binding IsGameSavesCategory, Converter={StaticResource BoolToVis}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               Text="{Binding Backup.LudusaviDbStatusText}"
+                                               Foreground="{StaticResource MutedTextBrush}"
+                                               FontSize="11.5"
+                                               VerticalAlignment="Center" />
+                                    <Button Grid.Column="1"
+                                            Content="Update 20,000+ Game DB (Ludusavi)"
+                                            Command="{Binding Backup.UpdateLudusaviDbCommand}"
+                                            Background="#24324D"
+                                            Foreground="#E5E7EB"
+                                            BorderBrush="#3B82F6"
+                                            Padding="11,4"
+                                            FontSize="11.5"
+                                            ToolTip="Downloads the open-source Ludusavi / PCGamingWiki manifest (20,000+ games &amp; Steam AppID names) to local cache." />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
 
                     <!-- =========================================================== -->
                     <!-- CATEGORY BACKUP MODE PANEL                                  -->
@@ -501,7 +712,7 @@
                                     <!-- Empty State Prompt -->
                                     <StackPanel VerticalAlignment="Center"
                                                 HorizontalAlignment="Center"
-                                                Visibility="{Binding HasActiveBackupItems, Converter={StaticResource InverseBoolToVis}}">
+                                                Visibility="{Binding HasEmptyNonMissingPrompt, Converter={StaticResource BoolToVis}}">
                                         <TextBlock Text="No items scanned in this category yet."
                                                    FontSize="15"
                                                    FontWeight="Medium"
@@ -513,6 +724,49 @@
                                                    HorizontalAlignment="Center"
                                                    Margin="0,6,0,0" />
                                     </StackPanel>
+
+                                    <!-- Inline Missing Folder Locator Card (e.g. Downloads not auto-found on D:\) -->
+                                    <Border VerticalAlignment="Center"
+                                            HorizontalAlignment="Center"
+                                            MaxWidth="470"
+                                            Background="#1A2234"
+                                            BorderBrush="#F59E0B"
+                                            BorderThickness="1"
+                                            CornerRadius="10"
+                                            Padding="20,18"
+                                            Margin="16"
+                                            Visibility="{Binding HasActiveMissingFolderPrompt, Converter={StaticResource BoolToVis}}">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding MissingFolderTitle}"
+                                                       FontSize="15"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="#FDE68A"
+                                                       TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding MissingFolderSubtitle}"
+                                                       FontSize="12.5"
+                                                       Foreground="#D1D5DB"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,8,0,16" />
+                                            <WrapPanel Orientation="Horizontal">
+                                                <Button Content="{Binding PointMissingFolderButtonLabel}"
+                                                        Command="{Binding Backup.PointMissingFolderCommand}"
+                                                        Background="#2563EB"
+                                                        Foreground="#FFFFFF"
+                                                        BorderBrush="#60A5FA"
+                                                        FontWeight="SemiBold"
+                                                        Padding="14,8"
+                                                        Margin="0,0,8,6" />
+                                                <Button Content="Use Current Explorer Folder"
+                                                        Command="{Binding Backup.UseExplorerFolderAsTargetCommand}"
+                                                        Background="#252C3B"
+                                                        Foreground="#E5E7EB"
+                                                        BorderBrush="#475569"
+                                                        Padding="12,8"
+                                                        Margin="0,0,0,6"
+                                                        ToolTip="Assigns the directory currently open in the File Explorer pane on the right." />
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
 
                                     <!-- Discovered Items List (click any card to browse its directory) -->
                                     <ScrollViewer VerticalScrollBarVisibility="Auto"
@@ -556,6 +810,17 @@
                                                             </StackPanel>
 
                                                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                                <Border Background="#3B2B14"
+                                                                        BorderBrush="#F59E0B"
+                                                                        BorderThickness="1"
+                                                                        CornerRadius="4"
+                                                                        Padding="6,1"
+                                                                        Margin="0,0,8,0"
+                                                                        VerticalAlignment="Center"
+                                                                        ToolTip="{Binding TruncationWarning}"
+                                                                        Visibility="{Binding IsTruncated, Converter={StaticResource BoolToVis}}">
+                                                                    <TextBlock Text="Capped" FontSize="10.5" FontWeight="SemiBold" Foreground="#FDE68A" />
+                                                                </Border>
                                                                 <TextBlock Text="{Binding FileCountText}"
                                                                            Foreground="{StaticResource MutedTextBrush}"
                                                                            FontSize="11.5"
@@ -910,7 +1175,7 @@
                                 <TextBlock Grid.Column="0" Text="Merged Output Folder:" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,10,0" />
                                 <TextBox Grid.Column="1" Text="{Binding BackupManager.MergeOutputPath, UpdateSourceTrigger=PropertyChanged}" FontFamily="Cascadia Mono, Consolas" FontSize="12" VerticalContentAlignment="Center" Margin="0,0,8,0" />
                                 <Button Grid.Column="2" Content="Browse..." Command="{Binding BackupManager.BrowseMergeOutputCommand}" Padding="11,6" Margin="0,0,10,0" />
-                                <Button Grid.Column="3" Content="Merge Selected (Keep Latest)" Command="{Binding BackupManager.MergeSelectedCommand}" Background="#2563EB" Foreground="#FFFFFF" BorderBrush="#3B82F6" FontWeight="SemiBold" Padding="16,7" />
+                                <Button Grid.Column="3" Content="Combine Selected" Command="{Binding BackupManager.MergeSelectedCommand}" Background="#2563EB" Foreground="#FFFFFF" BorderBrush="#3B82F6" FontWeight="SemiBold" Padding="16,7" />
                             </Grid>
                             <DockPanel Margin="0,8,0,0">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
@@ -919,10 +1184,23 @@
                                     <Button Content="Inspect Folder" Command="{Binding BackupManager.InspectFocusedInExplorerCommand}" Padding="10,5" FontSize="11.5" Margin="0,0,6,0" />
                                     <Button Content="Delete Selected" Command="{Binding BackupManager.DeleteSelectedSnapshotsCommand}" Background="#3B1D24" BorderBrush="#7F1D1D" Foreground="#FCA5A5" Padding="10,5" FontSize="11.5" />
                                 </StackPanel>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <CheckBox Content="Send old merged snapshots to Recycle Bin after verification" IsChecked="{Binding BackupManager.DeleteOldAfterMerge}" Margin="0,0,16,0" FontSize="12" />
-                                    <CheckBox Content="Zstd Compression" IsChecked="{Binding BackupManager.UseZstdOnMerge}" FontSize="12" />
-                                </StackPanel>
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ComboBox ItemsSource="{x:Static vm:BackupViewModel.CombinePolicyOptions}"
+                                              SelectedItem="{Binding BackupManager.SelectedMergePolicy}"
+                                              DisplayMemberPath="Label"
+                                              Width="190"
+                                              FontSize="11.5"
+                                              Margin="0,0,10,4"
+                                              ToolTip="Duplicate file policy when combining backups." />
+                                    <ComboBox ItemsSource="{x:Static vm:BackupManagerViewModel.CategoryFilterOptions}"
+                                              SelectedItem="{Binding BackupManager.SelectedCategoryFilter}"
+                                              Width="135"
+                                              FontSize="11.5"
+                                              Margin="0,0,12,4"
+                                              ToolTip="Optionally combine only a single category (e.g., Downloads) across selected backups." />
+                                    <CheckBox Content="Recycle old snapshots" IsChecked="{Binding BackupManager.DeleteOldAfterMerge}" Margin="0,0,12,4" FontSize="12" VerticalAlignment="Center" />
+                                    <CheckBox Content="Zstd" IsChecked="{Binding BackupManager.UseZstdOnMerge}" Margin="0,0,0,4" FontSize="12" VerticalAlignment="Center" />
+                                </WrapPanel>
                             </DockPanel>
                         </StackPanel>
                     </Border>

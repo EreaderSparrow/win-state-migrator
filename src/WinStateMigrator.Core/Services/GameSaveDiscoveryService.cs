@@ -13,9 +13,9 @@ public sealed class GameSaveDiscoveryService
     public const string GameSavesCategory = CategoryMapper.Gaming;
     public const string EmulatorsCategory = CategoryMapper.Gaming;
 
-    private const long MaxSingleSaveFileBytes = 64L * 1024 * 1024; // 64 MB cap prevents accidentally capturing game archives/ISOs
-    private const long MaxBytesPerDiscoveredItem = 512L * 1024 * 1024; // 512 MB cap per heuristic item
-    private const int MaxFilesPerDiscoveredItem = 2000;
+    private const long MaxSingleSaveFileBytes = 256L * 1024 * 1024; // 256 MB cap prevents accidentally capturing game archives/ISOs
+    private const long MaxBytesPerDiscoveredItem = 2L * 1024 * 1024 * 1024; // 2 GB cap per heuristic item
+    private const int MaxFilesPerDiscoveredItem = 15_000;
 
     private static readonly HashSet<string> SkippedDriveRootFolders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -66,12 +66,40 @@ public sealed class GameSaveDiscoveryService
     private static readonly HashSet<string> SaveDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "save", "saves", "savedata", "save_data", "savegame", "savegames", "save_games",
-        "savedgames", "saved_games", "profile", "profiles", "userdata", "remote",
-        "slot", "slots", "memcards", "sstates", "states", "savestates", "battery",
+        "savedgames", "saved_games", "userdata", "remote",
         "steam_settings", "GSE Saves", "Goldberg SteamEmu Saves", "CODEX", "RUNE",
         "EMPRESS", "OnlineFix", "SmartSteamEmu", "FLT", "TENOKE", "CPY_SAVES",
         "ALI213", "3DMGAME", "RLD!", "SKIDROW", "HOODLUM", "RAZOR1911", "PLAZA",
-        "Chronos", "Valve", "OfflineStorage", "UserData"
+        "Chronos", "OfflineStorage", "UserData"
+    };
+
+    private static readonly HashSet<string> EmulatorOnlySaveDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "slot", "slots", "memcards", "sstates", "states", "savestates", "battery", "profile", "profiles"
+    };
+
+    private static readonly HashSet<string> NonGameAppFolderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Thunderbird", "Mozilla", "Firefox", "Waterfox", "Chrome", "Chromium", "Edge", "Brave",
+        "Vivaldi", "Opera", "Discord", "Telegram", "Slack", "OBS", "obs-studio", "VLC",
+        "HandBrake", "LibreOffice", "OpenOffice", "Blender", "GIMP", "7-Zip", "WinRAR",
+        "VS Code", "Visual Studio", "Docker", "VMware", "VirtualBox", "Backups", "Backup",
+        "Drivers", "WinStateBackups"
+    };
+
+    private static readonly HashSet<string> NonGameExeNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "setup.exe", "install.exe", "uninstall.exe", "unins000.exe", "unins001.exe",
+        "updater.exe", "update.exe", "crashreporter.exe", "crashpad_handler.exe",
+        "thunderbird.exe", "firefox.exe", "chrome.exe", "msedge.exe", "brave.exe",
+        "opera.exe", "vlc.exe", "7z.exe", "7zfm.exe", "winrar.exe", "obs64.exe",
+        "discord.exe", "telegram.exe", "code.exe", "notepad++.exe"
+    };
+
+    private static readonly HashSet<string> RejectedNonGameFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "places.sqlite", "cert9.db", "key4.db", "prefs.js", "cookies.sqlite",
+        "favicons.sqlite", "abook.mab", "history.mab", "global-messages-db.sqlite"
     };
 
     private static readonly HashSet<string> ExplicitSaveFileExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -97,7 +125,8 @@ public sealed class GameSaveDiscoveryService
         ".iso", ".cso", ".chd", ".nsp", ".xci", ".rvz", ".cia", ".3ds", ".nds", ".gba", ".gbc", ".gb", ".nes", ".sfc", ".smc", ".z64", ".n64", ".v64", ".pbp", ".wua", ".wux", ".wud",
         ".dds", ".tga", ".png", ".jpg", ".jpeg", ".bmp", ".psd", ".hdr", ".exr",
         ".uasset", ".umap", ".unity3d", ".resS", ".assets", ".resource",
-        ".7z", ".rar", ".zip", ".tar", ".gz", ".cab", ".vdf", ".log", ".dmp", ".mdmp"
+        ".7z", ".rar", ".zip", ".tar", ".gz", ".cab", ".vdf", ".log", ".dmp", ".mdmp",
+        ".msf", ".mab", ".eml", ".mbox", ".pst", ".ost"
     };
 
     private static readonly (string TokenPath, string Label, string SourceTag, bool SplitChildren)[] KnownGameSaveRoots =
@@ -164,14 +193,20 @@ public sealed class GameSaveDiscoveryService
     private readonly PathTokenizer _tokenizer;
     private readonly IReadOnlyDictionary<int, string> _steamAppNames;
     private readonly LudusaviDiscoveryService _ludusaviService;
+    private readonly string? _sourceContextId;
+    private readonly string? _sourceTagSuffix;
 
     public GameSaveDiscoveryService(
         PathTokenizer tokenizer,
-        IReadOnlyDictionary<int, string>? steamAppNames = null)
+        IReadOnlyDictionary<int, string>? steamAppNames = null,
+        string? sourceContextId = null,
+        string? sourceTagSuffix = null)
     {
         _tokenizer = tokenizer;
         _steamAppNames = steamAppNames ?? new Dictionary<int, string>();
-        _ludusaviService = new LudusaviDiscoveryService(tokenizer);
+        _sourceContextId = sourceContextId;
+        _sourceTagSuffix = sourceTagSuffix;
+        _ludusaviService = new LudusaviDiscoveryService(tokenizer, sourceContextId: sourceContextId, sourceTagSuffix: sourceTagSuffix);
     }
 
     public static IReadOnlyList<string> GetAvailableFixedAndRemovableDrives()
@@ -225,6 +260,17 @@ public sealed class GameSaveDiscoveryService
         }
     }
 
+    public void ScanKnownSaveRootsOnly(
+        ScanOptions options,
+        GlobFilterEngine filterEngine,
+        HashSet<string> claimedFiles,
+        List<string> claimedRoots,
+        Action<DiscoveredItem> addItem,
+        CancellationToken cancellationToken)
+    {
+        ScanKnownSaveRoots(options, filterEngine, claimedFiles, claimedRoots, addItem, cancellationToken);
+    }
+
     private IReadOnlyList<string> GetDefaultGameScanDrives()
     {
         var sysDrive = _tokenizer.Detokenize("%SYSTEMDRIVE%") + Path.DirectorySeparatorChar;
@@ -242,8 +288,7 @@ public sealed class GameSaveDiscoveryService
         foreach (var (tokenPath, label, sourceTag, splitChildren) in KnownGameSaveRoots)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var resolved = _tokenizer.Detokenize(tokenPath);
-            if (!Directory.Exists(resolved))
+            if (!_tokenizer.TryDetokenize(tokenPath, out var resolved) || !Directory.Exists(resolved))
             {
                 continue;
             }
@@ -254,32 +299,41 @@ public sealed class GameSaveDiscoveryService
                 continue;
             }
 
+            var effectiveTag = string.IsNullOrWhiteSpace(_sourceTagSuffix)
+                ? sourceTag
+                : $"{sourceTag} • {_sourceTagSuffix}";
+
             if (splitChildren)
             {
                 var subDirs = SafeEnumerateDirectories(normalizedRoot);
-                var looseRootFiles = CollectSaveFilesInDirectory(
+                var looseSigId = $"gamesave:{SanitizeId(label)}";
+                var looseFiles = CollectSaveFilesInDirectory(
                     normalizedRoot,
                     recursive: false,
                     filterEngine,
                     options.ExcludeCaches,
                     claimedFiles,
                     GameSavesCategory,
-                    $"gamesave:{SanitizeId(label)}",
+                    looseSigId,
                     requireExplicitSaveExt: false,
                     cancellationToken);
 
-                if (looseRootFiles.Count > 0)
+                if (looseFiles.Count > 0)
                 {
+                    var itemId = string.IsNullOrWhiteSpace(_sourceContextId)
+                        ? $"gamesave:{SanitizeId(label)}:root"
+                        : $"{_sourceContextId}:gamesave:{SanitizeId(label)}:root";
                     addItem(new DiscoveredItem(
-                        Id: $"gamesave:{SanitizeId(label)}:root",
-                        DisplayName: $"{label} [{sourceTag}]",
+                        Id: itemId,
+                        DisplayName: $"{label} [{effectiveTag}]",
                         Category: GameSavesCategory,
                         SourceKind: DiscoverySourceKind.GameSaveHeuristic,
-                        SignatureId: $"gamesave:{SanitizeId(label)}",
+                        SignatureId: looseSigId,
                         TokenizedDisplayPath: tokenPath,
                         DefaultSelected: true,
-                        Files: looseRootFiles,
-                        RegistryTargets: []));
+                        Files: looseFiles,
+                        RegistryTargets: [],
+                        SourceContextId: _sourceContextId));
                 }
 
                 foreach (var childDir in subDirs)
@@ -306,9 +360,10 @@ public sealed class GameSaveDiscoveryService
                     if (childFiles.Count > 0)
                     {
                         claimedRoots.Add(PathTokenizer.NormalizePath(childDir));
-                        var resolvedLabel = ResolveAppIdDisplayName(childName, sourceTag);
+                        var resolvedLabel = ResolveAppIdDisplayName(childName, effectiveTag);
+                        var itemId = string.IsNullOrWhiteSpace(_sourceContextId) ? sigId : $"{_sourceContextId}:{sigId}";
                         addItem(new DiscoveredItem(
-                            Id: sigId,
+                            Id: itemId,
                             DisplayName: resolvedLabel,
                             Category: GameSavesCategory,
                             SourceKind: DiscoverySourceKind.GameSaveHeuristic,
@@ -316,7 +371,8 @@ public sealed class GameSaveDiscoveryService
                             TokenizedDisplayPath: _tokenizer.Tokenize(childDir),
                             DefaultSelected: true,
                             Files: childFiles,
-                            RegistryTargets: []));
+                            RegistryTargets: [],
+                            SourceContextId: _sourceContextId));
                     }
                 }
 
@@ -339,16 +395,18 @@ public sealed class GameSaveDiscoveryService
 
                 if (files.Count > 0)
                 {
+                    var itemId = string.IsNullOrWhiteSpace(_sourceContextId) ? sigId : $"{_sourceContextId}:{sigId}";
                     addItem(new DiscoveredItem(
-                        Id: sigId,
-                        DisplayName: $"{label} [{sourceTag}]",
+                        Id: itemId,
+                        DisplayName: $"{label} [{effectiveTag}]",
                         Category: GameSavesCategory,
                         SourceKind: DiscoverySourceKind.GameSaveHeuristic,
                         SignatureId: sigId,
                         TokenizedDisplayPath: tokenPath,
                         DefaultSelected: true,
                         Files: files,
-                        RegistryTargets: []));
+                        RegistryTargets: [],
+                        SourceContextId: _sourceContextId));
                 }
             }
         }
@@ -407,7 +465,9 @@ public sealed class GameSaveDiscoveryService
     {
         cancellationToken.ThrowIfCancellationRequested();
         var dirName = Path.GetFileName(dir);
-        if (SkippedSubdirNames.Contains(dirName) || IsUnderAnyRoot(dir, claimedRoots))
+        if (SkippedSubdirNames.Contains(dirName) ||
+            NonGameAppFolderNames.Contains(dirName) ||
+            IsUnderAnyRoot(dir, claimedRoots))
         {
             return;
         }
@@ -452,9 +512,16 @@ public sealed class GameSaveDiscoveryService
         isEmulator = false;
         sourceTag = "Portable";
 
+        var dirName = Path.GetFileName(dir);
+        if (NonGameAppFolderNames.Contains(dirName))
+        {
+            return false;
+        }
+
         try
         {
-            var hasExe = false;
+            var hasGameExe = false;
+            var hasStandaloneSave = false;
             foreach (var file in Directory.EnumerateFiles(dir, "*", new EnumerationOptions { IgnoreInaccessible = true }))
             {
                 var fileName = Path.GetFileName(file);
@@ -466,22 +533,40 @@ public sealed class GameSaveDiscoveryService
                     return true;
                 }
 
-                if (SteamEmuMarkerFiles.Contains(fileName))
+                if (SteamEmuMarkerFiles.Contains(fileName) ||
+                    fileName.Equals(".ludusavi.yaml", StringComparison.OrdinalIgnoreCase))
                 {
                     sourceTag = "Steam Emu / Repack";
                     return true;
                 }
 
-                if (fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                if (StandaloneSaveExtensionsOutsideSaveDir.Contains(Path.GetExtension(fileName)))
                 {
-                    hasExe = true;
+                    hasStandaloneSave = true;
+                }
+
+                if (fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                    !NonGameExeNames.Contains(fileName))
+                {
+                    hasGameExe = true;
                 }
             }
 
-            // Check immediate subdirectories for save-folder names or emulator structures (e.g. dev_hdd0, memcards, user\save)
+            if (hasStandaloneSave)
+            {
+                sourceTag = "In-Folder Save";
+                return true;
+            }
+
+            // Check immediate subdirectories (and 1 level deeper for Unreal/Unity Binaries or Saved\SaveGames)
             foreach (var subDir in SafeEnumerateDirectories(dir))
             {
                 var subName = Path.GetFileName(subDir);
+                if (NonGameAppFolderNames.Contains(subName))
+                {
+                    continue;
+                }
+
                 if (subName.Equals("dev_hdd0", StringComparison.OrdinalIgnoreCase) ||
                     subName.Equals("memcards", StringComparison.OrdinalIgnoreCase) ||
                     subName.Equals("sstates", StringComparison.OrdinalIgnoreCase) ||
@@ -492,14 +577,29 @@ public sealed class GameSaveDiscoveryService
                     return true;
                 }
 
-                if (hasExe && SaveDirectoryNames.Contains(subName))
+                if (hasGameExe && SaveDirectoryNames.Contains(subName))
                 {
                     sourceTag = "In-Folder Save";
                     return true;
                 }
+
+                if (hasGameExe && !SkippedSubdirNames.Contains(subName))
+                {
+                    foreach (var grandChild in SafeEnumerateDirectories(subDir))
+                    {
+                        var gcName = Path.GetFileName(grandChild);
+                        if (SaveDirectoryNames.Contains(gcName) ||
+                            IsSaveDirectoryMatch(gcName, grandChild, isEmulator: false))
+                        {
+                            sourceTag = "In-Folder Save";
+                            return true;
+                        }
+                    }
+                }
             }
 
-            return hasExe;
+            // Never treat an arbitrary folder as a game just because it contains an .exe
+            return false;
         }
         catch
         {
@@ -567,12 +667,14 @@ public sealed class GameSaveDiscoveryService
             foreach (var subDir in SafeEnumerateDirectories(current))
             {
                 var subName = Path.GetFileName(subDir);
-                if (SkippedSubdirNames.Contains(subName) || filterEngine.ShouldSkipDirectory(subDir, options.ExcludeCaches))
+                if (SkippedSubdirNames.Contains(subName) ||
+                    NonGameAppFolderNames.Contains(subName) ||
+                    filterEngine.ShouldSkipDirectory(subDir, options.ExcludeCaches))
                 {
                     continue;
                 }
 
-                if (IsSaveDirectoryMatch(subName, subDir))
+                if (IsSaveDirectoryMatch(subName, subDir, isEmulator))
                 {
                     var saveFiles = CollectSaveFilesInDirectory(
                         subDir,
@@ -618,9 +720,14 @@ public sealed class GameSaveDiscoveryService
             RegistryTargets: []));
     }
 
-    private static bool IsSaveDirectoryMatch(string dirName, string fullPath)
+    private static bool IsSaveDirectoryMatch(string dirName, string fullPath, bool isEmulator = false)
     {
         if (SaveDirectoryNames.Contains(dirName))
+        {
+            return true;
+        }
+
+        if (isEmulator && EmulatorOnlySaveDirectoryNames.Contains(dirName))
         {
             return true;
         }
@@ -678,6 +785,12 @@ public sealed class GameSaveDiscoveryService
 
             foreach (var file in files)
             {
+                var fileName = Path.GetFileName(file);
+                if (RejectedNonGameFileNames.Contains(fileName))
+                {
+                    continue;
+                }
+
                 var ext = Path.GetExtension(file);
                 if (RejectedAssetExtensions.Contains(ext))
                 {
@@ -748,7 +861,8 @@ public sealed class GameSaveDiscoveryService
                 SignatureId: signatureId,
                 SizeBytes: info.Length,
                 LastWriteUtc: new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero),
-                RepathEligible: repathEligible));
+                RepathEligible: repathEligible,
+                SourceInstanceId: _sourceContextId));
 
             runningBytes += info.Length;
             return true;

@@ -19,11 +19,24 @@ public sealed class BackupViewModel : ObservableObject
         new("Incremental Sync Existing Snapshot Folder (In-Place)", SnapshotMode.IncrementalUpdateExisting)
     ];
 
+    public static IReadOnlyList<CombinePolicyOption> CombinePolicyOptions { get; } =
+    [
+        new("Keep Both if Different (Safest)", MergeDuplicatePolicy.KeepBothIfContentDiffers),
+        new("Keep Latest Copy Only", MergeDuplicatePolicy.KeepLatestOnly)
+    ];
+
     private readonly MainViewModel _shell;
     private readonly DiscoveryScanner _scanner = new();
     private readonly BackupEngine _backupEngine = new();
     private readonly List<string> _customPaths = [];
+    private readonly List<CustomPathEntry> _scopedCustomPaths = [];
+    private readonly Dictionary<(string ContextId, string Category), BackupCategoryNodeViewModel> _contextCategoryCache = new();
+    private readonly Dictionary<(string ContextId, string Category), MissingFolderPrompt?> _contextMissingPrompts = new();
+    private readonly Dictionary<string, Dictionary<string, string>> _driveTokenOverrides = new(StringComparer.OrdinalIgnoreCase);
 
+    private IReadOnlyList<WindowsInstanceInfo> _detectedWindowsInstances = [];
+    private DriveTabOptionViewModel? _selectedDriveContext;
+    private CombinePolicyOption _selectedCombinePolicy;
     private string _searchText = string.Empty;
     private bool _excludeCaches = true;
     private bool _includeRegistry = true;
@@ -42,10 +55,14 @@ public sealed class BackupViewModel : ObservableObject
     {
         _shell = shell;
         _selectedSnapshotMode = SnapshotModeOptions[0];
+        _selectedCombinePolicy = CombinePolicyOptions[0];
         _destinationPath = SuggestDefaultBackupDrivePath();
 
         Categories = [];
         AvailableDrives = [];
+        DriveContexts = [];
+
+        LoadPersistedDriveOverrides();
         RefreshAvailableDrives();
 
         ScanSystemCommand = new AsyncRelayCommand(ScanSystemAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
@@ -56,11 +73,52 @@ public sealed class BackupViewModel : ObservableObject
         StartBackupCommand = new AsyncRelayCommand(StartBackupAsync, CanStartBackup, _shell.HandleUnhandledError);
         RefreshDrivesCommand = new RelayCommand(RefreshAvailableDrives, () => !_shell.IsBusy);
         UpdateLudusaviDbCommand = new AsyncRelayCommand(UpdateLudusaviDatabaseAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
+        SelectDriveContextCommand = new RelayCommand(param =>
+        {
+            if (param is DriveTabOptionViewModel tab)
+            {
+                SelectedDriveContext = tab;
+            }
+        }, _ => !_shell.IsBusy);
+        PointMissingFolderCommand = new AsyncRelayCommand(PointFolderForActiveCategoryAsync, () => !_shell.IsBusy && SelectedDriveContext is not null, _shell.HandleUnhandledError);
+        UseExplorerFolderAsTargetCommand = new AsyncRelayCommand(UseExplorerFolderForActiveCategoryAsync, CanUseExplorerFolderForActiveCategory, _shell.HandleUnhandledError);
+        OpenActiveSourceInExplorerCommand = new RelayCommand(OpenActiveSourceInExplorer, () => !string.IsNullOrWhiteSpace(GetResolvedFolderForCategory(_shell.SelectedSection.Key)));
+        BackupAllWindowsInstancesCommand = new AsyncRelayCommand(
+            () => BackupAllWindowsInstancesForCategoryAsync(_shell.SelectedSection.Key, _shell.SelectedSection.FolderSlug, combineAfter: false),
+            () => !_shell.IsBusy && HasMultipleWindowsInstances && !string.IsNullOrWhiteSpace(DestinationPath),
+            _shell.HandleUnhandledError);
+        CombineWindowsBackupsCommand = new AsyncRelayCommand(
+            () => CombineCategoryInstanceBackupsAsync(_shell.SelectedSection.Key, _shell.SelectedSection.FolderSlug),
+            () => !_shell.IsBusy && HasMultipleWindowsInstances && !string.IsNullOrWhiteSpace(DestinationPath),
+            _shell.HandleUnhandledError);
+        BackupAndCombineWindowsCommand = new AsyncRelayCommand(
+            () => BackupAllWindowsInstancesForCategoryAsync(_shell.SelectedSection.Key, _shell.SelectedSection.FolderSlug, combineAfter: true),
+            () => !_shell.IsBusy && HasMultipleWindowsInstances && !string.IsNullOrWhiteSpace(DestinationPath),
+            _shell.HandleUnhandledError);
+
         RefreshLudusaviStatusText();
     }
 
     public ObservableCollection<BackupCategoryNodeViewModel> Categories { get; }
     public ObservableCollection<DriveSelectionOption> AvailableDrives { get; }
+    public ObservableCollection<DriveTabOptionViewModel> DriveContexts { get; }
+
+    public IReadOnlyList<WindowsInstanceInfo> DetectedWindowsInstances => _detectedWindowsInstances;
+    public bool HasMultipleWindowsInstances => _detectedWindowsInstances.Count > 1;
+
+    public string MultiWindowsBannerText
+    {
+        get
+        {
+            if (_detectedWindowsInstances.Count <= 1)
+            {
+                return string.Empty;
+            }
+
+            var labels = string.Join("  •  ", _detectedWindowsInstances.Select(w => w.DisplayLabel));
+            return $"{_detectedWindowsInstances.Count} Windows installations detected: {labels}";
+        }
+    }
 
     public AsyncRelayCommand ScanSystemCommand { get; }
     public AsyncRelayCommand AddCustomFolderCommand { get; }
@@ -70,6 +128,53 @@ public sealed class BackupViewModel : ObservableObject
     public AsyncRelayCommand StartBackupCommand { get; }
     public RelayCommand RefreshDrivesCommand { get; }
     public AsyncRelayCommand UpdateLudusaviDbCommand { get; }
+    public RelayCommand SelectDriveContextCommand { get; }
+    public AsyncRelayCommand PointMissingFolderCommand { get; }
+    public AsyncRelayCommand UseExplorerFolderAsTargetCommand { get; }
+    public RelayCommand OpenActiveSourceInExplorerCommand { get; }
+    public AsyncRelayCommand BackupAllWindowsInstancesCommand { get; }
+    public AsyncRelayCommand CombineWindowsBackupsCommand { get; }
+    public AsyncRelayCommand BackupAndCombineWindowsCommand { get; }
+
+    public DriveTabOptionViewModel? SelectedDriveContext
+    {
+        get => _selectedDriveContext;
+        set
+        {
+            if (value is null || ReferenceEquals(_selectedDriveContext, value))
+            {
+                return;
+            }
+
+            if (_selectedDriveContext is not null)
+            {
+                _selectedDriveContext.IsSelected = false;
+            }
+
+            _selectedDriveContext = value;
+            _selectedDriveContext.IsSelected = true;
+            OnPropertyChanged();
+            SyncNonGamingCategoriesFromActiveContext();
+            RefreshDriveTabBadges(_shell.SelectedSection.Key);
+            NotifyActiveDriveContextVisualsChanged();
+
+            // Auto-sync the docked File Explorer to the selected drive's resolved folder (or drive root)
+            var targetDir = GetResolvedFolderForCategory(_shell.SelectedSection.Key);
+            var explorerTarget = !string.IsNullOrWhiteSpace(targetDir) && Directory.Exists(targetDir)
+                ? targetDir
+                : _selectedDriveContext.DriveRoot;
+            if (_shell.IsCategoryView && !_shell.IsGameSavesCategory && Directory.Exists(explorerTarget))
+            {
+                _shell.FileExplorer.InspectTokenizedOrAbsolutePath(explorerTarget);
+            }
+        }
+    }
+
+    public CombinePolicyOption SelectedCombinePolicy
+    {
+        get => _selectedCombinePolicy;
+        set => SetProperty(ref _selectedCombinePolicy, value);
+    }
 
     public string LudusaviDbStatusText
     {
@@ -142,6 +247,9 @@ public sealed class BackupViewModel : ObservableObject
             if (SetProperty(ref _destinationPath, value))
             {
                 StartBackupCommand.RaiseCanExecuteChanged();
+                BackupAllWindowsInstancesCommand.RaiseCanExecuteChanged();
+                CombineWindowsBackupsCommand.RaiseCanExecuteChanged();
+                BackupAndCombineWindowsCommand.RaiseCanExecuteChanged();
                 _shell.RefreshActiveCategoryCommands();
             }
         }
@@ -173,20 +281,60 @@ public sealed class BackupViewModel : ObservableObject
 
     public void RefreshAvailableDrives()
     {
-        var previousSelected = AvailableDrives
+        var previousSelectedGameDrives = AvailableDrives
             .Where(d => d.IsSelected)
             .Select(d => d.DriveRoot)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var previousContextId = SelectedDriveContext?.ContextId;
+
+        _detectedWindowsInstances = WindowsInstallationDetector.DetectWindowsInstances();
+        var winByDrive = _detectedWindowsInstances
+            .GroupBy(w => w.DriveRoot, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
 
         var drives = GameSaveDiscoveryService.GetAvailableFixedAndRemovableDrives();
         AvailableDrives.Clear();
         foreach (var drive in drives)
         {
-            var defaultSelected = previousSelected.Count > 0
-                ? previousSelected.Contains(drive)
-                : true; // Select detected fixed/removable drives by default so C: and D: are immediately checked
-            AvailableDrives.Add(new DriveSelectionOption(drive, defaultSelected));
+            var defaultSelected = previousSelectedGameDrives.Count > 0
+                ? previousSelectedGameDrives.Contains(drive)
+                : true;
+            var label = drive.TrimEnd('\\');
+            if (winByDrive.TryGetValue(drive, out var winList) && winList.Count > 0)
+            {
+                var users = string.Join(",", winList.Select(w => w.UserName));
+                label = $"{label} (Win: {users})";
+            }
+            AvailableDrives.Add(new DriveSelectionOption(drive, defaultSelected, label));
         }
+
+        var contexts = WindowsInstallationDetector.BuildDriveContexts(_driveTokenOverrides);
+        DriveContexts.Clear();
+        DriveTabOptionViewModel? toSelect = null;
+        foreach (var ctx in contexts)
+        {
+            var vm = new DriveTabOptionViewModel(ctx, isSelected: false);
+            DriveContexts.Add(vm);
+            if (previousContextId is not null && ctx.ContextId.Equals(previousContextId, StringComparison.OrdinalIgnoreCase))
+            {
+                toSelect = vm;
+            }
+        }
+
+        toSelect ??= DriveContexts.FirstOrDefault(d => d.IsActiveWindows) ?? DriveContexts.FirstOrDefault();
+        if (toSelect is not null)
+        {
+            _selectedDriveContext = toSelect;
+            _selectedDriveContext.IsSelected = true;
+            OnPropertyChanged(nameof(SelectedDriveContext));
+        }
+
+        OnPropertyChanged(nameof(DetectedWindowsInstances));
+        OnPropertyChanged(nameof(HasMultipleWindowsInstances));
+        OnPropertyChanged(nameof(MultiWindowsBannerText));
+        RefreshCommandStates();
+        NotifyActiveDriveContextVisualsChanged();
     }
 
     public IReadOnlyList<string> GetSelectedGameDrives() =>
@@ -195,8 +343,126 @@ public sealed class BackupViewModel : ObservableObject
             .Select(d => d.DriveRoot)
             .ToList();
 
-    public BackupCategoryNodeViewModel? FindCategory(string categoryName) =>
-        Categories.FirstOrDefault(c => c.Name.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
+    public BackupCategoryNodeViewModel? FindCategory(string categoryName)
+    {
+        if (!categoryName.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase) &&
+            SelectedDriveContext is not null)
+        {
+            if (_contextCategoryCache.TryGetValue((SelectedDriveContext.ContextId, categoryName), out var cached))
+            {
+                return cached;
+            }
+            return null;
+        }
+
+        return Categories.FirstOrDefault(c => c.Name.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public PathTokenizer GetActiveTokenizerForCategory(string categoryName)
+    {
+        if (!categoryName.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase) &&
+            SelectedDriveContext is not null)
+        {
+            return new PathTokenizer(SelectedDriveContext.Context.EffectiveTokens);
+        }
+
+        return new PathTokenizer();
+    }
+
+    public MissingFolderPrompt? GetMissingFolderPromptForCategory(string categoryName)
+    {
+        if (categoryName.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase) ||
+            categoryName.Equals(CategoryMapper.UserData, StringComparison.OrdinalIgnoreCase) ||
+            SelectedDriveContext is null)
+        {
+            return null;
+        }
+
+        var key = (SelectedDriveContext.ContextId, categoryName);
+        if (_contextMissingPrompts.TryGetValue(key, out var scannedPrompt))
+        {
+            return scannedPrompt;
+        }
+
+        return ProbeMissingFolderForContext(SelectedDriveContext.Context, categoryName);
+    }
+
+    public string? GetResolvedFolderForCategory(string categoryName)
+    {
+        if (categoryName.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase) ||
+            SelectedDriveContext is null)
+        {
+            return null;
+        }
+
+        var ctx = SelectedDriveContext.Context;
+        var tokenizer = new PathTokenizer(ctx.EffectiveTokens);
+
+        if (categoryName.Equals(CategoryMapper.Downloads, StringComparison.OrdinalIgnoreCase))
+        {
+            return tokenizer.TryDetokenize("%DOWNLOADS%", out var dl) && Directory.Exists(dl) ? dl : null;
+        }
+
+        if (categoryName.Equals(CategoryMapper.Profile, StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var tok in new[] { "%DOCUMENTS%", "%DESKTOP%", "%PICTURES%", "%VIDEOS%", "%SAVEDGAMES%" })
+            {
+                if (tokenizer.TryDetokenize(tok, out var path) && Directory.Exists(path))
+                {
+                    return ctx.Kind == DriveContextKind.DataDrive
+                        ? path
+                        : (tokenizer.TryDetokenize("%USERPROFILE%", out var up) && Directory.Exists(up) ? up : path);
+                }
+            }
+            return null;
+        }
+
+        if (categoryName.Equals(CategoryMapper.Software, StringComparison.OrdinalIgnoreCase))
+        {
+            if (tokenizer.TryDetokenize("%APPDATA%", out var appData) && Directory.Exists(appData))
+            {
+                return appData;
+            }
+            if (tokenizer.TryDetokenize("%LOCALAPPDATA%", out var localAppData) && Directory.Exists(localAppData))
+            {
+                return localAppData;
+            }
+            return null;
+        }
+
+        if (categoryName.Equals(CategoryMapper.UserData, StringComparison.OrdinalIgnoreCase))
+        {
+            return ctx.DriveRoot;
+        }
+
+        return null;
+    }
+
+    public void RefreshDriveTabBadges(string activeCategory)
+    {
+        foreach (var tab in DriveContexts)
+        {
+            if (string.IsNullOrWhiteSpace(activeCategory) ||
+                activeCategory.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase))
+            {
+                tab.StatusBadge = string.Empty;
+                continue;
+            }
+
+            if (_contextCategoryCache.TryGetValue((tab.ContextId, activeCategory), out var cached) && cached.Items.Count > 0)
+            {
+                tab.StatusBadge = $"{cached.Items.Count}";
+            }
+            else if (ProbeMissingFolderForContext(tab.Context, activeCategory) is not null)
+            {
+                tab.StatusBadge = "?";
+            }
+            else
+            {
+                tab.StatusBadge = string.Empty;
+            }
+        }
+    }
 
     public void RefreshCommandStates()
     {
@@ -208,6 +474,13 @@ public sealed class BackupViewModel : ObservableObject
         StartBackupCommand.RaiseCanExecuteChanged();
         RefreshDrivesCommand.RaiseCanExecuteChanged();
         UpdateLudusaviDbCommand.RaiseCanExecuteChanged();
+        SelectDriveContextCommand.RaiseCanExecuteChanged();
+        PointMissingFolderCommand.RaiseCanExecuteChanged();
+        UseExplorerFolderAsTargetCommand.RaiseCanExecuteChanged();
+        OpenActiveSourceInExplorerCommand.RaiseCanExecuteChanged();
+        BackupAllWindowsInstancesCommand.RaiseCanExecuteChanged();
+        CombineWindowsBackupsCommand.RaiseCanExecuteChanged();
+        BackupAndCombineWindowsCommand.RaiseCanExecuteChanged();
     }
 
     public void RefreshLudusaviStatusText()
@@ -242,7 +515,6 @@ public sealed class BackupViewModel : ObservableObject
             });
         });
 
-        // Re-scan Game Saves automatically with the newly downloaded database
         await ScanSingleCategoryAsync(GameSaveDiscoveryService.GameSavesCategory);
     }
 
@@ -253,7 +525,17 @@ public sealed class BackupViewModel : ObservableObject
             return;
         }
 
-        if (!_customPaths.Contains(targetPath, StringComparer.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(targetCategory) &&
+            !targetCategory.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase) &&
+            SelectedDriveContext is not null)
+        {
+            var entry = new CustomPathEntry(targetPath, targetCategory, SelectedDriveContext.ContextId);
+            if (!_scopedCustomPaths.Any(p => p.Path.Equals(entry.Path, StringComparison.OrdinalIgnoreCase) && p.ContextId.Equals(entry.ContextId, StringComparison.OrdinalIgnoreCase)))
+            {
+                _scopedCustomPaths.Add(entry);
+            }
+        }
+        else if (!_customPaths.Contains(targetPath, StringComparer.OrdinalIgnoreCase))
         {
             _customPaths.Add(targetPath);
         }
@@ -270,13 +552,17 @@ public sealed class BackupViewModel : ObservableObject
 
     public async Task ScanSystemAsync()
     {
+        var activeWinContext = DriveContexts.FirstOrDefault(d => d.IsActiveWindows)?.Context;
+
         await _shell.ExecuteManagedOperationAsync("Scanning System State", async token =>
         {
             var options = new ScanOptions(
                 ExcludeCaches: ExcludeCaches,
                 IncludeRegistry: IncludeRegistry,
                 CustomPaths: _customPaths,
-                SelectedGameDrives: GetSelectedGameDrives());
+                SelectedGameDrives: GetSelectedGameDrives(),
+                TargetDriveContext: activeWinContext,
+                ScopedCustomPaths: _scopedCustomPaths);
 
             var progress = new Progress<string>(status =>
             {
@@ -293,6 +579,18 @@ public sealed class BackupViewModel : ObservableObject
                     var vm = new BackupCategoryNodeViewModel(cat, OnAnySelectionChanged);
                     vm.ApplyFilter(SearchText);
                     Categories.Add(vm);
+                    if (activeWinContext is not null && !cat.Name.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _contextCategoryCache[(activeWinContext.ContextId, cat.Name)] = vm;
+                    }
+                }
+
+                if (result.Warnings is { Count: > 0 })
+                {
+                    foreach (var warn in result.Warnings)
+                    {
+                        _shell.AppendLog(warn);
+                    }
                 }
 
                 OnAnySelectionChanged();
@@ -304,51 +602,71 @@ public sealed class BackupViewModel : ObservableObject
                     AuditSeverity.Success,
                     "Scanner",
                     ScanSummaryText));
+                RefreshDriveTabBadges(_shell.SelectedSection.Key);
                 _shell.RefreshSidebarBadges();
                 RefreshCommandStates();
+                NotifyActiveDriveContextVisualsChanged();
             });
         });
     }
 
     public async Task ScanSingleCategoryAsync(string categoryName)
     {
-        await _shell.ExecuteManagedOperationAsync($"Scanning {categoryName}", async token =>
+        var isGaming = categoryName.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase);
+        var targetContext = isGaming ? null : SelectedDriveContext?.Context;
+        var contextLabel = targetContext is not null ? $" on {targetContext.DriveLabel}" : string.Empty;
+
+        await _shell.ExecuteManagedOperationAsync($"Scanning {categoryName}{contextLabel}", async token =>
         {
             var options = new ScanOptions(
                 ExcludeCaches: ExcludeCaches,
                 IncludeRegistry: IncludeRegistry,
-                CustomPaths: _customPaths,
+                CustomPaths: isGaming ? _customPaths : null,
                 SelectedGameDrives: GetSelectedGameDrives(),
-                FilterCategory: categoryName);
+                FilterCategory: categoryName,
+                TargetDriveContext: targetContext,
+                ScopedCustomPaths: _scopedCustomPaths);
 
             var progress = new Progress<string>(status =>
             {
-                _shell.SetStatusPhase($"Scanning {categoryName}", status);
+                _shell.SetStatusPhase($"Scanning {categoryName}{contextLabel}", status);
             });
 
             var result = await _scanner.ScanSystemAsync(options, progress, token);
 
             _shell.RunOnUiThread(() =>
             {
-                var existing = FindCategory(categoryName);
                 var scannedCat = result.Categories.FirstOrDefault(c => c.Name.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
-
-                if (existing is not null)
+                BackupCategoryNodeViewModel? newVm = null;
+                if (scannedCat is not null)
                 {
-                    var idx = Categories.IndexOf(existing);
-                    Categories.RemoveAt(idx);
-                    if (scannedCat is not null)
-                    {
-                        var vm = new BackupCategoryNodeViewModel(scannedCat, OnAnySelectionChanged);
-                        vm.ApplyFilter(SearchText);
-                        Categories.Insert(idx, vm);
-                    }
+                    newVm = new BackupCategoryNodeViewModel(scannedCat, OnAnySelectionChanged);
+                    newVm.ApplyFilter(SearchText);
                 }
-                else if (scannedCat is not null)
+
+                if (targetContext is not null)
                 {
-                    var vm = new BackupCategoryNodeViewModel(scannedCat, OnAnySelectionChanged);
-                    vm.ApplyFilter(SearchText);
-                    Categories.Add(vm);
+                    if (newVm is not null)
+                    {
+                        _contextCategoryCache[(targetContext.ContextId, categoryName)] = newVm;
+                    }
+                    else
+                    {
+                        _contextCategoryCache.Remove((targetContext.ContextId, categoryName));
+                    }
+
+                    var missingPrompt = result.MissingFolders?.FirstOrDefault(m => m.Category.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
+                    _contextMissingPrompts[(targetContext.ContextId, categoryName)] = missingPrompt;
+                }
+
+                UpsertCategoryInCollection(categoryName, newVm);
+
+                if (result.Warnings is { Count: > 0 })
+                {
+                    foreach (var warn in result.Warnings)
+                    {
+                        _shell.AppendLog(warn);
+                    }
                 }
 
                 OnAnySelectionChanged();
@@ -356,15 +674,17 @@ public sealed class BackupViewModel : ObservableObject
                 var fileCount = scannedCat?.TotalFiles ?? 0;
                 var totalBytes = scannedCat?.TotalBytes ?? 0;
                 ScanSummaryText =
-                    $"{categoryName}: found {itemCount} item(s) • {fileCount:N0} files ({ByteSizeFormatter.Format(totalBytes)}).";
+                    $"{categoryName}{contextLabel}: found {itemCount} item(s) • {fileCount:N0} files ({ByteSizeFormatter.Format(totalBytes)}).";
 
                 _shell.AppendLog(new AuditLogEntry(
                     DateTimeOffset.UtcNow,
                     AuditSeverity.Success,
                     "Scanner",
                     ScanSummaryText));
+                RefreshDriveTabBadges(categoryName);
                 _shell.RefreshSidebarBadges();
                 RefreshCommandStates();
+                NotifyActiveDriveContextVisualsChanged();
             });
         });
     }
@@ -378,27 +698,126 @@ public sealed class BackupViewModel : ObservableObject
                 : $"Pin a Custom Folder into '{targetCategory}'"
         };
 
+        if (!string.IsNullOrWhiteSpace(targetCategory) &&
+            !targetCategory.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase) &&
+            SelectedDriveContext is not null &&
+            Directory.Exists(SelectedDriveContext.DriveRoot))
+        {
+            dialog.InitialDirectory = SelectedDriveContext.DriveRoot;
+        }
+
         if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FolderName))
         {
             return;
         }
 
-        if (!_customPaths.Contains(dialog.FolderName, StringComparer.OrdinalIgnoreCase))
-        {
-            _customPaths.Add(dialog.FolderName);
-        }
-
-        if (!string.IsNullOrWhiteSpace(targetCategory))
-        {
-            await ScanSingleCategoryAsync(targetCategory);
-        }
-        else
-        {
-            await ScanSystemAsync();
-        }
+        await PinPathDirectlyAsync(dialog.FolderName, targetCategory);
     }
 
     private Task AddCustomFolderAsync() => AddCustomFolderForCategoryAsync(null);
+
+    private async Task PointFolderForActiveCategoryAsync()
+    {
+        if (SelectedDriveContext is null)
+        {
+            return;
+        }
+
+        var category = _shell.SelectedSection.Key;
+        var tokenName = ResolvePrimaryTokenForCategory(category);
+        var friendlyName = ResolveFriendlyFolderLabel(category);
+
+        var dialog = new OpenFolderDialog
+        {
+            Title = $"Point to {friendlyName} folder on {SelectedDriveContext.DriveRoot}"
+        };
+
+        var currentResolved = GetResolvedFolderForCategory(category);
+        if (!string.IsNullOrWhiteSpace(currentResolved) && Directory.Exists(currentResolved))
+        {
+            dialog.InitialDirectory = currentResolved;
+        }
+        else if (Directory.Exists(SelectedDriveContext.DriveRoot))
+        {
+            dialog.InitialDirectory = SelectedDriveContext.DriveRoot;
+        }
+
+        if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FolderName))
+        {
+            return;
+        }
+
+        await AssignPointedFolderAndScanAsync(SelectedDriveContext, category, tokenName, dialog.FolderName);
+    }
+
+    private bool CanUseExplorerFolderForActiveCategory()
+    {
+        if (_shell.IsBusy || SelectedDriveContext is null)
+        {
+            return false;
+        }
+
+        var dir = _shell.FileExplorer.CurrentDirectory;
+        return !string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir);
+    }
+
+    private async Task UseExplorerFolderForActiveCategoryAsync()
+    {
+        if (SelectedDriveContext is null)
+        {
+            return;
+        }
+
+        var dir = _shell.FileExplorer.CurrentDirectory;
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            return;
+        }
+
+        var category = _shell.SelectedSection.Key;
+        var tokenName = ResolvePrimaryTokenForCategory(category);
+        await AssignPointedFolderAndScanAsync(SelectedDriveContext, category, tokenName, dir);
+    }
+
+    private async Task AssignPointedFolderAndScanAsync(
+        DriveTabOptionViewModel tab,
+        string category,
+        string tokenName,
+        string chosenFolderPath)
+    {
+        var normalized = PathTokenizer.NormalizePath(chosenFolderPath);
+
+        if (!_driveTokenOverrides.TryGetValue(tab.ContextId, out var map))
+        {
+            map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            _driveTokenOverrides[tab.ContextId] = map;
+        }
+        map[tokenName] = normalized;
+        SavePersistedDriveOverrides();
+
+        var updatedOverrides = new Dictionary<string, string>(map, StringComparer.OrdinalIgnoreCase);
+        tab.Context = tab.Context with { CustomTokenOverrides = updatedOverrides };
+        _contextMissingPrompts[(tab.ContextId, category)] = null;
+
+        _shell.AppendLog(new AuditLogEntry(
+            DateTimeOffset.UtcNow,
+            AuditSeverity.Info,
+            "DriveLocator",
+            $"Mapped {tokenName} on {tab.PillLabel} -> '{normalized}'.",
+            normalized));
+
+        NotifyActiveDriveContextVisualsChanged();
+        await ScanSingleCategoryAsync(category);
+    }
+
+    private void OpenActiveSourceInExplorer()
+    {
+        var path = GetResolvedFolderForCategory(_shell.SelectedSection.Key);
+        if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
+        {
+            _shell.FileExplorer.InspectTokenizedOrAbsolutePath(path);
+        }
+    }
 
     private void BrowseDestination()
     {
@@ -494,8 +913,225 @@ public sealed class BackupViewModel : ObservableObject
             return;
         }
 
-        var categoryDest = Path.Combine(DestinationPath, folderSlug);
-        await RunBackupInternalAsync(selectedItems, categoryDest, $"Backing up {categoryName}", exportApps: false);
+        var isGaming = categoryName.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase);
+        var sourceContext = isGaming ? null : SelectedDriveContext?.Context;
+
+        string categoryDest;
+        if (!isGaming && sourceContext is not null && (HasMultipleWindowsInstances || !sourceContext.IsActiveWindows))
+        {
+            var instanceFolder = WindowsInstallationDetector.BuildInstanceFolderName(sourceContext);
+            categoryDest = Path.Combine(DestinationPath, folderSlug, instanceFolder);
+        }
+        else
+        {
+            categoryDest = Path.Combine(DestinationPath, folderSlug);
+        }
+
+        var label = sourceContext is not null ? $"{categoryName} ({sourceContext.DriveLabel})" : categoryName;
+        await RunBackupInternalAsync(selectedItems, categoryDest, $"Backing up {label}", exportApps: false, sourceContext: sourceContext);
+    }
+
+    public async Task BackupAllWindowsInstancesForCategoryAsync(string categoryName, string folderSlug, bool combineAfter)
+    {
+        if (string.IsNullOrWhiteSpace(DestinationPath) || _detectedWindowsInstances.Count < 2)
+        {
+            return;
+        }
+
+        var winContexts = DriveContexts
+            .Where(d => d.IsWindowsInstance)
+            .Select(d => d.Context)
+            .ToList();
+
+        if (winContexts.Count < 2)
+        {
+            return;
+        }
+
+        var title = combineAfter
+            ? $"Backing Up & Combining {categoryName} ({winContexts.Count} Windows Instances)"
+            : $"Backing Up {categoryName} Across {winContexts.Count} Windows Instances";
+
+        await _shell.ExecuteManagedOperationAsync(title, async token =>
+        {
+            var createdSnapshotDirs = new List<string>();
+
+            foreach (var ctx in winContexts)
+            {
+                token.ThrowIfCancellationRequested();
+                _shell.SetStatusPhase("Multi-Windows Scan", $"Scanning {categoryName} on {ctx.DriveLabel}...");
+
+                var scanOptions = new ScanOptions(
+                    ExcludeCaches: ExcludeCaches,
+                    IncludeRegistry: IncludeRegistry && ctx.IsActiveWindows,
+                    FilterCategory: categoryName,
+                    TargetDriveContext: ctx,
+                    ScopedCustomPaths: _scopedCustomPaths,
+                    SelectedGameDrives: [ctx.DriveRoot]);
+
+                var scanResult = await _scanner.ScanSystemAsync(
+                    scanOptions,
+                    new Progress<string>(s => _shell.SetStatusPhase($"Scanning {ctx.DriveLabel}", s)),
+                    token);
+
+                var cat = scanResult.Categories.FirstOrDefault(c => c.Name.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
+                if (cat is null || cat.Items.Count == 0)
+                {
+                    _shell.AppendLog(new AuditLogEntry(
+                        DateTimeOffset.UtcNow,
+                        AuditSeverity.Info,
+                        "MultiWindows",
+                        $"No {categoryName} items found on {ctx.DriveLabel}; skipping."));
+                    continue;
+                }
+
+                // Populate cache so user can inspect each tab afterward
+                _shell.RunOnUiThread(() =>
+                {
+                    var nodeVm = new BackupCategoryNodeViewModel(cat, OnAnySelectionChanged);
+                    nodeVm.ApplyFilter(SearchText);
+                    _contextCategoryCache[(ctx.ContextId, categoryName)] = nodeVm;
+                });
+
+                var instanceFolder = WindowsInstallationDetector.BuildInstanceFolderName(ctx);
+                var instanceDest = Path.Combine(DestinationPath, folderSlug, instanceFolder);
+
+                var backupOptions = new BackupOptions(
+                    DestinationPath: instanceDest,
+                    SnapshotMode: SelectedSnapshotMode.Mode,
+                    Compression: UseZstdCompression ? CompressionKind.Zstd : CompressionKind.None,
+                    IncludeRegistry: IncludeRegistry && ctx.IsActiveWindows,
+                    ExportInstalledApps: false,
+                    VerifyIntegrityAfterBackup: VerifyIntegrity,
+                    SourceContext: ctx,
+                    DuplicateDestinationPolicy: SelectedCombinePolicy.Policy);
+
+                var engine = new BackupEngine(new PathTokenizer(ctx.EffectiveTokens));
+                var summary = await engine.RunBackupAsync(
+                    cat.Items.ToList(),
+                    backupOptions,
+                    _shell.CreateProgressReporter(),
+                    token);
+
+                createdSnapshotDirs.Add(summary.SnapshotDirectory);
+                _shell.AppendLog(new AuditLogEntry(
+                    DateTimeOffset.UtcNow,
+                    AuditSeverity.Success,
+                    "MultiWindows",
+                    $"Backed up {categoryName} from {ctx.DriveLabel}: {summary.TotalFilesBackedUp:N0} files -> {summary.SnapshotDirectory}",
+                    summary.SnapshotDirectory));
+            }
+
+            if (combineAfter && createdSnapshotDirs.Count >= 2)
+            {
+                var combinedOut = Path.Combine(DestinationPath, folderSlug, "Combined");
+                var mergeSummary = await BackupManagerService.MergeSnapshotsAsync(
+                    new SnapshotMergeOptions(
+                        SourceSnapshotDirectories: createdSnapshotDirs,
+                        OutputSnapshotDirectory: combinedOut,
+                        UseZstdCompression: UseZstdCompression,
+                        DeleteSourceSnapshotsAfterMerge: false,
+                        DuplicatePolicy: SelectedCombinePolicy.Policy,
+                        FilterCategories: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { categoryName }),
+                    new Progress<string>(msg => _shell.SetStatusPhase($"Combining {categoryName}", msg)),
+                    token);
+
+                _shell.RunOnUiThread(() =>
+                {
+                    _shell.Restore.SnapshotPath = mergeSummary.OutputSnapshotDirectory;
+                    var conflictNote = mergeSummary.RenamedConflictsKept > 0
+                        ? $", {mergeSummary.RenamedConflictsKept} differing duplicate(s) kept with source tag"
+                        : string.Empty;
+                    _shell.AppendLog(new AuditLogEntry(
+                        DateTimeOffset.UtcNow,
+                        AuditSeverity.Success,
+                        "Combine",
+                        $"Combined {mergeSummary.InputSnapshotsMerged} {categoryName} backups into '{mergeSummary.OutputSnapshotDirectory}': " +
+                        $"{mergeSummary.TotalUniqueFilesKept:N0} files ({ByteSizeFormatter.Format(mergeSummary.TotalUncompressedBytes)}), " +
+                        $"{mergeSummary.DuplicateFilesDeduplicated:N0} deduplicated{conflictNote}.",
+                        mergeSummary.OutputSnapshotDirectory));
+                });
+            }
+
+            _shell.RunOnUiThread(() =>
+            {
+                SyncNonGamingCategoriesFromActiveContext();
+                RefreshDriveTabBadges(categoryName);
+                _shell.RefreshSidebarBadges();
+                NotifyActiveDriveContextVisualsChanged();
+            });
+        });
+    }
+
+    public async Task CombineCategoryInstanceBackupsAsync(string categoryName, string folderSlug)
+    {
+        if (string.IsNullOrWhiteSpace(DestinationPath))
+        {
+            return;
+        }
+
+        var categoryRoot = Path.Combine(DestinationPath, folderSlug);
+        var combinedOut = Path.Combine(categoryRoot, "Combined");
+        var discovered = BackupManagerService.DiscoverSnapshots(categoryRoot, maxDepth: 2)
+            .Where(s => !PathTokenizer.NormalizePath(s.SnapshotDirectory)
+                .Equals(PathTokenizer.NormalizePath(combinedOut), StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (discovered.Count < 2)
+        {
+            MessageBox.Show(
+                $"Found {discovered.Count} per-instance backup(s) under:\n{categoryRoot}\n\n" +
+                $"Click 'Backup Each Windows' first (or click 'Backup & Combine into 1') to create separate backups for each Windows SSD and combine them.",
+                "Need 2+ Instance Backups to Combine",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        var confirm = MessageBox.Show(
+            $"Combine {discovered.Count} {categoryName} backup(s) into a single unified backup?\n\n" +
+            $"Sources:\n• " + string.Join("\n• ", discovered.Select(d => $"{d.SourceMachineSummary} ({d.FileCount:N0} files)")) +
+            $"\n\nOutput:\n{combinedOut}\n\n" +
+            $"Duplicate Policy: {SelectedCombinePolicy.Label}\n" +
+            "• Existing per-instance backups will remain untouched.",
+            $"Combine {categoryName} Backups",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        await _shell.ExecuteManagedOperationAsync($"Combining {categoryName} Backups", async token =>
+        {
+            var mergeSummary = await BackupManagerService.MergeSnapshotsAsync(
+                new SnapshotMergeOptions(
+                    SourceSnapshotDirectories: discovered.Select(d => d.SnapshotDirectory).ToList(),
+                    OutputSnapshotDirectory: combinedOut,
+                    UseZstdCompression: UseZstdCompression,
+                    DeleteSourceSnapshotsAfterMerge: false,
+                    DuplicatePolicy: SelectedCombinePolicy.Policy,
+                    FilterCategories: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { categoryName }),
+                new Progress<string>(msg => _shell.SetStatusPhase($"Combining {categoryName}", msg)),
+                token);
+
+            _shell.RunOnUiThread(() =>
+            {
+                _shell.Restore.SnapshotPath = mergeSummary.OutputSnapshotDirectory;
+                var conflictNote = mergeSummary.RenamedConflictsKept > 0
+                    ? $", {mergeSummary.RenamedConflictsKept} differing conflict(s) preserved with source tag"
+                    : string.Empty;
+                _shell.AppendLog(new AuditLogEntry(
+                    DateTimeOffset.UtcNow,
+                    AuditSeverity.Success,
+                    "Combine",
+                    $"Combined {mergeSummary.InputSnapshotsMerged} {categoryName} backups into '{mergeSummary.OutputSnapshotDirectory}': " +
+                    $"{mergeSummary.TotalUniqueFilesKept:N0} files ({ByteSizeFormatter.Format(mergeSummary.TotalUncompressedBytes)}), " +
+                    $"{mergeSummary.DuplicateFilesDeduplicated:N0} deduplicated{conflictNote}.",
+                    mergeSummary.OutputSnapshotDirectory));
+            });
+        });
     }
 
     private async Task StartBackupAsync()
@@ -506,14 +1142,16 @@ public sealed class BackupViewModel : ObservableObject
             return;
         }
 
-        await RunBackupInternalAsync(selectedItems, DestinationPath, "Running Full Backup", exportApps: ExportInstalledApps);
+        var activeWinContext = DriveContexts.FirstOrDefault(d => d.IsActiveWindows)?.Context;
+        await RunBackupInternalAsync(selectedItems, DestinationPath, "Running Full Backup", exportApps: ExportInstalledApps, sourceContext: activeWinContext);
     }
 
     private async Task RunBackupInternalAsync(
         List<DiscoveredItem> selectedItems,
         string targetDestination,
         string operationTitle,
-        bool exportApps)
+        bool exportApps,
+        SourceDriveContext? sourceContext = null)
     {
         var normalizedDest = PathTokenizer.NormalizePath(targetDestination);
         if (selectedItems.SelectMany(i => i.Files).Any(f =>
@@ -531,13 +1169,19 @@ public sealed class BackupViewModel : ObservableObject
             DestinationPath: targetDestination,
             SnapshotMode: SelectedSnapshotMode.Mode,
             Compression: UseZstdCompression ? CompressionKind.Zstd : CompressionKind.None,
-            IncludeRegistry: IncludeRegistry,
-            ExportInstalledApps: exportApps,
-            VerifyIntegrityAfterBackup: VerifyIntegrity);
+            IncludeRegistry: IncludeRegistry && (sourceContext?.IsActiveWindows ?? true),
+            ExportInstalledApps: exportApps && (sourceContext?.IsActiveWindows ?? true),
+            VerifyIntegrityAfterBackup: VerifyIntegrity,
+            SourceContext: sourceContext,
+            DuplicateDestinationPolicy: SelectedCombinePolicy.Policy);
 
         await _shell.ExecuteManagedOperationAsync(operationTitle, async token =>
         {
-            var summary = await _backupEngine.RunBackupAsync(
+            var engine = sourceContext is not null
+                ? new BackupEngine(new PathTokenizer(sourceContext.EffectiveTokens))
+                : _backupEngine;
+
+            var summary = await engine.RunBackupAsync(
                 selectedItems,
                 options,
                 _shell.CreateProgressReporter(),
@@ -548,6 +1192,168 @@ public sealed class BackupViewModel : ObservableObject
                 _shell.Restore.SnapshotPath = summary.SnapshotDirectory;
             });
         });
+    }
+
+    private void SyncNonGamingCategoriesFromActiveContext()
+    {
+        if (SelectedDriveContext is null)
+        {
+            return;
+        }
+
+        foreach (var catName in new[] { CategoryMapper.Software, CategoryMapper.Downloads, CategoryMapper.Profile, CategoryMapper.UserData })
+        {
+            _contextCategoryCache.TryGetValue((SelectedDriveContext.ContextId, catName), out var cached);
+            UpsertCategoryInCollection(catName, cached);
+        }
+
+        OnAnySelectionChanged();
+        _shell.RefreshSidebarBadges();
+    }
+
+    private void UpsertCategoryInCollection(string categoryName, BackupCategoryNodeViewModel? newVm)
+    {
+        var existing = Categories.FirstOrDefault(c => c.Name.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            var idx = Categories.IndexOf(existing);
+            Categories.RemoveAt(idx);
+            if (newVm is not null)
+            {
+                Categories.Insert(idx, newVm);
+            }
+        }
+        else if (newVm is not null)
+        {
+            Categories.Add(newVm);
+        }
+    }
+
+    private void NotifyActiveDriveContextVisualsChanged()
+    {
+        UseExplorerFolderAsTargetCommand.RaiseCanExecuteChanged();
+        OpenActiveSourceInExplorerCommand.RaiseCanExecuteChanged();
+        PointMissingFolderCommand.RaiseCanExecuteChanged();
+        _shell.RefreshActiveCategoryCommands();
+    }
+
+    private static MissingFolderPrompt? ProbeMissingFolderForContext(SourceDriveContext context, string categoryName)
+    {
+        var tokenizer = new PathTokenizer(context.EffectiveTokens);
+        if (categoryName.Equals(CategoryMapper.Downloads, StringComparison.OrdinalIgnoreCase))
+        {
+            if (tokenizer.TryDetokenize("%DOWNLOADS%", out var dl) && Directory.Exists(dl))
+            {
+                return null;
+            }
+
+            var checkedSummary = context.Kind == DriveContextKind.DataDrive
+                ? $"Checked {context.DriveRoot}Downloads and {context.DriveRoot}Users\\*\\Downloads."
+                : $"Expected Downloads folder not found on {context.DriveLabel}.";
+
+            return new MissingFolderPrompt(
+                Category: CategoryMapper.Downloads,
+                TokenName: "%DOWNLOADS%",
+                DisplayName: "Downloads",
+                DriveRoot: context.DriveRoot,
+                CheckedPathsSummary: checkedSummary);
+        }
+
+        if (categoryName.Equals(CategoryMapper.Profile, StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var tok in new[] { "%DOCUMENTS%", "%DESKTOP%", "%PICTURES%", "%VIDEOS%", "%SAVEDGAMES%" })
+            {
+                if (tokenizer.TryDetokenize(tok, out var path) && Directory.Exists(path))
+                {
+                    return null;
+                }
+            }
+
+            return new MissingFolderPrompt(
+                Category: CategoryMapper.Profile,
+                TokenName: "%DOCUMENTS%",
+                DisplayName: "Documents / Profile Folder",
+                DriveRoot: context.DriveRoot,
+                CheckedPathsSummary: $"No standard Documents, Desktop, Pictures, Videos, or Saved Games folders found on {context.DriveRoot}.");
+        }
+
+        if (categoryName.Equals(CategoryMapper.Software, StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var tok in new[] { "%APPDATA%", "%LOCALAPPDATA%", "%LOCALLOW%" })
+            {
+                if (tokenizer.TryDetokenize(tok, out var path) && Directory.Exists(path))
+                {
+                    return null;
+                }
+            }
+
+            return new MissingFolderPrompt(
+                Category: CategoryMapper.Software,
+                TokenName: "%APPDATA%",
+                DisplayName: "AppData / Software Configs",
+                DriveRoot: context.DriveRoot,
+                CheckedPathsSummary: $"No Windows AppData folder found on {context.DriveRoot}. Point to a portable apps or AppData folder if stored on this disk.");
+        }
+
+        return null;
+    }
+
+    private static string ResolvePrimaryTokenForCategory(string categoryName) =>
+        CategoryMapper.Normalize(categoryName) switch
+        {
+            CategoryMapper.Downloads => "%DOWNLOADS%",
+            CategoryMapper.Profile => "%DOCUMENTS%",
+            CategoryMapper.Software => "%APPDATA%",
+            _ => "%DOWNLOADS%"
+        };
+
+    private static string ResolveFriendlyFolderLabel(string categoryName) =>
+        CategoryMapper.Normalize(categoryName) switch
+        {
+            CategoryMapper.Downloads => "Downloads",
+            CategoryMapper.Profile => "Documents / Profile",
+            CategoryMapper.Software => "AppData / Software Configs",
+            _ => categoryName
+        };
+
+    private void LoadPersistedDriveOverrides()
+    {
+        try
+        {
+            var cfg = AppSettingsService.Load();
+            if (cfg.DriveTokenOverrides is not null)
+            {
+                foreach (var (ctxId, map) in cfg.DriveTokenOverrides)
+                {
+                    if (map is not null)
+                    {
+                        _driveTokenOverrides[ctxId] = new Dictionary<string, string>(map, StringComparer.OrdinalIgnoreCase);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Ignore settings read errors
+        }
+    }
+
+    private void SavePersistedDriveOverrides()
+    {
+        try
+        {
+            var cfg = AppSettingsService.Load();
+            var copy = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (ctxId, map) in _driveTokenOverrides)
+            {
+                copy[ctxId] = new Dictionary<string, string>(map, StringComparer.OrdinalIgnoreCase);
+            }
+            AppSettingsService.Save(cfg with { DriveTokenOverrides = copy });
+        }
+        catch
+        {
+            // Ignore settings write errors
+        }
     }
 
     private static string SuggestDefaultBackupDrivePath()

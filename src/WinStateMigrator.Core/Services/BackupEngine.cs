@@ -58,14 +58,18 @@ public sealed class BackupEngine
         var compressionModeStr = options.Compression == CompressionKind.Zstd ? "zstd" : "none";
         var useZstd = options.Compression == CompressionKind.Zstd;
 
-        // Deduplicate files across selected items
-        var allFiles = selectedItems
+        // Deduplicate files by SourceAbsolutePath, then resolve any TokenizedDestination collisions
+        // (e.g., when backing up game saves across both C: active Windows and E: secondary Windows).
+        var rawFiles = selectedItems
             .SelectMany(i => i.Files)
             .GroupBy(f => f.SourceAbsolutePath, StringComparer.OrdinalIgnoreCase)
             .Select(g => g.First())
             .ToList();
 
-        var allRegistryTargets = options.IncludeRegistry
+        var allFiles = ResolveSameRunDestinationCollisions(rawFiles, options.DuplicateDestinationPolicy);
+
+        var isActiveOs = options.SourceContext?.IsActiveWindows ?? true;
+        var allRegistryTargets = (options.IncludeRegistry && isActiveOs)
             ? selectedItems.SelectMany(i => i.RegistryTargets).ToList()
             : [];
 
@@ -167,7 +171,8 @@ public sealed class BackupEngine
                             RelativeArchivePath = relArchivePath,
                             Category = file.Category,
                             SignatureId = file.SignatureId,
-                            RepathEligible = file.RepathEligible
+                            RepathEligible = file.RepathEligible,
+                            SourceInstanceId = file.SourceInstanceId ?? prevEntry.SourceInstanceId
                         });
 
                         ReportFileProgress(progress, "Backing Up (Incremental Reuse)", file.TokenizedDestination,
@@ -177,33 +182,28 @@ public sealed class BackupEngine
                 }
 
                 // Stream source file -> SHA-256 + Raw/Zstd archive file
+                // Includes automatic VSS retry when direct open succeeds (FileShare.ReadWrite)
+                // but streaming ReadAsync hits a byte-range lock (e.g. LevelDB/SQLite LockFileEx).
                 try
                 {
                     var (sourceStream, usedVss) = fileReader.OpenForBackupRead(file.SourceAbsolutePath);
-                    long actualSourceBytes = 0;
+                    long actualSourceBytes;
                     string sha256Hex;
 
-                    await using (sourceStream)
+                    try
                     {
-                        Directory.CreateDirectory(Path.GetDirectoryName(destArchiveFullPath)!);
-                        var tempOutPath = destArchiveFullPath + ".part";
-
-                        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                        await using (var rawOutStream = new FileStream(tempOutPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+                        await using (sourceStream)
                         {
-                            if (useZstd)
-                            {
-                                await using var zstdStream = new CompressionStream(rawOutStream, level: 3, leaveOpen: true);
-                                actualSourceBytes = await PumpAndHashAsync(sourceStream, zstdStream, hasher, cancellationToken);
-                            }
-                            else
-                            {
-                                actualSourceBytes = await PumpAndHashAsync(sourceStream, rawOutStream, hasher, cancellationToken);
-                            }
+                            (actualSourceBytes, sha256Hex) = await CopyAndHashToArchiveAsync(
+                                sourceStream, destArchiveFullPath, useZstd, cancellationToken);
                         }
-
-                        File.Move(tempOutPath, destArchiveFullPath, overwrite: true);
-                        sha256Hex = Convert.ToHexStringLower(hasher.GetHashAndReset());
+                    }
+                    catch (IOException readEx) when (!usedVss)
+                    {
+                        await using var vssStream = fileReader.OpenFromVssFallback(file.SourceAbsolutePath, readEx);
+                        usedVss = true;
+                        (actualSourceBytes, sha256Hex) = await CopyAndHashToArchiveAsync(
+                            vssStream, destArchiveFullPath, useZstd, cancellationToken);
                     }
 
                     var archiveFileInfo = new FileInfo(destArchiveFullPath);
@@ -235,7 +235,8 @@ public sealed class BackupEngine
                         LastWriteUtc: currentLastWriteUtc,
                         Sha256: sha256Hex,
                         UsedVss: usedVss,
-                        RepathEligible: file.RepathEligible));
+                        RepathEligible: file.RepathEligible,
+                        SourceInstanceId: file.SourceInstanceId ?? options.SourceContext?.ContextId));
 
                     processedUncompressedBytes += actualSourceBytes;
                     processedFiles++;
@@ -325,9 +326,9 @@ public sealed class BackupEngine
             exportedRegistryKeys = regMap.Values.ToList();
         }
 
-        // Export Installed Software Inventory (winget / scoop / choco / Uninstall registry)
+        // Export Installed Software Inventory (only for active Windows OS; skip on offline/secondary drives)
         string? installedAppsRelPath = null;
-        if (options.ExportInstalledApps)
+        if (options.ExportInstalledApps && isActiveOs)
         {
             cancellationToken.ThrowIfCancellationRequested();
             LogAudit(AuditSeverity.Info, "Inventory", "Capturing installed software inventory (winget / scoop / choco / Win32 apps)...");
@@ -346,15 +347,25 @@ public sealed class BackupEngine
             File.Copy(manifestPath, Path.Combine(snapshotDir, "manifest.prev.json"), overwrite: true);
         }
 
+        var sourceTokens = options.SourceContext is not null
+            ? new Dictionary<string, string>(options.SourceContext.EffectiveTokens, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(_tokenizer.Tokens, StringComparer.OrdinalIgnoreCase);
+
+        var sourceMachine = new SourceMachineInfo(
+            MachineName: Environment.MachineName,
+            UserName: options.SourceContext?.UserName ?? Environment.UserName,
+            OsVersion: Environment.OSVersion.VersionString,
+            Tokens: sourceTokens,
+            InstanceId: options.SourceContext?.ContextId,
+            InstanceLabel: options.SourceContext?.DriveLabel,
+            DriveRoot: options.SourceContext?.DriveRoot ?? Path.GetPathRoot(Environment.SystemDirectory),
+            IsActiveWindows: isActiveOs);
+
         var manifest = new BackupManifest(
             SchemaVersion: BackupManifest.CurrentSchemaVersion,
             SnapshotId: snapshotId,
             CreatedUtc: DateTimeOffset.UtcNow,
-            SourceMachine: new SourceMachineInfo(
-                MachineName: Environment.MachineName,
-                UserName: Environment.UserName,
-                OsVersion: Environment.OSVersion.VersionString,
-                Tokens: new Dictionary<string, string>(_tokenizer.Tokens, StringComparer.OrdinalIgnoreCase)),
+            SourceMachine: sourceMachine,
             Compression: compressionModeStr,
             InstalledAppsFile: installedAppsRelPath,
             Files: manifestFiles,
@@ -589,6 +600,96 @@ public sealed class BackupEngine
         {
             // Ignore prune failure
         }
+    }
+
+    private static async Task<(long ActualBytes, string Sha256Hex)> CopyAndHashToArchiveAsync(
+        Stream sourceStream,
+        string destArchiveFullPath,
+        bool useZstd,
+        CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(destArchiveFullPath)!);
+        var tempOutPath = destArchiveFullPath + ".part";
+        var moved = false;
+
+        try
+        {
+            long actualSourceBytes;
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            await using (var rawOutStream = new FileStream(tempOutPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+            {
+                if (useZstd)
+                {
+                    await using var zstdStream = new CompressionStream(rawOutStream, level: 3, leaveOpen: true);
+                    actualSourceBytes = await PumpAndHashAsync(sourceStream, zstdStream, hasher, cancellationToken);
+                }
+                else
+                {
+                    actualSourceBytes = await PumpAndHashAsync(sourceStream, rawOutStream, hasher, cancellationToken);
+                }
+            }
+
+            File.Move(tempOutPath, destArchiveFullPath, overwrite: true);
+            moved = true;
+            return (actualSourceBytes, Convert.ToHexStringLower(hasher.GetHashAndReset()));
+        }
+        finally
+        {
+            if (!moved && File.Exists(tempOutPath))
+            {
+                try { File.Delete(tempOutPath); } catch { /* ignore cleanup error */ }
+            }
+        }
+    }
+
+    private static List<DiscoveredFileEntry> ResolveSameRunDestinationCollisions(
+        List<DiscoveredFileEntry> files,
+        MergeDuplicatePolicy policy)
+    {
+        var byDest = new Dictionary<string, DiscoveredFileEntry>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<DiscoveredFileEntry>(files.Count);
+
+        foreach (var file in files)
+        {
+            if (!byDest.TryGetValue(file.TokenizedDestination, out var existing))
+            {
+                byDest[file.TokenizedDestination] = file;
+                continue;
+            }
+
+            if (policy == MergeDuplicatePolicy.KeepLatestOnly)
+            {
+                if (file.LastWriteUtc > existing.LastWriteUtc)
+                {
+                    byDest[file.TokenizedDestination] = file;
+                }
+            }
+            else
+            {
+                var (newer, older) = file.LastWriteUtc >= existing.LastWriteUtc
+                    ? (file, existing)
+                    : (existing, file);
+                byDest[file.TokenizedDestination] = newer;
+
+                var tag = BackupManagerService.SanitizeCollisionTag(
+                    older.SourceInstanceId ?? Path.GetPathRoot(older.SourceAbsolutePath)?.TrimEnd('\\', ':') ?? "other");
+                var candidate = BackupManagerService.AppendFilenameSuffix(older.TokenizedDestination, $" (from {tag})");
+                var counter = 2;
+                while (byDest.ContainsKey(candidate))
+                {
+                    candidate = BackupManagerService.AppendFilenameSuffix(older.TokenizedDestination, $" (from {tag}_{counter++})");
+                }
+
+                byDest[candidate] = older with
+                {
+                    TokenizedDestination = candidate,
+                    RelativeArchivePath = PathTokenizer.ToArchiveRelativePath(candidate, zstdCompressed: false)
+                };
+            }
+        }
+
+        result.AddRange(byDest.Values);
+        return result;
     }
 
     private static async Task<long> PumpAndHashAsync(

@@ -65,6 +65,22 @@ public sealed class SmartRestoreEngine
         }
     }
 
+    private static IReadOnlyList<IReadOnlyDictionary<string, string>> BuildSourceTokenSets(BackupManifest manifest)
+    {
+        var sets = new List<IReadOnlyDictionary<string, string>> { manifest.SourceMachine.Tokens };
+        if (manifest.MergedSources is { Count: > 0 })
+        {
+            foreach (var src in manifest.MergedSources)
+            {
+                if (src.Tokens is { Count: > 0 })
+                {
+                    sets.Add(src.Tokens);
+                }
+            }
+        }
+        return sets;
+    }
+
     public static string GetItemGroupKey(string? signatureId, string category) =>
         !string.IsNullOrWhiteSpace(signatureId) ? $"sig:{signatureId}" : $"cat:{category}";
 
@@ -172,8 +188,9 @@ public sealed class SmartRestoreEngine
         var sigById = signatureDb.Signatures.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
         var filterEngine = new GlobFilterEngine(signatureDb.GlobalIgnore);
         var targetTokenizer = new PathTokenizer(options.CustomTargetTokens);
+        var allSourceTokenSets = BuildSourceTokenSets(manifest);
         var repather = options.EnableFileRepathing
-            ? new ContentRepather(manifest.SourceMachine.Tokens, targetTokenizer.Tokens)
+            ? new ContentRepather(allSourceTokenSets, targetTokenizer.Tokens)
             : null;
 
         var fileActions = new List<DryRunFileItem>();
@@ -286,7 +303,7 @@ public sealed class SmartRestoreEngine
             }
         }
 
-        var regRepather = new ContentRepather(manifest.SourceMachine.Tokens, targetTokenizer.Tokens);
+        var regRepather = new ContentRepather(allSourceTokenSets, targetTokenizer.Tokens);
         var regActions = options.IncludeRegistry
             ? _registryService.PreviewImport(selectedRegKeys, regRepather)
             : [];
@@ -323,7 +340,7 @@ public sealed class SmartRestoreEngine
 
         var plan = BuildDryRunPlan(manifest, options, signatureDb);
         var targetTokenizer = new PathTokenizer(options.CustomTargetTokens);
-        var repather = new ContentRepather(manifest.SourceMachine.Tokens, targetTokenizer.Tokens);
+        var repather = new ContentRepather(BuildSourceTokenSets(manifest), targetTokenizer.Tokens);
         var isZstd = string.Equals(manifest.Compression, "zstd", StringComparison.OrdinalIgnoreCase);
 
         var totalFiles = plan.FileActions.Count;
