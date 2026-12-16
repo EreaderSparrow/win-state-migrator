@@ -16,6 +16,7 @@ public partial class FileExplorerControl : UserControl
     private bool _marqueeCandidate;
     private bool _isMarqueeDragging;
     private bool _marqueeStartedOnEmptyGutter;
+    private bool _suppressListBoxDragExtend;
     private Point _marqueeStartPoint;
     private HashSet<FileEntryViewModel> _marqueeInitialSelection = [];
 
@@ -700,9 +701,22 @@ public partial class FileExplorerControl : UserControl
         }
 
         _marqueeStartPoint = e.GetPosition(ExplorerListHostGrid);
+        _marqueeStartedOnEmptyGutter = !IsInsideControlType<ListBoxItem>(e.OriginalSource as DependencyObject);
+
+        if (!_marqueeStartedOnEmptyGutter)
+        {
+            // Clicked directly on a file/folder row: let ListBox select ONLY that clicked row cleanly,
+            // and suppress WPF ListBox's built-in mouse-move drag-extension so tiny mouse micro-movements
+            // while clicking NEVER accidentally select the row above or below!
+            _marqueeCandidate = false;
+            _isMarqueeDragging = false;
+            _suppressListBoxDragExtend = true;
+            return;
+        }
+
+        _suppressListBoxDragExtend = false;
         _marqueeCandidate = true;
         _isMarqueeDragging = false;
-        _marqueeStartedOnEmptyGutter = !IsInsideControlType<ListBoxItem>(e.OriginalSource as DependencyObject);
 
         var ctrlHeld = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         _marqueeInitialSelection = ctrlHeld
@@ -712,6 +726,19 @@ public partial class FileExplorerControl : UserControl
 
     private void ExplorerList_PreviewMouseMove(object sender, MouseEventArgs e)
     {
+        if (_suppressListBoxDragExtend)
+        {
+            if (e.LeftButton == MouseButtonState.Pressed)
+            {
+                // Swallow mouse-move while left button is held on a clicked row so WPF Extended-mode
+                // ListBox never extends selection to an adjacent row on a 2px click twitch!
+                e.Handled = true;
+                return;
+            }
+
+            _suppressListBoxDragExtend = false;
+        }
+
         if (!_marqueeCandidate) return;
         if (e.LeftButton != MouseButtonState.Pressed)
         {
@@ -794,6 +821,7 @@ public partial class FileExplorerControl : UserControl
         _marqueeCandidate = false;
         _isMarqueeDragging = false;
         _marqueeStartedOnEmptyGutter = false;
+        _suppressListBoxDragExtend = false;
         _marqueeInitialSelection.Clear();
         MarqueeRect.Visibility = Visibility.Collapsed;
     }

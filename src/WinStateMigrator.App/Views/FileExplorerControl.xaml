@@ -318,83 +318,96 @@
                     </DockPanel>
                 </Border>
 
-                <Border Visibility="{Binding HasSelection, Converter={StaticResource BoolToVis}}"
-                        Background="#192234"
+                <!-- Fixed single-row height prevents the file list below from shifting under the mouse cursor on click! -->
+                <Border Background="#192234"
                         BorderBrush="#2E4A7A"
                         BorderThickness="1"
                         CornerRadius="6"
-                        Padding="8,5"
+                        Height="38"
+                        Padding="8,0"
                         Margin="0,0,0,8">
-                <DockPanel LastChildFill="True">
-                    <TextBlock DockPanel.Dock="Left"
-                               Text="{Binding SelectionSummaryText}"
-                               Foreground="#93C5FD"
-                               FontFamily="Cascadia Mono, Consolas"
-                               FontSize="11"
-                               FontWeight="SemiBold"
-                               VerticalAlignment="Center"
-                               Margin="0,0,10,0" />
-                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="Rename" Command="{Binding BeginRenameCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Rename selected item (F2)" />
-                        <Button Content="Copy" Command="{Binding CopyEntriesCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Copy to clipboard (Ctrl+C)" />
-                        <Button Content="Cut" Command="{Binding CutEntriesCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Cut to clipboard (Ctrl+X)" />
-                        <Button Content="Duplicate" Command="{Binding DuplicateEntriesCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Duplicate in current directory (Ctrl+D)" />
-                        <Button Content="Move To..." Command="{Binding MoveToCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Move selected item(s) to another folder" />
-                        <Button Content="Copy Paths" Command="{Binding CopyPathCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Copy full path(s) to clipboard" />
-                        <Button Content="Zip (.zip)" Command="{Binding CompressZipCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Compress selected item(s) into a .zip archive (with options)" />
-                        <Button Content="7-Zip (.7z)" Command="{Binding CompressSevenZipCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Compress selected item(s) into a .7z / .tar.zst archive (with options)" />
-                        <Button Content="Browse Archive"
-                                Command="{Binding BrowseArchiveCommand}"
-                                Visibility="{Binding CanBrowseSingleArchive, Converter={StaticResource BoolToVis}}"
-                                Style="{StaticResource BulkActionBtnStyle}"
-                                Background="#24324D"
-                                BorderBrush="#3B82F6"
-                                Foreground="#93C5FD"
-                                ToolTip="Open archive contents in Explorer without extracting (or double-click)" />
-                        <Button Content="{Binding ExtractHereLabel}"
-                                Command="{Binding ExtractArchiveCommand}"
-                                Visibility="{Binding CanExtractSelected, Converter={StaticResource BoolToVis}}"
-                                Style="{StaticResource BulkActionBtnStyle}"
-                                Background="#1E3A2F"
-                                BorderBrush="#10B981"
-                                Foreground="#6EE7B7"
-                                ToolTip="Extract 1 or multiple selected archives merged directly into this folder" />
-                        <Button Content="Extract Subfolders"
-                                Command="{Binding ExtractArchiveSubfoldersCommand}"
-                                Visibility="{Binding CanTestArchives, Converter={StaticResource BoolToVis}}"
-                                Style="{StaticResource BulkActionBtnStyle}"
-                                Background="#1E3A2F"
-                                BorderBrush="#10B981"
-                                Foreground="#6EE7B7"
-                                ToolTip="Extract each selected archive into its own named subfolder" />
-                        <Button Content="Extract To..."
-                                Command="{Binding ExtractArchiveToCommand}"
-                                Visibility="{Binding CanExtractSelected, Converter={StaticResource BoolToVis}}"
-                                Style="{StaticResource BulkActionBtnStyle}"
-                                Background="#1E3A2F"
-                                BorderBrush="#10B981"
-                                Foreground="#6EE7B7"
-                                ToolTip="Pick destination folder with WAOM Folder Picker (Merge or Subfolders)" />
-                        <Button Content="Test CRC"
-                                Command="{Binding TestArchivesCommand}"
-                                Visibility="{Binding CanTestArchives, Converter={StaticResource BoolToVis}}"
-                                Style="{StaticResource BulkActionBtnStyle}"
-                                Background="#2A2640"
-                                BorderBrush="#8B5CF6"
-                                Foreground="#C4B5FD"
-                                ToolTip="Verify archive CRC/SHA integrity with zero disk writes" />
-                        <Button Content="Properties" Command="{Binding PropertiesCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Inspect detailed properties &amp; attributes (Alt+Enter)" />
-                        <Button Content="Delete (Recycle Bin)"
-                                Command="{Binding DeleteToRecycleBinCommand}"
-                                Style="{StaticResource BulkActionBtnStyle}"
-                                Background="#3B1D24"
-                                BorderBrush="#991B1B"
-                                Foreground="#FCA5A5"
-                                ToolTip="Move selected item(s) to Windows Recycle Bin (Del)" />
-                        <Button Content="✕ Clear" Command="{Binding ClearSelectionCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Clear selection (Esc)" />
-                    </WrapPanel>
-                </DockPanel>
-            </Border>
+                    <Grid VerticalAlignment="Center">
+                        <TextBlock Text="Tip: Click any item to select, Ctrl+Click to multi-select, or click &amp; drag from the outer padding to box-select."
+                                   Visibility="{Binding HasSelection, Converter={StaticResource InverseBoolToVis}}"
+                                   Foreground="#6B7280"
+                                   FontFamily="Cascadia Mono, Consolas"
+                                   FontSize="11"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                        <DockPanel Visibility="{Binding HasSelection, Converter={StaticResource BoolToVis}}" LastChildFill="True" VerticalAlignment="Center">
+                            <TextBlock DockPanel.Dock="Left"
+                                       Text="{Binding SelectionSummaryText}"
+                                       Foreground="#93C5FD"
+                                       FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,10,0" />
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="Rename" Command="{Binding BeginRenameCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Rename selected item (F2)" />
+                                    <Button Content="Copy" Command="{Binding CopyEntriesCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Copy to clipboard (Ctrl+C)" />
+                                    <Button Content="Cut" Command="{Binding CutEntriesCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Cut to clipboard (Ctrl+X)" />
+                                    <Button Content="Duplicate" Command="{Binding DuplicateEntriesCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Duplicate in current directory (Ctrl+D)" />
+                                    <Button Content="Move To..." Command="{Binding MoveToCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Move selected item(s) to another folder" />
+                                    <Button Content="Copy To..." Command="{Binding CopyToCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Copy selected item(s) to another folder" />
+                                    <Button Content="Copy Paths" Command="{Binding CopyPathCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Copy full path(s) to clipboard" />
+                                    <Button Content="Zip (.zip)" Command="{Binding CompressZipCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Compress selected item(s) into a .zip archive (with options)" />
+                                    <Button Content="7-Zip (.7z)" Command="{Binding CompressSevenZipCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Compress selected item(s) into a .7z / .tar.zst archive (with options)" />
+                                    <Button Content="Browse Archive"
+                                            Command="{Binding BrowseArchiveCommand}"
+                                            Visibility="{Binding CanBrowseSingleArchive, Converter={StaticResource BoolToVis}}"
+                                            Style="{StaticResource BulkActionBtnStyle}"
+                                            Background="#24324D"
+                                            BorderBrush="#3B82F6"
+                                            Foreground="#93C5FD"
+                                            ToolTip="Open archive contents in Explorer without extracting (or double-click)" />
+                                    <Button Content="{Binding ExtractHereLabel}"
+                                            Command="{Binding ExtractArchiveCommand}"
+                                            Visibility="{Binding CanExtractSelected, Converter={StaticResource BoolToVis}}"
+                                            Style="{StaticResource BulkActionBtnStyle}"
+                                            Background="#1E3A2F"
+                                            BorderBrush="#10B981"
+                                            Foreground="#6EE7B7"
+                                            ToolTip="Extract 1 or multiple selected archives merged directly into this folder" />
+                                    <Button Content="Extract Subfolders"
+                                            Command="{Binding ExtractArchiveSubfoldersCommand}"
+                                            Visibility="{Binding CanTestArchives, Converter={StaticResource BoolToVis}}"
+                                            Style="{StaticResource BulkActionBtnStyle}"
+                                            Background="#1E3A2F"
+                                            BorderBrush="#10B981"
+                                            Foreground="#6EE7B7"
+                                            ToolTip="Extract each selected archive into its own named subfolder" />
+                                    <Button Content="Extract To..."
+                                            Command="{Binding ExtractArchiveToCommand}"
+                                            Visibility="{Binding CanExtractSelected, Converter={StaticResource BoolToVis}}"
+                                            Style="{StaticResource BulkActionBtnStyle}"
+                                            Background="#1E3A2F"
+                                            BorderBrush="#10B981"
+                                            Foreground="#6EE7B7"
+                                            ToolTip="Pick destination folder with WAOM Folder Picker (Merge or Subfolders)" />
+                                    <Button Content="Test CRC"
+                                            Command="{Binding TestArchivesCommand}"
+                                            Visibility="{Binding CanTestArchives, Converter={StaticResource BoolToVis}}"
+                                            Style="{StaticResource BulkActionBtnStyle}"
+                                            Background="#2A2640"
+                                            BorderBrush="#8B5CF6"
+                                            Foreground="#C4B5FD"
+                                            ToolTip="Verify archive CRC/SHA integrity with zero disk writes" />
+                                    <Button Content="Properties" Command="{Binding PropertiesCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Inspect detailed properties &amp; attributes (Alt+Enter)" />
+                                    <Button Content="Delete (Recycle Bin)"
+                                            Command="{Binding DeleteToRecycleBinCommand}"
+                                            Style="{StaticResource BulkActionBtnStyle}"
+                                            Background="#3B1D24"
+                                            BorderBrush="#991B1B"
+                                            Foreground="#FCA5A5"
+                                            ToolTip="Move selected item(s) to Windows Recycle Bin (Del)" />
+                                    <Button Content="✕ Clear" Command="{Binding ClearSelectionCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Clear selection (Esc)" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Grid>
+                </Border>
             </StackPanel>
 
             <!-- ROW 4: Multi-View Entry List (Compact ls -la | Detailed | Tiles) with 4-side drag-select padding & marquee box -->

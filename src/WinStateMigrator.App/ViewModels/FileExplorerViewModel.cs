@@ -2340,21 +2340,23 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         }
 
         FileOperationBatchResult? result = null;
+        var opKind = isMove ? "Move" : "Copy";
+        var opTitle = isMove ? $"Moving {sources.Count} item(s)" : $"Copying {sources.Count} item(s)";
 
         using (SuppressWatcherScope())
         {
-            await RunExplorerOperationAsync(
-                isMove ? $"Moving {sources.Count} item(s)" : $"Copying {sources.Count} item(s)",
-                async (progress, ct) =>
-                {
-                    result = await FileManagementService.CopyOrMoveEntriesAsync(
-                        sources,
-                        targetDir,
-                        isMove,
-                        collision.Value,
-                        progress,
-                        ct);
-                });
+            result = await RunFileTransferWithLivePopupAsync(
+                operationKind: opKind,
+                operationTitle: opTitle,
+                initialSubtitle: $"Destination: {targetDir}",
+                outputFolder: targetDir,
+                work: (progress, ct) => FileManagementService.CopyOrMoveEntriesAsync(
+                    sources,
+                    targetDir,
+                    isMove,
+                    collision.Value,
+                    progress,
+                    ct));
         }
 
         if (result is null)
@@ -2375,22 +2377,12 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             _shell.AppendLog(new AuditLogEntry(
                 DateTimeOffset.UtcNow,
                 AuditSeverity.Success,
-                isMove ? "Move" : "Copy",
+                opKind,
                 $"{(isMove ? "Moved" : "Copied")} {result.SucceededCount} item(s) into '{targetDir}'.",
                 targetDir), echoToTerminal: false);
         }
 
         await ReconcileCurrentDirectoryAsync(result.CreatedOrUpdatedPaths);
-
-        if (result.Errors.Count > 0)
-        {
-            MessageBox.Show(
-                GetOwnerWindow(),
-                string.Join(Environment.NewLine, result.Errors.Take(5)),
-                isMove ? "Move Warning" : "Copy Warning",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-        }
     }
 
     private async Task DuplicateSelectedAsync()
@@ -2406,12 +2398,12 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
         using (SuppressWatcherScope())
         {
-            await RunExplorerOperationAsync(
-                $"Duplicating {paths.Count} item(s)",
-                async (_, ct) =>
-                {
-                    result = await FileManagementService.DuplicateEntriesAsync(paths, ct);
-                });
+            result = await RunFileTransferWithLivePopupAsync(
+                operationKind: "Duplicate",
+                operationTitle: $"Duplicating {paths.Count} item(s)",
+                initialSubtitle: $"Folder: {CurrentDirectory}",
+                outputFolder: CurrentDirectory,
+                work: (_, ct) => FileManagementService.DuplicateEntriesAsync(paths, ct));
         }
 
         if (result is null)
@@ -2431,16 +2423,6 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         }
 
         await ReconcileCurrentDirectoryAsync(result.CreatedOrUpdatedPaths);
-
-        if (result.Errors.Count > 0)
-        {
-            MessageBox.Show(
-                GetOwnerWindow(),
-                string.Join(Environment.NewLine, result.Errors.Take(5)),
-                "Duplicate Warning",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-        }
     }
 
     private async Task TransferSelectedToFolderAsync(bool isMove)
@@ -2473,21 +2455,23 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         }
 
         FileOperationBatchResult? result = null;
+        var opKind = isMove ? "Move" : "Copy";
+        var opTitle = isMove ? $"Moving {paths.Count} item(s)" : $"Copying {paths.Count} item(s)";
 
         using (SuppressWatcherScope())
         {
-            await RunExplorerOperationAsync(
-                isMove ? $"Moving {paths.Count} item(s)" : $"Copying {paths.Count} item(s)",
-                async (progress, ct) =>
-                {
-                    result = await FileManagementService.CopyOrMoveEntriesAsync(
-                        paths,
-                        destDir,
-                        isMove,
-                        collision.Value,
-                        progress,
-                        ct);
-                });
+            result = await RunFileTransferWithLivePopupAsync(
+                operationKind: opKind,
+                operationTitle: opTitle,
+                initialSubtitle: $"Destination: {destDir}",
+                outputFolder: destDir,
+                work: (progress, ct) => FileManagementService.CopyOrMoveEntriesAsync(
+                    paths,
+                    destDir,
+                    isMove,
+                    collision.Value,
+                    progress,
+                    ct));
         }
 
         if (result is null)
@@ -2501,7 +2485,7 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             _shell.AppendLog(new AuditLogEntry(
                 DateTimeOffset.UtcNow,
                 AuditSeverity.Success,
-                isMove ? "Move" : "Copy",
+                opKind,
                 $"{(isMove ? "Moved" : "Copied")} {result.SucceededCount} item(s) to '{destDir}'.",
                 destDir), echoToTerminal: false);
         }
@@ -2510,16 +2494,104 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             string.Equals(Path.TrimEndingDirectorySeparator(destDir), Path.TrimEndingDirectorySeparator(CurrentDirectory), StringComparison.OrdinalIgnoreCase)
                 ? result.CreatedOrUpdatedPaths
                 : null);
+    }
 
-        if (result.Errors.Count > 0)
+    private async Task<FileOperationBatchResult?> RunFileTransferWithLivePopupAsync(
+        string operationKind,
+        string operationTitle,
+        string initialSubtitle,
+        string outputFolder,
+        Func<IProgress<OperationProgress>, CancellationToken, Task<FileOperationBatchResult>> work)
+    {
+        using var localCts = new CancellationTokenSource();
+        var sw = Stopwatch.StartNew();
+        OperationReportWindow? popup = null;
+        long lastReportedBytes = 0;
+
+        _shell.RunOnUiThread(() =>
         {
-            MessageBox.Show(
-                GetOwnerWindow(),
-                string.Join(Environment.NewLine, result.Errors.Take(5)),
-                isMove ? "Move Warning" : "Copy Warning",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+            popup = new OperationReportWindow(
+                operationTitle,
+                initialSubtitle,
+                onCancelRequested: () =>
+                {
+                    try { localCts.Cancel(); } catch { }
+                    if (_shell.CancelOperationCommand.CanExecute(null))
+                    {
+                        _shell.CancelOperationCommand.Execute(null);
+                    }
+                });
+            var owner = GetOwnerWindow();
+            if (owner is not null && owner.IsLoaded) popup.Owner = owner;
+            popup.Show();
+        });
+
+        FileOperationBatchResult? result = null;
+        var cancelled = false;
+        Exception? fatal = null;
+
+        try
+        {
+            await RunExplorerOperationAsync(
+                operationTitle,
+                async (shellProgress, shellCt) =>
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(localCts.Token, shellCt);
+                    var combinedProgress = new Progress<OperationProgress>(p =>
+                    {
+                        if (p.ProcessedBytes > lastReportedBytes)
+                        {
+                            Interlocked.Exchange(ref lastReportedBytes, p.ProcessedBytes);
+                        }
+                        shellProgress?.Report(p);
+                        _shell.RunOnUiThread(() => popup?.UpdateLiveProgress(p));
+                    });
+                    result = await work(combinedProgress, linked.Token);
+                });
         }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+        }
+        catch (Exception ex)
+        {
+            fatal = ex;
+        }
+
+        sw.Stop();
+
+        _shell.RunOnUiThread(() =>
+        {
+            if (popup is null) return;
+            if (cancelled || localCts.IsCancellationRequested)
+            {
+                popup.TransitionToCancelledOrError(operationTitle, $"{operationTitle} was cancelled by user.", isCancelled: true);
+            }
+            else if (fatal is not null)
+            {
+                popup.TransitionToCancelledOrError(operationTitle, fatal.Message, isCancelled: false);
+            }
+            else if (result is not null)
+            {
+                var report = OperationReportFactory.FromFileTransferResult(
+                    operationKind,
+                    operationTitle,
+                    result.SucceededCount,
+                    result.SkippedCount,
+                    result.FailedCount,
+                    Interlocked.Read(ref lastReportedBytes),
+                    result.Errors,
+                    outputFolder,
+                    sw.Elapsed);
+                popup.TransitionToFinalReport(report);
+            }
+            else
+            {
+                popup.Close();
+            }
+        });
+
+        return result;
     }
 
     // ─── Archive Compress, Browse, Test & Multi-Archive Extract (Wave 5) ─────

@@ -567,6 +567,92 @@ public static class OperationReportFactory
             AiTroubleshootingPrompt: aiPrompt);
     }
 
+    public static OperationReportData FromFileTransferResult(
+        string operationKind,
+        string operationTitle,
+        int succeededCount,
+        int skippedCount,
+        int failedCount,
+        long totalBytesTransferred,
+        IReadOnlyList<string> errors,
+        string outputFolder,
+        TimeSpan elapsed)
+    {
+        var issues = errors
+            .Select(e => new OperationReportIssue("ERROR", operationKind, e, null))
+            .ToList();
+
+        var outcome = failedCount > 0 || errors.Count > 0
+            ? OperationOutcomeKind.Failed
+            : skippedCount > 0
+                ? OperationOutcomeKind.PassedWithWarnings
+                : OperationOutcomeKind.AllPassed;
+
+        var badge = outcome switch
+        {
+            OperationOutcomeKind.AllPassed => $"{operationKind.ToUpperInvariant()} COMPLETE",
+            OperationOutcomeKind.PassedWithWarnings => "COMPLETED WITH SKIPS",
+            _ => $"{operationKind.ToUpperInvariant()} ERRORS"
+        };
+
+        var headline = outcome switch
+        {
+            OperationOutcomeKind.AllPassed =>
+                $"{operationKind} completed cleanly: {succeededCount:N0} item(s) transferred.",
+            OperationOutcomeKind.PassedWithWarnings =>
+                $"{operationKind} completed: {succeededCount:N0} transferred, {skippedCount:N0} skipped.",
+            _ =>
+                $"{operationKind} finished with {failedCount:N0} error(s) — review details below."
+        };
+
+        var avgMbPerSec = elapsed.TotalSeconds > 0.05 && totalBytesTransferred > 0
+            ? $"{(totalBytesTransferred / (1024.0 * 1024.0)) / elapsed.TotalSeconds:F1} MB/s"
+            : "Instant";
+
+        var qaSummary = totalBytesTransferred > 0
+            ? $"Transferred {ByteSizeFormatter.Format(totalBytesTransferred)} ({succeededCount:N0} item(s), {skippedCount:N0} skipped, {failedCount:N0} failed) at {avgMbPerSec}."
+            : $"Processed {succeededCount:N0} item(s) ({skippedCount:N0} skipped, {failedCount:N0} failed) into '{outputFolder}'.";
+
+        var metrics = new List<OperationReportMetric>
+        {
+            new("Succeeded", $"{succeededCount:N0} item(s)", "#34D399"),
+            new("Skipped / Failed", $"{skippedCount:N0} skipped • {failedCount:N0} err", failedCount > 0 ? "#F87171" : "#93C5FD"),
+            new("Data Transferred", totalBytesTransferred > 0 ? ByteSizeFormatter.Format(totalBytesTransferred) : "Metadata / Move", "#A78BFA"),
+            new("Average Speed", avgMbPerSec, "#22D3EE"),
+            new("Elapsed Time", FormatElapsed(elapsed), "#60A5FA"),
+            new("Destination", Path.GetFileName(outputFolder.TrimEnd('\\', '/')) is { Length: > 0 } leaf ? leaf : outputFolder, "#93C5FD")
+        };
+
+        var highlights = new List<string>
+        {
+            $"Destination folder: {outputFolder}",
+            "Press Ctrl+Z in File Explorer to undo this transfer if needed."
+        };
+
+        var aiPrompt = BuildAiPrompt(
+            operationKind: operationKind,
+            operationTitle: operationTitle,
+            outcome: outcome,
+            qaSummary: qaSummary,
+            outputDir: outputFolder,
+            logPath: null,
+            metrics: metrics,
+            issues: issues);
+
+        return new OperationReportData(
+            WindowTitle: $"{operationKind} Report — {operationTitle}",
+            BadgeText: badge,
+            Headline: headline,
+            QaSummaryLine: qaSummary,
+            Outcome: outcome,
+            Metrics: metrics,
+            Highlights: highlights,
+            Issues: issues,
+            OutputDirectoryPath: outputFolder,
+            LogFilePath: null,
+            AiTroubleshootingPrompt: aiPrompt);
+    }
+
     private static string BuildAiPrompt(
         string operationKind,
         string operationTitle,

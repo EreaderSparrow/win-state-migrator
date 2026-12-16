@@ -547,22 +547,80 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
         }
 
         var paths = selected.Select(s => s.FullPath).ToList();
-        await _shell.ExecuteManagedOperationAsync($"{verb}ing {selected.Count} file(s)", async token =>
+        var expectedTotalBytes = selected.Sum(s => Math.Max(0L, s.SizeBytes));
+        var opTitle = $"{verb}ing {selected.Count} file(s)";
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var localCts = new CancellationTokenSource();
+        Views.OperationReportWindow? popup = null;
+
+        _shell.RunOnUiThread(() =>
         {
-            var progress = new Progress<FileTransferProgress>(p =>
+            popup = new Views.OperationReportWindow(
+                opTitle,
+                $"Destination: {DestinationFolder}",
+                onCancelRequested: () =>
+                {
+                    try { localCts.Cancel(); } catch { }
+                    if (_shell.CancelOperationCommand.CanExecute(null))
+                    {
+                        _shell.CancelOperationCommand.Execute(null);
+                    }
+                });
+            if (Application.Current?.MainWindow is { IsLoaded: true } owner) popup.Owner = owner;
+            popup.Show();
+        });
+
+        FileTransferSummary? summary = null;
+        var cancelled = false;
+        Exception? fatal = null;
+
+        try
+        {
+            await _shell.ExecuteManagedOperationAsync(opTitle, async token =>
             {
-                _shell.SetStatusPhase($"{verb}ing ({p.CompletedCount}/{p.TotalCount})", p.CurrentFile);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(localCts.Token, token);
+                var progress = new Progress<FileTransferProgress>(p =>
+                {
+                    _shell.SetStatusPhase($"{verb}ing ({p.CompletedCount}/{p.TotalCount})", p.CurrentFile);
+                    var speed = sw.Elapsed.TotalSeconds > 0.05
+                        ? (p.BytesTransferred / (1024.0 * 1024.0)) / sw.Elapsed.TotalSeconds
+                        : 0;
+                    var opProg = new OperationProgress(
+                        Phase: $"{verb}ing Files",
+                        CurrentItem: p.CurrentFile,
+                        ProcessedFiles: p.CompletedCount,
+                        TotalFiles: Math.Max(1, p.TotalCount),
+                        ProcessedBytes: p.BytesTransferred,
+                        TotalBytes: Math.Max(expectedTotalBytes, p.BytesTransferred),
+                        ThroughputMegabytesPerSec: speed,
+                        VssFilesRead: 0,
+                        SkippedLockedFiles: 0);
+                    _shell.RunOnUiThread(() => popup?.UpdateLiveProgress(opProg));
+                });
+
+                summary = await AdvancedSearchService.MoveOrCopyFilesAsync(
+                    paths,
+                    DestinationFolder,
+                    moveFiles: move,
+                    overwriteExisting: false,
+                    progress: progress,
+                    cancellationToken: linked.Token);
             });
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+        }
+        catch (Exception ex)
+        {
+            fatal = ex;
+        }
 
-            var summary = await AdvancedSearchService.MoveOrCopyFilesAsync(
-                paths,
-                DestinationFolder,
-                moveFiles: move,
-                overwriteExisting: false,
-                progress: progress,
-                cancellationToken: token);
+        sw.Stop();
 
-            _shell.RunOnUiThread(() =>
+        _shell.RunOnUiThread(() =>
+        {
+            if (summary is not null)
             {
                 if (move)
                 {
@@ -584,16 +642,35 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
                     "FileMover",
                     msg,
                     DestinationFolder));
+            }
 
-                if (summary.Errors.Count > 0)
-                {
-                    MessageBox.Show(
-                        string.Join(Environment.NewLine, summary.Errors.Take(5)),
-                        $"{verb} Warning",
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Warning);
-                }
-            });
+            if (popup is null) return;
+            if (cancelled || localCts.IsCancellationRequested)
+            {
+                popup.TransitionToCancelledOrError(opTitle, $"{opTitle} was cancelled by user.", isCancelled: true);
+            }
+            else if (fatal is not null)
+            {
+                popup.TransitionToCancelledOrError(opTitle, fatal.Message, isCancelled: false);
+            }
+            else if (summary is not null)
+            {
+                var report = OperationReportFactory.FromFileTransferResult(
+                    verb,
+                    opTitle,
+                    summary.SucceededCount,
+                    summary.SkippedCount,
+                    summary.FailedCount,
+                    summary.TotalBytesTransferred,
+                    summary.Errors,
+                    DestinationFolder,
+                    sw.Elapsed);
+                popup.TransitionToFinalReport(report);
+            }
+            else
+            {
+                popup.Close();
+            }
         });
     }
 
