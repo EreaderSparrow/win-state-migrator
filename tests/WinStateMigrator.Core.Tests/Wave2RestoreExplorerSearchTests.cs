@@ -36,8 +36,8 @@ public sealed class Wave2RestoreExplorerSearchTests : IDisposable
         var fi = new FileInfo(srcFile);
 
         var item = new DiscoveredItem(
-            "cfg:1", "config", CategoryMapper.Profile, DiscoverySourceKind.ProfileFolder, null, tok, true,
-            [new DiscoveredFileEntry(srcFile, tok, PathTokenizer.ToArchiveRelativePath(tok), CategoryMapper.Profile, null, fi.Length, new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero), false)],
+            "cfg:1", "config", CategoryMapper.Documents, DiscoverySourceKind.ProfileFolder, null, tok, true,
+            [new DiscoveredFileEntry(srcFile, tok, PathTokenizer.ToArchiveRelativePath(tok), CategoryMapper.Documents, null, fi.Length, new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero), false)],
             []);
 
         var backupEngine = new BackupEngine(srcTokenizer);

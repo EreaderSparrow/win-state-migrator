@@ -47,11 +47,13 @@ public sealed class BackupManagerViewModel : ObservableObject
     public static IReadOnlyList<string> CategoryFilterOptions { get; } =
     [
         "All Categories",
-        CategoryMapper.Downloads,
         CategoryMapper.Gaming,
         CategoryMapper.Software,
-        CategoryMapper.Profile,
-        CategoryMapper.UserData
+        CategoryMapper.Downloads,
+        CategoryMapper.Documents,
+        CategoryMapper.Desktop,
+        CategoryMapper.Pictures,
+        CategoryMapper.Videos
     ];
 
     private readonly MainViewModel _shell;

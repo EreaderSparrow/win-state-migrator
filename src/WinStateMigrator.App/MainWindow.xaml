@@ -4,7 +4,7 @@
         xmlns:vm="clr-namespace:WinStateMigrator.App.ViewModels"
         xmlns:views="clr-namespace:WinStateMigrator.App.Views"
         Title="WAOM — Windows All-In-One Maintenance"
-        Icon="pack://application:,,,/Assets/WinStateMigrator.ico"
+        Icon="pack://application:,,,/WAOM;component/Assets/WinStateMigrator.ico"
         Height="840"
         Width="1360"
         MinHeight="660"
@@ -116,6 +116,72 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <Style x:Key="CategoryGridColumnHeaderStyle" TargetType="DataGridColumnHeader">
+            <Setter Property="Background" Value="#1B202C" />
+            <Setter Property="Foreground" Value="#9CA3AF" />
+            <Setter Property="BorderBrush" Value="#2B3242" />
+            <Setter Property="BorderThickness" Value="0,0,1,1" />
+            <Setter Property="Padding" Value="8,7" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="ToolTip" Value="Click to sort ascending / descending" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="DataGridColumnHeader">
+                        <Grid>
+                            <Border x:Name="HeaderBd"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    Padding="{TemplateBinding Padding}">
+                                <StackPanel Orientation="Horizontal"
+                                            HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                            VerticalAlignment="Center">
+                                    <ContentPresenter VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SortGlyph"
+                                               Text=""
+                                               Foreground="#60A5FA"
+                                               FontSize="10"
+                                               FontWeight="Bold"
+                                               Margin="5,0,0,0"
+                                               VerticalAlignment="Center"
+                                               Visibility="Collapsed" />
+                                </StackPanel>
+                            </Border>
+                            <Thumb x:Name="PART_LeftHeaderGripper"
+                                   HorizontalAlignment="Left"
+                                   Width="4"
+                                   Cursor="SizeWE"
+                                   Opacity="0" />
+                            <Thumb x:Name="PART_RightHeaderGripper"
+                                   HorizontalAlignment="Right"
+                                   Width="4"
+                                   Cursor="SizeWE"
+                                   Opacity="0" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="HeaderBd" Property="Background" Value="#242C3D" />
+                                <Setter Property="Foreground" Value="#E5E7EB" />
+                            </Trigger>
+                            <Trigger Property="SortDirection" Value="Ascending">
+                                <Setter TargetName="SortGlyph" Property="Text" Value="▲" />
+                                <Setter TargetName="SortGlyph" Property="Visibility" Value="Visible" />
+                                <Setter Property="Foreground" Value="#93C5FD" />
+                            </Trigger>
+                            <Trigger Property="SortDirection" Value="Descending">
+                                <Setter TargetName="SortGlyph" Property="Text" Value="▼" />
+                                <Setter TargetName="SortGlyph" Property="Visibility" Value="Visible" />
+                                <Setter Property="Foreground" Value="#93C5FD" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid>
@@ -150,7 +216,7 @@
                                        FontWeight="Bold"
                                        Foreground="#F9FAFB" />
                             <Border Background="#263B82F6" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v2.5.0" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
+                                <TextBlock Text="v2.5.2" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Windows All-In-One Maintenance"
@@ -444,7 +510,7 @@
                             </Grid>
                         </Border>
 
-                        <!-- Per-Drive / Windows-Instance Tab Bar (Shown for Software, Downloads, Profile, User Data) -->
+                        <!-- Per-Drive / Windows-Instance Tab Bar (Shown for Software, Downloads, Documents, Desktop, Pictures, Videos) -->
                         <Border Style="{StaticResource CardBorderStyle}"
                                 Padding="12,9"
                                 Margin="0,0,0,10"
@@ -718,7 +784,7 @@
                                                    FontWeight="Medium"
                                                    Foreground="#D1D5DB"
                                                    HorizontalAlignment="Center" />
-                                        <TextBlock Text="Click the Scan button above to discover saves, configs, and settings."
+                                        <TextBlock Text="Click the Scan button above to list all files &amp; folders here (or discover saves &amp; configs)."
                                                    FontSize="12.5"
                                                    Foreground="{StaticResource MutedTextBrush}"
                                                    HorizontalAlignment="Center"
@@ -768,77 +834,210 @@
                                         </StackPanel>
                                     </Border>
 
-                                    <!-- Discovered Items List (click any card to browse its directory) -->
-                                    <ScrollViewer VerticalScrollBarVisibility="Auto"
-                                                  Visibility="{Binding HasActiveBackupItems, Converter={StaticResource BoolToVis}}">
-                                        <ItemsControl ItemsSource="{Binding ActiveBackupCategory.Items}">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate DataType="{x:Type vm:BackupItemNodeViewModel}">
-                                                    <Border Background="#222733"
-                                                            BorderBrush="#2E3545"
-                                                            BorderThickness="1"
-                                                            CornerRadius="7"
-                                                            Padding="12,10"
-                                                            Margin="4,3"
-                                                            Cursor="Hand"
-                                                            MouseLeftButtonUp="BackupItemCard_MouseLeftButtonUp"
-                                                            Visibility="{Binding IsVisible, Converter={StaticResource BoolToVis}}">
-                                                        <Grid>
+                                    <!-- Discovered Items Table (Sortable Columns: Select, Name, Size, Date, Files; Click = Highlight on Right, Double-Click = Open) -->
+                                    <DataGrid x:Name="CategoryItemsDataGrid"
+                                              ItemsSource="{Binding ActiveBackupCategory.VisibleItems}"
+                                              Visibility="{Binding HasActiveBackupItems, Converter={StaticResource BoolToVis}}"
+                                              AutoGenerateColumns="False"
+                                              IsReadOnly="True"
+                                              CanUserAddRows="False"
+                                              CanUserDeleteRows="False"
+                                              CanUserReorderColumns="False"
+                                              CanUserResizeRows="False"
+                                              CanUserSortColumns="True"
+                                              SelectionMode="Single"
+                                              SelectionUnit="FullRow"
+                                              HeadersVisibility="Column"
+                                              GridLinesVisibility="Horizontal"
+                                              HorizontalGridLinesBrush="#232938"
+                                              Background="#161A23"
+                                              RowBackground="#1A1F2B"
+                                              AlternatingRowBackground="#1E2432"
+                                              BorderThickness="0"
+                                              RowHeight="34"
+                                              Sorting="CategoryItemsDataGrid_Sorting"
+                                              PreviewKeyDown="CategoryItemsDataGrid_PreviewKeyDown"
+                                              VirtualizingStackPanel.IsVirtualizing="True"
+                                              VirtualizingStackPanel.VirtualizationMode="Recycling">
+                                        <DataGrid.ColumnHeaderStyle>
+                                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource CategoryGridColumnHeaderStyle}" />
+                                        </DataGrid.ColumnHeaderStyle>
+
+                                        <DataGrid.RowStyle>
+                                            <Style TargetType="DataGridRow">
+                                                <Setter Property="Cursor" Value="Hand" />
+                                                <Setter Property="ToolTip" Value="{Binding FullTooltip}" />
+                                                <Setter Property="BorderThickness" Value="0" />
+                                                <EventSetter Event="PreviewMouseLeftButtonDown" Handler="CategoryItemRow_PreviewMouseLeftButtonDown" />
+                                                <Style.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter Property="Background" Value="#242B3B" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter Property="Background" Value="#24324D" />
+                                                        <Setter Property="Foreground" Value="#FFFFFF" />
+                                                    </Trigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </DataGrid.RowStyle>
+
+                                        <DataGrid.CellStyle>
+                                            <Style TargetType="DataGridCell">
+                                                <Setter Property="BorderThickness" Value="0" />
+                                                <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                                                <Setter Property="Background" Value="Transparent" />
+                                                <Setter Property="VerticalAlignment" Value="Stretch" />
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="DataGridCell">
+                                                            <Border Background="{TemplateBinding Background}" Padding="6,0">
+                                                                <ContentPresenter VerticalAlignment="Center" />
+                                                            </Border>
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </DataGrid.CellStyle>
+
+                                        <DataGrid.Columns>
+                                            <DataGridTemplateColumn Header="Sel"
+                                                                    Width="46"
+                                                                    CanUserResize="False"
+                                                                    SortMemberPath="Selected">
+                                                <DataGridTemplateColumn.HeaderStyle>
+                                                    <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource CategoryGridColumnHeaderStyle}">
+                                                        <Setter Property="HorizontalContentAlignment" Value="Center" />
+                                                    </Style>
+                                                </DataGridTemplateColumn.HeaderStyle>
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate DataType="{x:Type vm:BackupItemNodeViewModel}">
+                                                        <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                  HorizontalAlignment="Center"
+                                                                  VerticalAlignment="Center"
+                                                                  Cursor="Hand"
+                                                                  ToolTip="Select or deselect this item for backup" />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+
+                                            <DataGridTemplateColumn Header="Name"
+                                                                    Width="*"
+                                                                    MinWidth="150"
+                                                                    SortMemberPath="Name">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate DataType="{x:Type vm:BackupItemNodeViewModel}">
+                                                        <Grid VerticalAlignment="Center">
                                                             <Grid.ColumnDefinitions>
                                                                 <ColumnDefinition Width="Auto" />
                                                                 <ColumnDefinition Width="*" />
                                                                 <ColumnDefinition Width="Auto" />
                                                             </Grid.ColumnDefinitions>
 
-                                                            <CheckBox Grid.Column="0"
-                                                                      IsChecked="{Binding IsChecked}"
-                                                                      VerticalAlignment="Center"
-                                                                      Margin="0,0,12,0" />
-
-                                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                                <TextBlock Text="{Binding DisplayName}"
-                                                                           FontSize="13.5"
-                                                                           FontWeight="SemiBold"
-                                                                           Foreground="#F3F4F6"
-                                                                           TextTrimming="CharacterEllipsis" />
-                                                                <TextBlock Text="{Binding TokenizedPath}"
+                                                            <Border Grid.Column="0"
+                                                                    Background="#252C3B"
+                                                                    CornerRadius="4"
+                                                                    Padding="5,1"
+                                                                    Margin="0,0,8,0"
+                                                                    MinWidth="38"
+                                                                    VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding TypeBadge}"
                                                                            FontFamily="Cascadia Mono, Consolas"
-                                                                           FontSize="11"
-                                                                           Foreground="{StaticResource MutedTextBrush}"
-                                                                           TextTrimming="CharacterEllipsis"
-                                                                           Margin="0,2,0,0" />
-                                                            </StackPanel>
+                                                                           FontSize="9.5"
+                                                                           FontWeight="SemiBold"
+                                                                           Foreground="{Binding NameColorHex}"
+                                                                           HorizontalAlignment="Center" />
+                                                            </Border>
 
-                                                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                            <TextBlock Grid.Column="1"
+                                                                       Text="{Binding DisplayName}"
+                                                                       FontSize="12.5"
+                                                                       FontWeight="SemiBold"
+                                                                       Foreground="{Binding NameColorHex}"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       VerticalAlignment="Center" />
+
+                                                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
                                                                 <Border Background="#3B2B14"
                                                                         BorderBrush="#F59E0B"
                                                                         BorderThickness="1"
                                                                         CornerRadius="4"
-                                                                        Padding="6,1"
-                                                                        Margin="0,0,8,0"
-                                                                        VerticalAlignment="Center"
+                                                                        Padding="5,0"
+                                                                        Margin="0,0,4,0"
                                                                         ToolTip="{Binding TruncationWarning}"
                                                                         Visibility="{Binding IsTruncated, Converter={StaticResource BoolToVis}}">
-                                                                    <TextBlock Text="Capped" FontSize="10.5" FontWeight="SemiBold" Foreground="#FDE68A" />
+                                                                    <TextBlock Text="Capped" FontSize="9.5" FontWeight="SemiBold" Foreground="#FDE68A" />
                                                                 </Border>
-                                                                <TextBlock Text="{Binding FileCountText}"
-                                                                           Foreground="{StaticResource MutedTextBrush}"
-                                                                           FontSize="11.5"
-                                                                           VerticalAlignment="Center"
-                                                                           Margin="0,0,8,0" />
-                                                                <Border Style="{StaticResource PillBorderStyle}">
-                                                                    <TextBlock Text="{Binding FormattedSize}"
-                                                                               FontSize="11.5"
-                                                                               FontWeight="SemiBold"
-                                                                               Foreground="{StaticResource AccentTextBrush}" />
+                                                                <Border Background="#1F2937"
+                                                                        BorderBrush="#374151"
+                                                                        BorderThickness="1"
+                                                                        CornerRadius="4"
+                                                                        Padding="5,0"
+                                                                        ToolTip="{Binding RegistryText}"
+                                                                        Visibility="{Binding HasRegistry, Converter={StaticResource BoolToVis}}">
+                                                                    <TextBlock Text="REG" FontSize="9.5" FontWeight="SemiBold" Foreground="#A78BFA" />
                                                                 </Border>
                                                             </StackPanel>
                                                         </Grid>
-                                                    </Border>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-                                    </ScrollViewer>
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+
+                                            <DataGridTemplateColumn Header="Size"
+                                                                    Width="88"
+                                                                    SortMemberPath="Size">
+                                                <DataGridTemplateColumn.HeaderStyle>
+                                                    <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource CategoryGridColumnHeaderStyle}">
+                                                        <Setter Property="HorizontalContentAlignment" Value="Right" />
+                                                    </Style>
+                                                </DataGridTemplateColumn.HeaderStyle>
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate DataType="{x:Type vm:BackupItemNodeViewModel}">
+                                                        <TextBlock Text="{Binding FormattedSize}"
+                                                                   FontFamily="Cascadia Mono, Consolas"
+                                                                   FontSize="11.5"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource AccentTextBrush}"
+                                                                   HorizontalAlignment="Right"
+                                                                   VerticalAlignment="Center" />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+
+                                            <DataGridTemplateColumn Header="Date"
+                                                                    Width="124"
+                                                                    SortMemberPath="Date">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate DataType="{x:Type vm:BackupItemNodeViewModel}">
+                                                        <TextBlock Text="{Binding ModifiedText}"
+                                                                   FontFamily="Cascadia Mono, Consolas"
+                                                                   FontSize="11"
+                                                                   Foreground="#CBD5E1"
+                                                                   VerticalAlignment="Center" />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+
+                                            <DataGridTemplateColumn Header="Files"
+                                                                    Width="64"
+                                                                    SortMemberPath="Files">
+                                                <DataGridTemplateColumn.HeaderStyle>
+                                                    <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource CategoryGridColumnHeaderStyle}">
+                                                        <Setter Property="HorizontalContentAlignment" Value="Right" />
+                                                    </Style>
+                                                </DataGridTemplateColumn.HeaderStyle>
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate DataType="{x:Type vm:BackupItemNodeViewModel}">
+                                                        <TextBlock Text="{Binding FileCountNumberText}"
+                                                                   FontFamily="Cascadia Mono, Consolas"
+                                                                   FontSize="11.5"
+                                                                   Foreground="{StaticResource MutedTextBrush}"
+                                                                   HorizontalAlignment="Right"
+                                                                   VerticalAlignment="Center" />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
                                 </Grid>
                             </Border>
 
@@ -1543,6 +1742,10 @@
                             </ItemsControl>
                             <Button Content="~ Home" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%USERPROFILE%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="8,0,6,0" />
                             <Button Content="Downloads" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%DOWNLOADS%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" />
+                            <Button Content="Documents" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%DOCUMENTS%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" />
+                            <Button Content="Desktop" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%DESKTOP%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" />
+                            <Button Content="Pictures" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%PICTURES%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" />
+                            <Button Content="Videos" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%VIDEOS%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" />
                             <Button Content="%APPDATA%" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%APPDATA%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" />
                             <Button Content="%SAVEDGAMES%" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%SAVEDGAMES%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" Margin="0,0,6,0" />
                             <Button Content="%PUBLICDOCUMENTS%" Command="{Binding FileExplorer.NavigateToPathCommand}" CommandParameter="%PUBLICDOCUMENTS%" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="9,4" />

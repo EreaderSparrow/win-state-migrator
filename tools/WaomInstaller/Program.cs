@@ -17,7 +17,7 @@ public static class Program
 {
     private const string UninstallRegKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WAOM";
     private const string AppDisplayName = "WAOM — Windows All-In-One Maintenance";
-    private const string AppVersion = "2.5.0";
+    private const string AppVersion = "2.5.2";
     private const string StartupTaskName = "WinStateMigrator_AutoStart";
 
     [STAThread]

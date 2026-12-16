@@ -120,7 +120,7 @@ public sealed class SmartRestoreEngine
 
         foreach (var file in manifest.Files)
         {
-            var normalizedCat = CategoryMapper.Normalize(file.Category);
+            var normalizedCat = CategoryMapper.Normalize(file.Category, file.TokenizedDestination);
             var key = GetItemGroupKey(file.SignatureId, normalizedCat);
             if (!groups.TryGetValue(key, out var g))
             {
@@ -196,7 +196,7 @@ public sealed class SmartRestoreEngine
         var fileActions = new List<DryRunFileItem>();
         foreach (var file in manifest.Files)
         {
-            var normalizedCat = CategoryMapper.Normalize(file.Category);
+            var normalizedCat = CategoryMapper.Normalize(file.Category, file.TokenizedDestination);
             if (options.SelectedCategories is not null &&
                 !options.SelectedCategories.Contains(file.Category) &&
                 !options.SelectedCategories.Contains(normalizedCat))

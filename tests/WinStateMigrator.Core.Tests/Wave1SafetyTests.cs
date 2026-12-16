@@ -86,8 +86,8 @@ public sealed class Wave1SafetyTests : IDisposable
         var fi = new FileInfo(realDoc);
         var tok = tokenizer.Tokenize(realDoc);
         var item = new DiscoveredItem(
-            "doc:1", "important", CategoryMapper.Profile, DiscoverySourceKind.ProfileFolder, null, tok, true,
-            [new DiscoveredFileEntry(realDoc, tok, PathTokenizer.ToArchiveRelativePath(tok), CategoryMapper.Profile, null, fi.Length, new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero), false)],
+            "doc:1", "important", CategoryMapper.Documents, DiscoverySourceKind.ProfileFolder, null, tok, true,
+            [new DiscoveredFileEntry(realDoc, tok, PathTokenizer.ToArchiveRelativePath(tok), CategoryMapper.Documents, null, fi.Length, new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero), false)],
             []);
 
         var summary = await engine.RunBackupAsync(
@@ -98,10 +98,10 @@ public sealed class Wave1SafetyTests : IDisposable
         Assert.True(File.Exists(Path.Combine(nestedBackupDir, BackupEngine.BackupRootMarkerFileName)));
         Assert.True(BackupEngine.IsBackupRootDirectory(nestedBackupDir));
 
-        // Now run DiscoveryScanner on Profile — it must NOT ingest MyNestedBackup/payload!
+        // Now run DiscoveryScanner on Documents — it must NOT ingest MyNestedBackup/payload!
         var scanner = new DiscoveryScanner(tokenizer);
         var scan = await scanner.ScanSystemAsync(new ScanOptions(
-            FilterCategory: CategoryMapper.Profile,
+            FilterCategory: CategoryMapper.Documents,
             IncludeRegistry: false,
             IncludeUniversalGameSaveScan: false,
             IncludeAppDataHarvester: false,

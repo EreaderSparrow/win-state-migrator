@@ -9,28 +9,6 @@ namespace WinStateMigrator.Core.Services;
 /// </summary>
 public sealed class DiscoveryScanner
 {
-    private static readonly HashSet<string> StandardSystemRootFolders = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Windows",
-        "Program Files",
-        "Program Files (x86)",
-        "ProgramData",
-        "Users",
-        "PerfLogs",
-        "Recovery",
-        "$Recycle.Bin",
-        "$WinREAgent",
-        "System Volume Information",
-        "Documents and Settings",
-        "Config.Msi",
-        "MSOCache",
-        "Intel",
-        "AMD",
-        "NVIDIA",
-        "OneDriveTemp",
-        "WinStateBackups"
-    };
-
     private static readonly HashSet<string> NoisyAppDataVendors = new(StringComparer.OrdinalIgnoreCase)
     {
         "Temp",
@@ -84,7 +62,9 @@ public sealed class DiscoveryScanner
 
         void AddItem(DiscoveredItem item)
         {
-            if (item.Files.Count == 0 && item.RegistryTargets.Count == 0)
+            if (item.Files.Count == 0 &&
+                item.RegistryTargets.Count == 0 &&
+                !(item.SourceKind == DiscoverySourceKind.ProfileFolder && item.IsDirectory))
             {
                 return;
             }
@@ -172,7 +152,19 @@ public sealed class DiscoveryScanner
             }
         }
 
-        // 1.75. User-Pinned Custom Paths (files or folders explicitly marked '+ Keep' take priority over broad Profile/Downloads buckets)
+        // 1.75. User-Pinned Custom Paths (files or folders explicitly marked '+ Keep' take priority over broad user-folder buckets)
+        var folderCategoryClaimedFiles = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        HashSet<string> GetCategoryClaimSet(string category)
+        {
+            if (!folderCategoryClaimedFiles.TryGetValue(category, out var set))
+            {
+                set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                folderCategoryClaimedFiles[category] = set;
+            }
+            return set;
+        }
+
         if (options.CustomPaths is { Count: > 0 })
         {
             statusProgress?.Report("Scanning pinned files & custom folders...");
@@ -185,9 +177,12 @@ public sealed class DiscoveryScanner
                 }
 
                 var customCategory = string.IsNullOrWhiteSpace(options.FilterCategory)
-                    ? CategoryMapper.UserData
+                    ? (CategoryMapper.InferFromTokenizedPath(effectiveTokenizer.Tokenize(customPath)) ?? CategoryMapper.Documents)
                     : CategoryMapper.Normalize(options.FilterCategory);
-                ScanCustomPath(customPath, options, filterEngine, claimedFiles, AddItem, cancellationToken, customCategory, effectiveTokenizer, sourceContextId);
+                var claimSet = CategoryMapper.IsUserFolderCategory(customCategory)
+                    ? GetCategoryClaimSet(customCategory)
+                    : claimedFiles;
+                ScanCustomPath(customPath, options, filterEngine, claimSet, AddItem, cancellationToken, customCategory, effectiveTokenizer, sourceContextId);
             }
         }
 
@@ -214,18 +209,20 @@ public sealed class DiscoveryScanner
                     continue;
                 }
 
-                ScanCustomPath(scoped.Path, options, filterEngine, claimedFiles, AddItem, cancellationToken, normalizedCat, effectiveTokenizer, sourceContextId);
+                var claimSet = CategoryMapper.IsUserFolderCategory(normalizedCat)
+                    ? GetCategoryClaimSet(normalizedCat)
+                    : claimedFiles;
+                ScanCustomPath(scoped.Path, options, filterEngine, claimSet, AddItem, cancellationToken, normalizedCat, effectiveTokenizer, sourceContextId);
             }
         }
 
-        // 2. Scan Standard User Profile Folders (Profile & Downloads) & Unclaimed Root Dotfiles (Software)
+        // 2. Scan Separate User Folder Categories (Downloads, Documents, Desktop, Pictures, Videos) & Unclaimed Root Dotfiles (Software)
         if (options.IncludeStandardProfileFolders &&
             (string.IsNullOrWhiteSpace(options.FilterCategory) ||
-             MatchesCategoryFilter(options.FilterCategory, CategoryMapper.Profile) ||
-             MatchesCategoryFilter(options.FilterCategory, CategoryMapper.Downloads) ||
+             CategoryMapper.IsUserFolderCategory(options.FilterCategory) ||
              MatchesCategoryFilter(options.FilterCategory, CategoryMapper.Software)))
         {
-            statusProgress?.Report("Scanning profile folders, downloads & dotfiles...");
+            statusProgress?.Report("Scanning user folders (Downloads, Documents, Desktop, Pictures, Videos) & dotfiles...");
             ScanUserProfileAndDotfiles(
                 effectiveTokenizer,
                 activeContext,
@@ -233,6 +230,7 @@ public sealed class DiscoveryScanner
                 filterEngine,
                 claimedFiles,
                 claimedRoots,
+                folderCategoryClaimedFiles,
                 item =>
                 {
                     if (MatchesCategoryFilter(options.FilterCategory, item.Category))
@@ -252,21 +250,15 @@ public sealed class DiscoveryScanner
             ScanAppDataHarvester(effectiveTokenizer, activeContext, options, filterEngine, claimedFiles, claimedRoots, AddItem, missingFolders, cancellationToken);
         }
 
-        // 4. Root-Drive Non-Standard User Folders (e.g., C:\Dev, D:\Projects -> User Data)
-        if (options.IncludeRootDriveFolders &&
-            MatchesCategoryFilter(options.FilterCategory, CategoryMapper.UserData))
-        {
-            statusProgress?.Report("Checking drive root for user data folders...");
-            ScanRootDriveFolders(effectiveTokenizer, activeContext, options, filterEngine, claimedFiles, claimedRoots, AddItem, cancellationToken);
-        }
-
         var categoryDescriptions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             [CategoryMapper.Gaming] = "Game saves (official, repacks, Steam-emu, PCGamingWiki 20k+ DB), emulators & mod managers",
             [CategoryMapper.Software] = "Installed apps & AppData configs (Discord, Chrome, Vegas Pro, OBS, VS Code, terminals & utilities)",
-            [CategoryMapper.Downloads] = "Your Downloads folder — sort by absolute size, inspect contents, backup or move",
-            [CategoryMapper.Profile] = "User profile folders (Documents, Pictures, Videos, Desktop & Saved Games)",
-            [CategoryMapper.UserData] = "Custom folders pinned from exploring C:\\ and other drives"
+            [CategoryMapper.Downloads] = "Direct contents of your Downloads folder — every file and subfolder with size, date & file count",
+            [CategoryMapper.Documents] = "Direct contents of your Documents folder — every file and subfolder with size, date & file count",
+            [CategoryMapper.Desktop] = "Direct contents of your Desktop folder — every file and subfolder with size, date & file count",
+            [CategoryMapper.Pictures] = "Direct contents of your Pictures folder — every file and subfolder with size, date & file count",
+            [CategoryMapper.Videos] = "Direct contents of your Videos folder — every file and subfolder with size, date & file count"
         };
 
         var categoryOrder = CategoryMapper.OrderedCategories.ToArray();
@@ -393,6 +385,30 @@ public sealed class DiscoveryScanner
                 ?? sig.RegistryKeys.FirstOrDefault()
                 ?? sig.Id;
 
+            string? resolvedSigSourcePath = null;
+            var isSigDirectory = true;
+            foreach (var rawTokenPath in sig.Paths)
+            {
+                if (!tokenizer.TryDetokenize(rawTokenPath, out var candidate))
+                {
+                    continue;
+                }
+
+                if (File.Exists(candidate))
+                {
+                    resolvedSigSourcePath = PathTokenizer.NormalizePath(candidate);
+                    isSigDirectory = false;
+                    break;
+                }
+
+                if (Directory.Exists(candidate))
+                {
+                    resolvedSigSourcePath = PathTokenizer.NormalizePath(candidate);
+                    isSigDirectory = true;
+                    break;
+                }
+            }
+
             var itemId = string.IsNullOrWhiteSpace(sourceContextId) ? $"sig:{sig.Id}" : $"{sourceContextId}:sig:{sig.Id}";
             var displayName = string.IsNullOrWhiteSpace(sourceTagSuffix) ? sig.Name : $"{sig.Name} [{sourceTagSuffix}]";
 
@@ -406,7 +422,9 @@ public sealed class DiscoveryScanner
                 DefaultSelected: true,
                 Files: discoveredFiles,
                 RegistryTargets: registryTargets,
-                SourceContextId: sourceContextId));
+                SourceContextId: sourceContextId,
+                IsDirectory: isSigDirectory,
+                SourcePath: resolvedSigSourcePath));
         }
     }
 
@@ -501,25 +519,23 @@ public sealed class DiscoveryScanner
         GlobFilterEngine filterEngine,
         HashSet<string> claimedFiles,
         List<string> claimedRoots,
+        Dictionary<string, HashSet<string>> folderCategoryClaimedFiles,
         Action<DiscoveredItem> addItem,
         List<MissingFolderPrompt> missingFolders,
         CancellationToken cancellationToken)
     {
         var sourceContextId = context?.ContextId;
         var driveRoot = context?.DriveRoot ?? (tokenizer.Detokenize("%SYSTEMDRIVE%") + Path.DirectorySeparatorChar);
-        var profileTargets = new (string Token, string Label, string Category, bool SelectByDefault)[]
+        var folderTargets = new (string Token, string Label, string Category)[]
         {
-            ("%DOWNLOADS%", "Downloads", CategoryMapper.Downloads, false),
-            ("%SAVEDGAMES%", "Saved Games", CategoryMapper.Profile, true),
-            ("%DOCUMENTS%", "Documents", CategoryMapper.Profile, false),
-            ("%DESKTOP%", "Desktop", CategoryMapper.Profile, false),
-            ("%PICTURES%", "Pictures", CategoryMapper.Profile, false),
-            ("%VIDEOS%", "Videos", CategoryMapper.Profile, false)
+            ("%DOWNLOADS%", "Downloads", CategoryMapper.Downloads),
+            ("%DOCUMENTS%", "Documents", CategoryMapper.Documents),
+            ("%DESKTOP%", "Desktop", CategoryMapper.Desktop),
+            ("%PICTURES%", "Pictures", CategoryMapper.Pictures),
+            ("%VIDEOS%", "Videos", CategoryMapper.Videos)
         };
 
-        var foundAnyProfileFolder = false;
-
-        foreach (var (token, label, targetCat, selectByDefault) in profileTargets)
+        foreach (var (token, label, targetCat) in folderTargets)
         {
             if (!MatchesCategoryFilter(options.FilterCategory, targetCat))
             {
@@ -529,28 +545,27 @@ public sealed class DiscoveryScanner
             cancellationToken.ThrowIfCancellationRequested();
             if (!tokenizer.TryDetokenize(token, out var dirPath) || !Directory.Exists(dirPath))
             {
-                if (targetCat.Equals(CategoryMapper.Downloads, StringComparison.OrdinalIgnoreCase))
-                {
-                    var checkedSummary = context?.Kind == DriveContextKind.DataDrive
-                        ? $"Checked {driveRoot}Downloads and {driveRoot}Users\\*\\Downloads"
-                        : $"Checked {(string.IsNullOrWhiteSpace(dirPath) ? $"{driveRoot}Users\\*\\Downloads" : dirPath)}";
-                    missingFolders.Add(new MissingFolderPrompt(
-                        Category: CategoryMapper.Downloads,
-                        TokenName: "%DOWNLOADS%",
-                        DisplayName: "Downloads",
-                        DriveRoot: driveRoot,
-                        CheckedPathsSummary: checkedSummary));
-                }
+                var checkedSummary = context?.Kind == DriveContextKind.DataDrive
+                    ? $"Checked {driveRoot}{label} and {driveRoot}Users\\*\\{label}"
+                    : $"Checked {(string.IsNullOrWhiteSpace(dirPath) ? $"{driveRoot}Users\\*\\{label}" : dirPath)}";
+                missingFolders.Add(new MissingFolderPrompt(
+                    Category: targetCat,
+                    TokenName: token,
+                    DisplayName: label,
+                    DriveRoot: driveRoot,
+                    CheckedPathsSummary: checkedSummary));
                 continue;
             }
 
-            if (targetCat.Equals(CategoryMapper.Profile, StringComparison.OrdinalIgnoreCase))
+            if (!folderCategoryClaimedFiles.TryGetValue(targetCat, out var folderClaimedFiles))
             {
-                foundAnyProfileFolder = true;
+                folderClaimedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                folderCategoryClaimedFiles[targetCat] = folderClaimedFiles;
             }
 
-            // 1. Loose files directly in the root of Downloads / Documents / Desktop / Pictures / Videos
-            var looseFiles = new List<DiscoveredFileEntry>();
+            var tokenSlug = token.Trim('%').ToLowerInvariant();
+
+            // 1. Every direct file in the folder is listed individually (from a 1 KB text file to a 10 GB zip file).
             try
             {
                 foreach (var file in Directory.EnumerateFiles(dirPath, "*", new EnumerationOptions
@@ -559,9 +574,29 @@ public sealed class DiscoveryScanner
                     AttributesToSkip = FileAttributes.ReparsePoint
                 }))
                 {
-                    if (TryBuildFileEntry(tokenizer, file, targetCat, null, null, claimedFiles, sourceContextId, out var entry))
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (IsProtectedOsEntry(file))
                     {
-                        looseFiles.Add(entry);
+                        continue;
+                    }
+
+                    if (TryBuildFileEntry(tokenizer, file, targetCat, null, null, folderClaimedFiles, sourceContextId, out var entry))
+                    {
+                        var fileName = Path.GetFileName(entry.SourceAbsolutePath);
+                        addItem(new DiscoveredItem(
+                            Id: $"folder:{tokenSlug}:file:{fileName.ToLowerInvariant()}",
+                            DisplayName: fileName,
+                            Category: targetCat,
+                            SourceKind: DiscoverySourceKind.ProfileFolder,
+                            SignatureId: null,
+                            TokenizedDisplayPath: entry.TokenizedDestination,
+                            DefaultSelected: false,
+                            Files: [entry],
+                            RegistryTargets: [],
+                            SourceContextId: sourceContextId,
+                            IsDirectory: false,
+                            SourcePath: entry.SourceAbsolutePath,
+                            LastModifiedUtc: entry.LastWriteUtc));
                     }
                 }
             }
@@ -570,29 +605,14 @@ public sealed class DiscoveryScanner
                 // Ignore inaccessible root files
             }
 
-            if (looseFiles.Count > 0)
-            {
-                addItem(new DiscoveredItem(
-                    Id: $"profile:{token.Trim('%').ToLowerInvariant()}:loose",
-                    DisplayName: $"{label} (Loose Files)",
-                    Category: targetCat,
-                    SourceKind: DiscoverySourceKind.ProfileFolder,
-                    SignatureId: null,
-                    TokenizedDisplayPath: token,
-                    DefaultSelected: selectByDefault,
-                    Files: looseFiles,
-                    RegistryTargets: [],
-                    SourceContextId: sourceContextId));
-            }
-
-            // 2. Break out each top-level subfolder so the user can cherry-pick exact folders in Downloads/Documents/etc.
+            // 2. Every direct subfolder in the folder is listed individually with its recursive size, date, and file count.
             IEnumerable<string> subDirs;
             try
             {
                 subDirs = Directory.EnumerateDirectories(dirPath, "*", new EnumerationOptions
                 {
                     IgnoreInaccessible = true,
-                    AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System
+                    AttributesToSkip = FileAttributes.ReparsePoint
                 });
             }
             catch
@@ -603,52 +623,60 @@ public sealed class DiscoveryScanner
             foreach (var subDir in subDirs)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var subName = Path.GetFileName(subDir);
-                if (filterEngine.ShouldSkipDirectory(subDir, options.ExcludeCaches) ||
-                    BackupEngine.IsBackupRootDirectory(subDir) ||
-                    IsUnderAnyClaimedRoot(subDir, claimedRoots))
+                if (IsProtectedOsEntry(subDir) || BackupEngine.IsBackupRootDirectory(subDir))
                 {
                     continue;
                 }
 
+                var subName = Path.GetFileName(subDir);
+                var normalizedSubDir = PathTokenizer.NormalizePath(subDir);
+
                 var subFiles = new List<DiscoveredFileEntry>();
-                foreach (var file in EnumerateDirectorySafe(subDir, filterEngine, options.ExcludeCaches, cancellationToken, claimedRoots))
+                foreach (var file in EnumerateDirectorySafe(normalizedSubDir, filterEngine, options.ExcludeCaches, cancellationToken))
                 {
-                    if (TryBuildFileEntry(tokenizer, file, targetCat, null, null, claimedFiles, sourceContextId, out var entry))
+                    if (TryBuildFileEntry(tokenizer, file, targetCat, null, null, folderClaimedFiles, sourceContextId, out var entry))
                     {
                         subFiles.Add(entry);
                     }
                 }
 
-                if (subFiles.Count > 0)
+                DateTimeOffset? dirModifiedUtc = null;
+                try
                 {
-                    addItem(new DiscoveredItem(
-                        Id: $"profile:{token.Trim('%').ToLowerInvariant()}:{subName.ToLowerInvariant()}",
-                        DisplayName: $"{label} / {subName}",
-                        Category: targetCat,
-                        SourceKind: DiscoverySourceKind.ProfileFolder,
-                        SignatureId: null,
-                        TokenizedDisplayPath: tokenizer.Tokenize(subDir),
-                        DefaultSelected: selectByDefault,
-                        Files: subFiles,
-                        RegistryTargets: [],
-                        SourceContextId: sourceContextId));
+                    var dirInfo = new DirectoryInfo(normalizedSubDir);
+                    if (dirInfo.Exists)
+                    {
+                        dirModifiedUtc = new DateTimeOffset(dirInfo.LastWriteTimeUtc, TimeSpan.Zero);
+                    }
                 }
+                catch
+                {
+                    // Ignore metadata read errors
+                }
+
+                addItem(new DiscoveredItem(
+                    Id: $"folder:{tokenSlug}:dir:{subName.ToLowerInvariant()}",
+                    DisplayName: subName,
+                    Category: targetCat,
+                    SourceKind: DiscoverySourceKind.ProfileFolder,
+                    SignatureId: null,
+                    TokenizedDisplayPath: tokenizer.Tokenize(normalizedSubDir),
+                    DefaultSelected: false,
+                    Files: subFiles,
+                    RegistryTargets: [],
+                    SourceContextId: sourceContextId,
+                    IsDirectory: true,
+                    SourcePath: normalizedSubDir,
+                    LastModifiedUtc: dirModifiedUtc));
             }
         }
 
-        if (!foundAnyProfileFolder &&
-            MatchesCategoryFilter(options.FilterCategory, CategoryMapper.Profile))
+        // Unclaimed dotfiles and dot-directories directly inside %USERPROFILE% (Software only)
+        if (!MatchesCategoryFilter(options.FilterCategory, CategoryMapper.Software))
         {
-            missingFolders.Add(new MissingFolderPrompt(
-                Category: CategoryMapper.Profile,
-                TokenName: "%DOCUMENTS%",
-                DisplayName: "Documents / Profile Folder",
-                DriveRoot: driveRoot,
-                CheckedPathsSummary: $"No Documents, Pictures, Videos, Desktop, or Saved Games folders found on {driveRoot}"));
+            return;
         }
 
-        // Unclaimed dotfiles and dot-directories directly inside %USERPROFILE%
         if (!tokenizer.TryDetokenize("%USERPROFILE%", out var userProfile) || !Directory.Exists(userProfile))
         {
             return;
@@ -815,7 +843,9 @@ public sealed class DiscoveryScanner
                         DefaultSelected: hiveLabel == "Roaming" && files.Sum(f => f.SizeBytes) <= 50 * 1024 * 1024,
                         Files: files,
                         RegistryTargets: [],
-                        SourceContextId: sourceContextId));
+                        SourceContextId: sourceContextId,
+                        IsDirectory: true,
+                        SourcePath: PathTokenizer.NormalizePath(vendorDir)));
                 }
             }
         }
@@ -831,88 +861,6 @@ public sealed class DiscoveryScanner
         }
     }
 
-    private void ScanRootDriveFolders(
-        PathTokenizer tokenizer,
-        SourceDriveContext? context,
-        ScanOptions options,
-        GlobFilterEngine filterEngine,
-        HashSet<string> claimedFiles,
-        List<string> claimedRoots,
-        Action<DiscoveredItem> addItem,
-        CancellationToken cancellationToken)
-    {
-        var sourceContextId = context?.ContextId;
-        string rootDrive;
-        if (context is not null)
-        {
-            rootDrive = context.DriveRoot;
-        }
-        else if (tokenizer.TryDetokenize("%SYSTEMDRIVE%", out var sysDriveToken))
-        {
-            rootDrive = sysDriveToken + Path.DirectorySeparatorChar;
-        }
-        else
-        {
-            return;
-        }
-
-        if (!Directory.Exists(rootDrive))
-        {
-            return;
-        }
-
-        IEnumerable<string> rootDirs;
-        try
-        {
-            rootDirs = Directory.EnumerateDirectories(rootDrive, "*", new EnumerationOptions
-            {
-                IgnoreInaccessible = true,
-                AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System | FileAttributes.Hidden
-            });
-        }
-        catch
-        {
-            return;
-        }
-
-        foreach (var dir in rootDirs)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var name = Path.GetFileName(dir);
-            if (StandardSystemRootFolders.Contains(name) ||
-                name.StartsWith('$') ||
-                name.StartsWith('.') ||
-                BackupEngine.IsBackupRootDirectory(dir))
-            {
-                continue;
-            }
-
-            var files = new List<DiscoveredFileEntry>();
-            foreach (var file in EnumerateDirectorySafe(dir, filterEngine, options.ExcludeCaches, cancellationToken, claimedRoots, maxFilesPerItem: 10000))
-            {
-                if (TryBuildFileEntry(tokenizer, file, CategoryMapper.UserData, null, null, claimedFiles, sourceContextId, out var entry))
-                {
-                    files.Add(entry);
-                }
-            }
-
-            if (files.Count > 0)
-            {
-                addItem(new DiscoveredItem(
-                    Id: $"root:{rootDrive.TrimEnd('\\', ':').ToLowerInvariant()}:{name.ToLowerInvariant()}",
-                    DisplayName: $"{rootDrive}{name}",
-                    Category: CategoryMapper.UserData,
-                    SourceKind: DiscoverySourceKind.RootDriveFolder,
-                    SignatureId: null,
-                    TokenizedDisplayPath: tokenizer.Tokenize(dir),
-                    DefaultSelected: false,
-                    Files: files,
-                    RegistryTargets: [],
-                    SourceContextId: sourceContextId));
-            }
-        }
-    }
-
     public DiscoveredItem? ScanCustomPath(
         string customPath,
         ScanOptions options,
@@ -920,7 +868,7 @@ public sealed class DiscoveryScanner
         HashSet<string>? claimedFiles = null,
         Action<DiscoveredItem>? addItem = null,
         CancellationToken cancellationToken = default,
-        string targetCategory = "AppData & Profile",
+        string targetCategory = CategoryMapper.Documents,
         PathTokenizer? tokenizerOverride = null,
         string? sourceContextId = null)
     {
@@ -928,16 +876,33 @@ public sealed class DiscoveryScanner
         claimedFiles ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var normalized = PathTokenizer.NormalizePath(customPath);
         var files = new List<DiscoveredFileEntry>();
+        var isDirectory = false;
+        DateTimeOffset? lastModifiedUtc = null;
 
         if (File.Exists(normalized))
         {
             if (TryBuildFileEntry(tokenizer, normalized, targetCategory, null, null, claimedFiles, sourceContextId, out var single))
             {
                 files.Add(single);
+                lastModifiedUtc = single.LastWriteUtc;
             }
         }
         else if (Directory.Exists(normalized))
         {
+            isDirectory = true;
+            try
+            {
+                var di = new DirectoryInfo(normalized);
+                if (di.Exists)
+                {
+                    lastModifiedUtc = new DateTimeOffset(di.LastWriteTimeUtc, TimeSpan.Zero);
+                }
+            }
+            catch
+            {
+                // Ignore metadata read errors
+            }
+
             foreach (var file in EnumerateDirectorySafe(normalized, filterEngine, options.ExcludeCaches, cancellationToken))
             {
                 if (TryBuildFileEntry(tokenizer, file, targetCategory, null, null, claimedFiles, sourceContextId, out var entry))
@@ -962,10 +927,26 @@ public sealed class DiscoveryScanner
             DefaultSelected: true,
             Files: files,
             RegistryTargets: [],
-            SourceContextId: sourceContextId);
+            SourceContextId: sourceContextId,
+            IsDirectory: isDirectory,
+            SourcePath: normalized,
+            LastModifiedUtc: lastModifiedUtc);
 
         addItem?.Invoke(item);
         return item;
+    }
+
+    private static bool IsProtectedOsEntry(string fullPath)
+    {
+        try
+        {
+            var attrs = File.GetAttributes(fullPath);
+            return (attrs & (FileAttributes.Hidden | FileAttributes.System)) == (FileAttributes.Hidden | FileAttributes.System);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool MatchesCategoryFilter(string? filterCategory, string itemCategory) =>

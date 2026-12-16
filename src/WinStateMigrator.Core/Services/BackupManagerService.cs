@@ -178,7 +178,7 @@ public static class BackupManagerService
         {
             foreach (var file in manifest.Files)
             {
-                var normalizedCat = CategoryMapper.Normalize(file.Category);
+                var normalizedCat = CategoryMapper.Normalize(file.Category, file.TokenizedDestination);
                 if (normalizedCatFilter is not null && !normalizedCatFilter.Contains(normalizedCat))
                 {
                     continue;
@@ -316,7 +316,7 @@ public static class BackupManagerService
             mergedFilesBag.Add(entry with
             {
                 RelativeArchivePath = destRelArchive,
-                Category = CategoryMapper.Normalize(entry.Category),
+                Category = CategoryMapper.Normalize(entry.Category, entry.TokenizedDestination),
                 SourceInstanceId = entry.SourceInstanceId ?? srcManifest.SourceMachine.InstanceId
             });
 
@@ -602,7 +602,7 @@ public static class BackupManagerService
             }
 
             var cats = manifest.Files
-                .Select(f => CategoryMapper.Normalize(f.Category))
+                .Select(f => CategoryMapper.Normalize(f.Category, f.TokenizedDestination))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 

@@ -844,6 +844,93 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Highlights a file or subfolder inside its parent directory in the File Explorer without drilling into a folder.
+    /// If the Explorer is already showing the parent directory, selects and scrolls the row into view immediately.
+    /// </summary>
+    public void HighlightPathInExplorer(string rawPath, bool dotfilesOnly = false) =>
+        _ = HighlightPathInExplorerAsync(rawPath, dotfilesOnly);
+
+    public Task HighlightPathInExplorerAsync(string rawPath, bool dotfilesOnly = false)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return Task.CompletedTask;
+        }
+
+        var resolved = _tokenizer.Detokenize(rawPath.Trim());
+        var root = Path.GetPathRoot(resolved);
+        var trimmed = !string.IsNullOrEmpty(root) && string.Equals(resolved, root, StringComparison.OrdinalIgnoreCase)
+            ? resolved
+            : Path.TrimEndingDirectorySeparator(resolved);
+
+        if (File.Exists(trimmed) || Directory.Exists(trimmed))
+        {
+            var parentDir = Path.GetDirectoryName(trimmed);
+            if (!string.IsNullOrWhiteSpace(parentDir) && Directory.Exists(parentDir))
+            {
+                var fullParent = Path.GetFullPath(parentDir);
+                var sameParent = !IsInsideArchive &&
+                                 !string.IsNullOrWhiteSpace(CurrentDirectory) &&
+                                 string.Equals(
+                                     Path.TrimEndingDirectorySeparator(CurrentDirectory),
+                                     Path.TrimEndingDirectorySeparator(fullParent),
+                                     StringComparison.OrdinalIgnoreCase) &&
+                                 DotfilesOnly == dotfilesOnly &&
+                                 _allEntries.Count > 0;
+
+                if (sameParent)
+                {
+                    var match = _allEntries.FirstOrDefault(e =>
+                        !e.IsParentLink &&
+                        Path.TrimEndingDirectorySeparator(e.FullPath).Equals(trimmed, StringComparison.OrdinalIgnoreCase));
+
+                    if (match is not null)
+                    {
+                        _shell.RunOnUiThread(() =>
+                        {
+                            if (!Entries.Contains(match))
+                            {
+                                if (!string.IsNullOrEmpty(_filterText))
+                                {
+                                    _filterText = string.Empty;
+                                    OnPropertyChanged(nameof(FilterText));
+                                    OnPropertyChanged(nameof(HasFilterText));
+                                }
+
+                                if ((match.IsHidden || match.IsSystem) && !_showHidden)
+                                {
+                                    _showHidden = true;
+                                    OnPropertyChanged(nameof(ShowHidden));
+                                    OnPropertyChanged(nameof(HiddenToggleLabel));
+                                }
+
+                                ApplyFilterAndSortInPlace(resetSelectionIfMissing: false);
+                            }
+
+                            SelectEntriesByPath([trimmed]);
+                        });
+                        return Task.CompletedTask;
+                    }
+                }
+
+                return NavigateToAsync(fullParent, recordHistory: true, selectFilePath: trimmed, dotfilesOnly: dotfilesOnly);
+            }
+
+            return NavigateToAsync(resolved, recordHistory: true, dotfilesOnly: dotfilesOnly);
+        }
+
+        var fallback = Path.GetDirectoryName(trimmed);
+        while (!string.IsNullOrEmpty(fallback) && !Directory.Exists(fallback))
+        {
+            fallback = Path.GetDirectoryName(fallback);
+        }
+
+        return !string.IsNullOrWhiteSpace(fallback) && Directory.Exists(fallback)
+            ? NavigateToAsync(fallback, recordHistory: true, dotfilesOnly: dotfilesOnly)
+            : Task.CompletedTask;
+    }
+
     public static bool IsThisPcPath(string? path) =>
         string.Equals(path?.Trim(), ThisPcPath, StringComparison.OrdinalIgnoreCase);
 
@@ -940,11 +1027,14 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                 RebindDirectoryWatcher(fullDir);
 
                 _suppressSelectionNotifications = true;
+                FileEntryViewModel? toSelect = null;
+                var normalizedSelectTarget = string.IsNullOrWhiteSpace(selectFilePath)
+                    ? null
+                    : Path.TrimEndingDirectorySeparator(selectFilePath);
                 try
                 {
                     _allEntries.Clear();
                     Entries.Clear();
-                    FileEntryViewModel? toSelect = null;
 
                     foreach (var info in items)
                     {
@@ -959,8 +1049,8 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                             dirEntriesToMeasure.Add(vm);
                         }
 
-                        if (selectFilePath is not null &&
-                            info.FullPath.Equals(selectFilePath, StringComparison.OrdinalIgnoreCase))
+                        if (normalizedSelectTarget is not null &&
+                            Path.TrimEndingDirectorySeparator(info.FullPath).Equals(normalizedSelectTarget, StringComparison.OrdinalIgnoreCase))
                         {
                             toSelect = vm;
                         }
@@ -975,6 +1065,31 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                     }
 
                     ApplyFilterAndSortInPlace(resetSelectionIfMissing: false);
+
+                    if (toSelect is not null && !Entries.Contains(toSelect))
+                    {
+                        var changedFilter = false;
+                        if (!string.IsNullOrEmpty(_filterText))
+                        {
+                            _filterText = string.Empty;
+                            OnPropertyChanged(nameof(FilterText));
+                            OnPropertyChanged(nameof(HasFilterText));
+                            changedFilter = true;
+                        }
+
+                        if ((toSelect.IsHidden || toSelect.IsSystem) && !_showHidden && !DotfilesOnly)
+                        {
+                            _showHidden = true;
+                            OnPropertyChanged(nameof(ShowHidden));
+                            OnPropertyChanged(nameof(HiddenToggleLabel));
+                            changedFilter = true;
+                        }
+
+                        if (changedFilter)
+                        {
+                            ApplyFilterAndSortInPlace(resetSelectionIfMissing: false);
+                        }
+                    }
 
                     if (toSelect is not null && Entries.Contains(toSelect))
                     {
@@ -1007,6 +1122,10 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                 RefreshSelectionState();
                 UpdateDirectoryStatsText();
                 SelectionSyncRequested?.Invoke(this, EventArgs.Empty);
+                if (toSelect is not null && Entries.Contains(toSelect))
+                {
+                    ScrollEntryIntoViewRequested?.Invoke(this, toSelect);
+                }
             });
 
             if (dirEntriesToMeasure.Count > 0)
@@ -4342,7 +4461,7 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
         var targetCategory = _shell.IsCategoryView
             ? _shell.SelectedSection.Key
-            : CategoryMapper.UserData;
+            : CategoryMapper.Documents;
 
         await _shell.Backup.PinPathDirectlyAsync(targetPath, targetCategory);
     }

@@ -398,7 +398,6 @@ public sealed class BackupViewModel : ObservableObject
     public MissingFolderPrompt? GetMissingFolderPromptForCategory(string categoryName)
     {
         if (categoryName.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase) ||
-            categoryName.Equals(CategoryMapper.UserData, StringComparison.OrdinalIgnoreCase) ||
             SelectedDriveContext is null)
         {
             return null;
@@ -424,23 +423,11 @@ public sealed class BackupViewModel : ObservableObject
         var ctx = SelectedDriveContext.Context;
         var tokenizer = new PathTokenizer(ctx.EffectiveTokens);
 
-        if (categoryName.Equals(CategoryMapper.Downloads, StringComparison.OrdinalIgnoreCase))
+        if (CategoryMapper.TryGetFolderToken(categoryName, out var folderToken))
         {
-            return tokenizer.TryDetokenize("%DOWNLOADS%", out var dl) && Directory.Exists(dl) ? dl : null;
-        }
-
-        if (categoryName.Equals(CategoryMapper.Profile, StringComparison.OrdinalIgnoreCase))
-        {
-            foreach (var tok in new[] { "%DOCUMENTS%", "%DESKTOP%", "%PICTURES%", "%VIDEOS%", "%SAVEDGAMES%" })
-            {
-                if (tokenizer.TryDetokenize(tok, out var path) && Directory.Exists(path))
-                {
-                    return ctx.Kind == DriveContextKind.DataDrive
-                        ? path
-                        : (tokenizer.TryDetokenize("%USERPROFILE%", out var up) && Directory.Exists(up) ? up : path);
-                }
-            }
-            return null;
+            return tokenizer.TryDetokenize(folderToken, out var resolvedDir) && Directory.Exists(resolvedDir)
+                ? resolvedDir
+                : null;
         }
 
         if (categoryName.Equals(CategoryMapper.Software, StringComparison.OrdinalIgnoreCase))
@@ -454,11 +441,6 @@ public sealed class BackupViewModel : ObservableObject
                 return localAppData;
             }
             return null;
-        }
-
-        if (categoryName.Equals(CategoryMapper.UserData, StringComparison.OrdinalIgnoreCase))
-        {
-            return ctx.DriveRoot;
         }
 
         return null;
@@ -664,10 +646,13 @@ public sealed class BackupViewModel : ObservableObject
             _shell.RunOnUiThread(() =>
             {
                 var scannedCat = result.Categories.FirstOrDefault(c => c.Name.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
+                var prevCat = FindCategory(categoryName);
+                var prevSortCol = prevCat?.SortColumn ?? BackupSortColumn.Size;
+                var prevSortDesc = prevCat?.SortDescending ?? true;
                 BackupCategoryNodeViewModel? newVm = null;
                 if (scannedCat is not null)
                 {
-                    newVm = new BackupCategoryNodeViewModel(scannedCat, OnAnySelectionChanged);
+                    newVm = new BackupCategoryNodeViewModel(scannedCat, OnAnySelectionChanged, prevSortCol, prevSortDesc);
                     newVm.ApplyFilter(SearchText);
                 }
 
@@ -1429,7 +1414,7 @@ public sealed class BackupViewModel : ObservableObject
             return;
         }
 
-        foreach (var catName in new[] { CategoryMapper.Software, CategoryMapper.Downloads, CategoryMapper.Profile, CategoryMapper.UserData })
+        foreach (var catName in CategoryMapper.OrderedCategories.Where(c => !c.Equals(CategoryMapper.Gaming, StringComparison.OrdinalIgnoreCase)))
         {
             _contextCategoryCache.TryGetValue((SelectedDriveContext.ContextId, catName), out var cached);
             UpsertCategoryInCollection(catName, cached);
@@ -1471,44 +1456,29 @@ public sealed class BackupViewModel : ObservableObject
     private static MissingFolderPrompt? ProbeMissingFolderForContext(SourceDriveContext context, string categoryName)
     {
         var tokenizer = new PathTokenizer(context.EffectiveTokens);
-        if (categoryName.Equals(CategoryMapper.Downloads, StringComparison.OrdinalIgnoreCase))
+        var normalizedCat = CategoryMapper.Normalize(categoryName);
+
+        if (CategoryMapper.TryGetFolderToken(normalizedCat, out var folderToken))
         {
-            if (tokenizer.TryDetokenize("%DOWNLOADS%", out var dl) && Directory.Exists(dl))
+            if (tokenizer.TryDetokenize(folderToken, out var resolvedDir) && Directory.Exists(resolvedDir))
             {
                 return null;
             }
 
+            var label = ResolveFriendlyFolderLabel(normalizedCat);
             var checkedSummary = context.Kind == DriveContextKind.DataDrive
-                ? $"Checked {context.DriveRoot}Downloads and {context.DriveRoot}Users\\*\\Downloads."
-                : $"Expected Downloads folder not found on {context.DriveLabel}.";
+                ? $"Checked {context.DriveRoot}{label} and {context.DriveRoot}Users\\*\\{label}."
+                : $"Expected {label} folder not found on {context.DriveLabel}.";
 
             return new MissingFolderPrompt(
-                Category: CategoryMapper.Downloads,
-                TokenName: "%DOWNLOADS%",
-                DisplayName: "Downloads",
+                Category: normalizedCat,
+                TokenName: folderToken,
+                DisplayName: label,
                 DriveRoot: context.DriveRoot,
                 CheckedPathsSummary: checkedSummary);
         }
 
-        if (categoryName.Equals(CategoryMapper.Profile, StringComparison.OrdinalIgnoreCase))
-        {
-            foreach (var tok in new[] { "%DOCUMENTS%", "%DESKTOP%", "%PICTURES%", "%VIDEOS%", "%SAVEDGAMES%" })
-            {
-                if (tokenizer.TryDetokenize(tok, out var path) && Directory.Exists(path))
-                {
-                    return null;
-                }
-            }
-
-            return new MissingFolderPrompt(
-                Category: CategoryMapper.Profile,
-                TokenName: "%DOCUMENTS%",
-                DisplayName: "Documents / Profile Folder",
-                DriveRoot: context.DriveRoot,
-                CheckedPathsSummary: $"No standard Documents, Desktop, Pictures, Videos, or Saved Games folders found on {context.DriveRoot}.");
-        }
-
-        if (categoryName.Equals(CategoryMapper.Software, StringComparison.OrdinalIgnoreCase))
+        if (normalizedCat.Equals(CategoryMapper.Software, StringComparison.OrdinalIgnoreCase))
         {
             foreach (var tok in new[] { "%APPDATA%", "%LOCALAPPDATA%", "%LOCALLOW%" })
             {
@@ -1529,20 +1499,29 @@ public sealed class BackupViewModel : ObservableObject
         return null;
     }
 
-    private static string ResolvePrimaryTokenForCategory(string categoryName) =>
-        CategoryMapper.Normalize(categoryName) switch
+    private static string ResolvePrimaryTokenForCategory(string categoryName)
+    {
+        var normalized = CategoryMapper.Normalize(categoryName);
+        if (CategoryMapper.TryGetFolderToken(normalized, out var token))
         {
-            CategoryMapper.Downloads => "%DOWNLOADS%",
-            CategoryMapper.Profile => "%DOCUMENTS%",
+            return token;
+        }
+
+        return normalized switch
+        {
             CategoryMapper.Software => "%APPDATA%",
-            _ => "%DOWNLOADS%"
+            _ => "%DOCUMENTS%"
         };
+    }
 
     private static string ResolveFriendlyFolderLabel(string categoryName) =>
         CategoryMapper.Normalize(categoryName) switch
         {
             CategoryMapper.Downloads => "Downloads",
-            CategoryMapper.Profile => "Documents / Profile",
+            CategoryMapper.Documents => "Documents",
+            CategoryMapper.Desktop => "Desktop",
+            CategoryMapper.Pictures => "Pictures",
+            CategoryMapper.Videos => "Videos",
             CategoryMapper.Software => "AppData / Software Configs",
             _ => categoryName
         };

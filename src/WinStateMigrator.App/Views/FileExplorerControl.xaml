@@ -473,7 +473,11 @@
                                     <Setter Property="Template">
                                         <Setter.Value>
                                             <ControlTemplate TargetType="ListBoxItem">
-                                                <Border x:Name="RowBd" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                                                <Border x:Name="RowBd"
+                                                        Background="{TemplateBinding Background}"
+                                                        BorderBrush="Transparent"
+                                                        BorderThickness="2,0,0,0"
+                                                        Padding="{TemplateBinding Padding}">
                                                     <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
                                                 </Border>
                                                 <ControlTemplate.Triggers>
@@ -482,6 +486,7 @@
                                                     </Trigger>
                                                     <Trigger Property="IsSelected" Value="True">
                                                         <Setter TargetName="RowBd" Property="Background" Value="#24324D" />
+                                                        <Setter TargetName="RowBd" Property="BorderBrush" Value="#3B82F6" />
                                                     </Trigger>
                                                 </ControlTemplate.Triggers>
                                             </ControlTemplate>

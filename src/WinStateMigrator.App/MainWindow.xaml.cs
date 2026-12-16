@@ -2,7 +2,10 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 using WinStateMigrator.App.Infrastructure;
 using WinStateMigrator.App.ViewModels;
@@ -21,14 +24,19 @@ public partial class MainWindow : Window
     private GridLength _savedTerminalHeight = new(150);
     private bool _exitConfirmedByUser;
 
-    public MainWindow()
+    public MainWindow() : this(new MainViewModel())
+    {
+    }
+
+    public MainWindow(MainViewModel viewModel)
     {
         InitializeComponent();
-        _viewModel = new MainViewModel();
+        _viewModel = viewModel;
         DataContext = _viewModel;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
         _viewModel.TerminalLines.CollectionChanged += TerminalLines_CollectionChanged;
         ApplyWorkspaceLayout();
+        SyncCategoryGridSortIndicators();
     }
 
     private void ScrollTerminalToEnd()
@@ -52,6 +60,10 @@ public partial class MainWindow : Window
         if (e.PropertyName is nameof(MainViewModel.SelectedLayoutMode) or nameof(MainViewModel.IsExplorerPoppedOut))
         {
             ApplyWorkspaceLayout();
+        }
+        else if (e.PropertyName is nameof(MainViewModel.ActiveBackupCategory) or nameof(MainViewModel.SelectedSection))
+        {
+            SyncCategoryGridSortIndicators();
         }
         else if (e.PropertyName == nameof(MainViewModel.IsTerminalExpanded))
         {
@@ -256,17 +268,131 @@ public partial class MainWindow : Window
         win.Show();
     }
 
-    private void BackupItemCard_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    private void CategoryItemsDataGrid_Sorting(object sender, DataGridSortingEventArgs e)
     {
-        if (e.OriginalSource is CheckBox)
+        e.Handled = true;
+        SortCategoryGridByMember(e.Column.SortMemberPath);
+    }
+
+    internal void SortCategoryGridByMember(string? sortMemberPath)
+    {
+        var activeCategory = _viewModel.ActiveBackupCategory;
+        if (activeCategory is null)
         {
             return;
         }
 
-        if (sender is FrameworkElement { DataContext: BackupItemNodeViewModel item })
+        var sortCol = sortMemberPath switch
         {
-            _viewModel.InspectBackupItemCommand.Execute(item);
+            "Name" => BackupSortColumn.Name,
+            "Size" => BackupSortColumn.Size,
+            "Date" => BackupSortColumn.Date,
+            "Files" => BackupSortColumn.Files,
+            "Selected" => BackupSortColumn.Selected,
+            _ => BackupSortColumn.Size
+        };
+
+        activeCategory.ToggleSort(sortCol);
+        SyncCategoryGridSortIndicators();
+    }
+
+    internal void SyncCategoryGridSortIndicators()
+    {
+        if (CategoryItemsDataGrid is null)
+        {
+            return;
         }
+
+        var activeCategory = _viewModel.ActiveBackupCategory;
+        var activeMember = activeCategory?.SortColumn switch
+        {
+            BackupSortColumn.Name => "Name",
+            BackupSortColumn.Size => "Size",
+            BackupSortColumn.Date => "Date",
+            BackupSortColumn.Files => "Files",
+            BackupSortColumn.Selected => "Selected",
+            _ => null
+        };
+
+        var activeDirection = activeCategory is not null
+            ? (activeCategory.SortDescending ? ListSortDirection.Descending : ListSortDirection.Ascending)
+            : (ListSortDirection?)null;
+
+        foreach (var col in CategoryItemsDataGrid.Columns)
+        {
+            col.SortDirection = !string.IsNullOrEmpty(activeMember) &&
+                                string.Equals(col.SortMemberPath, activeMember, StringComparison.OrdinalIgnoreCase)
+                ? activeDirection
+                : null;
+        }
+    }
+
+    private void CategoryItemRow_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (FindVisualAncestor<CheckBox>(e.OriginalSource as DependencyObject) is not null)
+        {
+            return;
+        }
+
+        if (sender is DataGridRow { Item: BackupItemNodeViewModel item })
+        {
+            if (HandleCategoryRowClick(item, e.ClickCount))
+            {
+                e.Handled = true;
+            }
+        }
+    }
+
+    internal bool HandleCategoryRowClick(BackupItemNodeViewModel item, int clickCount)
+    {
+        if (clickCount >= 2)
+        {
+            _viewModel.OpenBackupItemCommand.Execute(item);
+            return true;
+        }
+
+        if (clickCount == 1)
+        {
+            _viewModel.HighlightBackupItemCommand.Execute(item);
+        }
+
+        return false;
+    }
+
+    private void CategoryItemsDataGrid_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (CategoryItemsDataGrid.SelectedItem is not BackupItemNodeViewModel item)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Enter)
+        {
+            _viewModel.OpenBackupItemCommand.Execute(item);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Space)
+        {
+            item.IsChecked = !item.IsChecked;
+            e.Handled = true;
+        }
+    }
+
+    private static T? FindVisualAncestor<T>(DependencyObject? current) where T : DependencyObject
+    {
+        while (current is not null)
+        {
+            if (current is T match)
+            {
+                return match;
+            }
+
+            current = current is Visual or Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+
+        return null;
     }
 
     private void RestoreGroupCard_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -410,5 +536,11 @@ public partial class MainWindow : Window
         _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
         _viewModel.Dispose();
         base.OnClosed(e);
+    }
+
+    internal void DetachForTest()
+    {
+        _viewModel.TerminalLines.CollectionChanged -= TerminalLines_CollectionChanged;
+        _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
     }
 }

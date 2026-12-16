@@ -61,9 +61,17 @@ public sealed record DiscoveredItem(
     IReadOnlyList<DiscoveredRegistryTarget> RegistryTargets,
     string? SourceContextId = null,
     bool IsTruncated = false,
-    string? TruncationWarning = null)
+    string? TruncationWarning = null,
+    bool IsDirectory = true,
+    string? SourcePath = null,
+    DateTimeOffset? LastModifiedUtc = null)
 {
     public long TotalBytes => Files.Sum(f => f.SizeBytes);
+    public int FileCount => Files.Count;
+
+    public DateTimeOffset EffectiveLastModifiedUtc =>
+        LastModifiedUtc
+        ?? (Files.Count > 0 ? Files.Max(f => f.LastWriteUtc) : DateTimeOffset.MinValue);
 }
 
 public sealed record DiscoveredFileEntry(

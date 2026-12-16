@@ -11,6 +11,7 @@ public partial class App : Application
     private Mutex? _singleInstanceMutex;
 
     public static bool IsExplicitShutdownRequested { get; private set; }
+    internal static bool SuppressAutoStartupForTests { get; set; }
 
     public static void RequestExplicitApplicationShutdown(int exitCode = 0)
     {
@@ -26,6 +27,12 @@ public partial class App : Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        if (SuppressAutoStartupForTests)
+        {
+            base.OnStartup(e);
+            return;
+        }
+
         SessionEnding += (_, _) => IsExplicitShutdownRequested = true;
 
         // Global crash logging across UI Dispatcher, background threads, and unobserved Tasks

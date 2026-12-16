@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Windows;
@@ -18,6 +19,7 @@ public sealed record TerminalLineItemViewModel(
 
 public sealed class MainViewModel : ObservableObject, IDisposable
 {
+    private readonly Action<string> _externalFileOpener;
     private CancellationTokenSource? _activeCts;
     private Views.OperationReportWindow? _activeLiveReportWindow;
     private bool _isBusy;
@@ -47,8 +49,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _isSearchPoppedOut;
     private bool _isTerminalExpanded = true;
 
-    public MainViewModel()
+    public MainViewModel(Action<string>? externalFileOpener = null)
     {
+        _externalFileOpener = externalFileOpener ?? OpenFileWithDefaultApp;
         IsElevated = ElevationHelper.IsProcessElevated();
         MachineContextBadge = $"{Environment.UserName}@{Environment.MachineName}";
         ElevationBadgeText = IsElevated ? "Admin (VSS Ready)" : "Standard User";
@@ -84,9 +87,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         [
             new(CategoryMapper.Gaming, "Gaming", "Game saves (official, repacks, Steam-emu, PCGamingWiki 20k+ DB), emulators & mod managers", NavSectionKind.Category, supportsDrivePicker: true, folderSlug: "Gaming"),
             new(CategoryMapper.Software, "Software", "Discord, Chrome, Vegas Pro, OBS, VS Code, terminals, utilities & AppData configs", NavSectionKind.Category, folderSlug: "Software"),
-            new(CategoryMapper.Downloads, "Downloads", "Your Downloads folder — browse, sort by absolute size, backup or move", NavSectionKind.Category, folderSlug: "Downloads"),
-            new(CategoryMapper.Profile, "Profile", "Documents, Pictures, Videos, Desktop & Saved Games", NavSectionKind.Category, folderSlug: "Profile"),
-            new(CategoryMapper.UserData, "User Data", "Custom folders pinned from exploring C:\\ and other drives", NavSectionKind.Category, folderSlug: "UserData")
+            new(CategoryMapper.Downloads, "Downloads", "Your Downloads folder — view all files & subfolders, sort columns, inspect, backup or move", NavSectionKind.Category, folderSlug: "Downloads"),
+            new(CategoryMapper.Documents, "Documents", "Your Documents folder — view all files & subfolders, sort columns, inspect, backup or move", NavSectionKind.Category, folderSlug: "Documents"),
+            new(CategoryMapper.Desktop, "Desktop", "Your Desktop folder — view all files & subfolders, sort columns, inspect, backup or move", NavSectionKind.Category, folderSlug: "Desktop"),
+            new(CategoryMapper.Pictures, "Pictures", "Your Pictures folder — view all files & subfolders, sort columns, inspect, backup or move", NavSectionKind.Category, folderSlug: "Pictures"),
+            new(CategoryMapper.Videos, "Videos", "Your Videos folder — view all files & subfolders, sort columns, inspect, backup or move", NavSectionKind.Category, folderSlug: "Videos")
         ];
 
         ToolSections =
@@ -122,8 +127,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
         DriverUpdates.CreateRestorePointBeforeInstall = startupCfg.CreateRestorePointBeforeDrivers;
 
+        var normalizedStartupKey = CategorySections.Any(s => s.Key.Equals(startupCfg.DefaultStartupSectionKey, StringComparison.OrdinalIgnoreCase)) ||
+                                   ToolSections.Any(s => s.Key.Equals(startupCfg.DefaultStartupSectionKey, StringComparison.OrdinalIgnoreCase))
+            ? startupCfg.DefaultStartupSectionKey
+            : CategoryMapper.Normalize(startupCfg.DefaultStartupSectionKey);
+
         var defaultNav = CategorySections.Concat(ToolSections)
-            .FirstOrDefault(s => s.Key.Equals(startupCfg.DefaultStartupSectionKey, StringComparison.OrdinalIgnoreCase))
+            .FirstOrDefault(s => s.Key.Equals(normalizedStartupKey, StringComparison.OrdinalIgnoreCase))
             ?? CategorySections[0];
 
         _selectedSection = defaultNav;
@@ -220,35 +230,23 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             () => IsCategoryView && Restore.CanRestoreCategory(SelectedSection.Key),
             HandleUnhandledError);
 
-        InspectBackupItemCommand = new RelayCommand(param =>
+        HighlightBackupItemCommand = new RelayCommand(param =>
         {
             if (param is BackupItemNodeViewModel item)
             {
-                if (SelectedLayoutMode.Mode == WorkspaceLayoutMode.FullList && !IsExplorerPoppedOut)
-                {
-                    SelectedLayoutMode = LayoutModeOptions[0];
-                }
-
-                var isDotfileItem = item.Model.SourceKind == DiscoverySourceKind.Dotfile ||
-                                    item.TokenizedPath.EndsWith("\\.*", StringComparison.OrdinalIgnoreCase);
-
-                if (isDotfileItem)
-                {
-                    var tokenizer = Backup.GetActiveTokenizerForCategory(SelectedSection.Key);
-                    var userProfile = tokenizer.TryDetokenize("%USERPROFILE%", out var profileDir) && Directory.Exists(profileDir)
-                        ? profileDir
-                        : (item.Model.Files.Count > 0 ? Path.GetDirectoryName(item.Model.Files[0].SourceAbsolutePath) ?? item.TokenizedPath : item.TokenizedPath);
-                    FileExplorer.InspectTokenizedOrAbsolutePath(userProfile, dotfilesOnly: true);
-                }
-                else
-                {
-                    var resolvedPath = item.Model.Files.Count > 0
-                        ? Path.GetDirectoryName(item.Model.Files[0].SourceAbsolutePath) ?? item.TokenizedPath
-                        : Backup.GetActiveTokenizerForCategory(SelectedSection.Key).Detokenize(item.TokenizedPath);
-                    FileExplorer.InspectTokenizedOrAbsolutePath(resolvedPath, dotfilesOnly: false);
-                }
+                _ = HighlightBackupItemAsync(item);
             }
         });
+
+        OpenBackupItemCommand = new RelayCommand(param =>
+        {
+            if (param is BackupItemNodeViewModel item)
+            {
+                _ = OpenBackupItemAsync(item);
+            }
+        });
+
+        InspectBackupItemCommand = HighlightBackupItemCommand;
 
         InspectRestoreGroupCommand = new RelayCommand(param =>
         {
@@ -331,8 +329,100 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand BackupActiveCategoryCommand { get; }
     public AsyncRelayCommand DryRunActiveCategoryCommand { get; }
     public AsyncRelayCommand RestoreActiveCategoryCommand { get; }
+    public RelayCommand HighlightBackupItemCommand { get; }
+    public RelayCommand OpenBackupItemCommand { get; }
     public RelayCommand InspectBackupItemCommand { get; }
     public RelayCommand InspectRestoreGroupCommand { get; }
+
+    /// <summary>
+    /// Single-click action on a left-panel row: highlights that file or folder in the File Explorer on the right.
+    /// </summary>
+    public Task HighlightBackupItemAsync(BackupItemNodeViewModel item)
+    {
+        if (SelectedLayoutMode.Mode == WorkspaceLayoutMode.FullList && !IsExplorerPoppedOut)
+        {
+            SelectedLayoutMode = LayoutModeOptions[0];
+        }
+
+        var tokenizer = Backup.GetActiveTokenizerForCategory(SelectedSection.Key);
+        var isDotfileItem = item.Model.SourceKind == DiscoverySourceKind.Dotfile ||
+                            item.TokenizedPath.EndsWith("\\.*", StringComparison.OrdinalIgnoreCase);
+
+        if (isDotfileItem)
+        {
+            var userProfile = tokenizer.TryDetokenize("%USERPROFILE%", out var profileDir) && Directory.Exists(profileDir)
+                ? profileDir
+                : (item.Model.Files.Count > 0 ? Path.GetDirectoryName(item.Model.Files[0].SourceAbsolutePath) ?? item.TokenizedPath : item.TokenizedPath);
+            return FileExplorer.NavigateToAsync(userProfile, recordHistory: true, dotfilesOnly: true);
+        }
+
+        var targetPath = item.ResolveAbsolutePath(tokenizer);
+        return FileExplorer.HighlightPathInExplorerAsync(targetPath, dotfilesOnly: false);
+    }
+
+    /// <summary>
+    /// Double-click action on a left-panel row:
+    /// - If it's a folder, opens that folder inside the File Explorer pane on the right.
+    /// - If it's a file (e.g., Word doc, txt, zip), opens the file directly using its associated Windows application.
+    /// </summary>
+    public Task OpenBackupItemAsync(BackupItemNodeViewModel item)
+    {
+        var tokenizer = Backup.GetActiveTokenizerForCategory(SelectedSection.Key);
+        var isDotfileItem = item.Model.SourceKind == DiscoverySourceKind.Dotfile ||
+                            item.TokenizedPath.EndsWith("\\.*", StringComparison.OrdinalIgnoreCase);
+
+        if (isDotfileItem)
+        {
+            if (SelectedLayoutMode.Mode == WorkspaceLayoutMode.FullList && !IsExplorerPoppedOut)
+            {
+                SelectedLayoutMode = LayoutModeOptions[0];
+            }
+
+            var userProfile = tokenizer.TryDetokenize("%USERPROFILE%", out var profileDir) && Directory.Exists(profileDir)
+                ? profileDir
+                : (item.Model.Files.Count > 0 ? Path.GetDirectoryName(item.Model.Files[0].SourceAbsolutePath) ?? item.TokenizedPath : item.TokenizedPath);
+            return FileExplorer.NavigateToAsync(userProfile, recordHistory: true, dotfilesOnly: true);
+        }
+
+        var targetPath = item.ResolveAbsolutePath(tokenizer);
+
+        if (Directory.Exists(targetPath))
+        {
+            if (SelectedLayoutMode.Mode == WorkspaceLayoutMode.FullList && !IsExplorerPoppedOut)
+            {
+                SelectedLayoutMode = LayoutModeOptions[0];
+            }
+
+            return FileExplorer.NavigateToAsync(targetPath, recordHistory: true, dotfilesOnly: false);
+        }
+
+        if (File.Exists(targetPath))
+        {
+            try
+            {
+                _externalFileOpener(targetPath);
+            }
+            catch (Exception ex)
+            {
+                LiveTerminalBus.Warn($"Could not open '{item.DisplayName}': {ex.Message}");
+                SetStatusPhase("Open Failed", ex.Message);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        // Fallback if path no longer exists on disk: navigate Explorer to nearest existing parent
+        if (SelectedLayoutMode.Mode == WorkspaceLayoutMode.FullList && !IsExplorerPoppedOut)
+        {
+            SelectedLayoutMode = LayoutModeOptions[0];
+        }
+        return FileExplorer.HighlightPathInExplorerAsync(targetPath, dotfilesOnly: false);
+    }
+
+    private static void OpenFileWithDefaultApp(string filePath)
+    {
+        Process.Start(new ProcessStartInfo(filePath) { UseShellExecute = true });
+    }
 
     public NavSectionItem SelectedSection
     {
@@ -376,7 +466,22 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(RestoreActiveCategoryButtonLabel));
                 Backup.RefreshDriveTabBadges(_selectedSection.Key);
                 RefreshActiveCategoryCommands();
-                if (_selectedSection.Kind == NavSectionKind.RgbLighting)
+                if (_selectedSection.Kind == NavSectionKind.Category &&
+                    IsCategoryBackupMode &&
+                    CategoryMapper.IsUserFolderCategory(_selectedSection.Key))
+                {
+                    var resolvedFolder = Backup.GetResolvedFolderForCategory(_selectedSection.Key);
+                    if (!string.IsNullOrWhiteSpace(resolvedFolder) &&
+                        Directory.Exists(resolvedFolder) &&
+                        !string.Equals(
+                            Path.TrimEndingDirectorySeparator(FileExplorer.CurrentDirectory ?? string.Empty),
+                            Path.TrimEndingDirectorySeparator(resolvedFolder),
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        FileExplorer.InspectTokenizedOrAbsolutePath(resolvedFolder, dotfilesOnly: false);
+                    }
+                }
+                else if (_selectedSection.Kind == NavSectionKind.RgbLighting)
                 {
                     RgbLighting.OnSectionActivated();
                 }
