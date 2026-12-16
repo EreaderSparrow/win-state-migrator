@@ -467,6 +467,7 @@ public sealed class GameSaveDiscoveryService
         var dirName = Path.GetFileName(dir);
         if (SkippedSubdirNames.Contains(dirName) ||
             NonGameAppFolderNames.Contains(dirName) ||
+            BackupEngine.IsBackupRootDirectory(dir) ||
             IsUnderAnyRoot(dir, claimedRoots))
         {
             return;

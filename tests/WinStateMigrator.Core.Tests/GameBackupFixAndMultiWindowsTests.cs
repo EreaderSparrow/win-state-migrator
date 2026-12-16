@@ -390,6 +390,39 @@ public sealed class GameBackupFixAndMultiWindowsTests : IDisposable
         Assert.True(File.Exists(Path.Combine(targetDownloads, "from_d.txt")));
     }
 
+    [Fact]
+    public void DiskSpacePreflight_BlocksInsufficientSpaceDetectsFat32LimitAndIdentifiesDiskFullHResult()
+    {
+        var insufficient = DiskSpacePreflightService.CheckDestinationSpace(
+            @"D:\Backups",
+            estimatedRequiredBytes: 10L * 1024 * 1024 * 1024, // 10 GB
+            availableBytesOverride: 4L * 1024 * 1024 * 1024,  // 4 GB
+            driveFormatOverride: "NTFS");
+        Assert.False(insufficient.HasEnoughSpace);
+        Assert.True(insufficient.ShortfallBytes > 6L * 1024 * 1024 * 1024);
+
+        var sufficient = DiskSpacePreflightService.CheckDestinationSpace(
+            @"D:\Backups",
+            estimatedRequiredBytes: 2L * 1024 * 1024 * 1024,
+            availableBytesOverride: 50L * 1024 * 1024 * 1024,
+            driveFormatOverride: "NTFS");
+        Assert.True(sufficient.HasEnoughSpace);
+        Assert.False(sufficient.IsTightSpace);
+
+        var fat32Blocked = DiskSpacePreflightService.CheckDestinationSpace(
+            @"E:\Backups",
+            estimatedRequiredBytes: 5L * 1024 * 1024 * 1024,
+            individualFileSizes: [5L * 1024 * 1024 * 1024],
+            availableBytesOverride: 64L * 1024 * 1024 * 1024,
+            driveFormatOverride: "FAT32");
+        Assert.False(fat32Blocked.HasEnoughSpace);
+        Assert.Equal(1, fat32Blocked.OversizedFat32FileCount);
+
+        var diskFullEx = new IOException("There is not enough space on the disk.", unchecked((int)0x80070070));
+        Assert.True(DiskSpacePreflightService.IsDiskFullException(diskFullEx));
+        Assert.False(DiskSpacePreflightService.IsDiskFullException(new IOException("Access denied", unchecked((int)0x80070005))));
+    }
+
     private static Dictionary<string, string> BuildFakeTokens(string tempRoot, string userProfile) => new(StringComparer.OrdinalIgnoreCase)
     {
         ["%USERPROFILE%"] = userProfile,

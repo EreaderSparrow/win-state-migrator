@@ -479,6 +479,7 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
             _main.HandleUnhandledError);
 
         _main.PropertyChanged += OnMainPropertyChanged;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnCameraSystemPowerModeChanged;
     }
 
     public ObservableCollection<CameraDeviceInfo> Cameras { get; }
@@ -1754,7 +1755,18 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
                     {
                         if (_pendingHwOps.TryRemove(k, out var op))
                         {
-                            try { op(); } catch { }
+                            try
+                            {
+                                op();
+                            }
+                            catch (Exception ex)
+                            {
+                                LiveTerminalBus.Warn($"Camera hardware control '{k}' write rejected: {ex.Message}");
+                                Application.Current?.Dispatcher?.InvokeAsync(() =>
+                                {
+                                    StatusMessage = $"Camera rejected '{k}' change: {ex.Message}";
+                                });
+                            }
                         }
                     }
                 }
@@ -2067,7 +2079,16 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
         OptimizeBrightnessHdr = false;
         AutoWhiteBalance = true;
         AutoExposure = true;
-        StatusMessage = $"Reset hardware image sensor controls to defaults on '{SelectedCamera.FriendlyName}'.";
+        AutoFocus = true;
+        if (_capabilities.Zoom.IsSupported) HardwareZoom = _capabilities.Zoom.DefaultValue;
+        if (_capabilities.Pan.IsSupported) HardwarePan = _capabilities.Pan.DefaultValue;
+        if (_capabilities.Tilt.IsSupported) HardwareTilt = _capabilities.Tilt.DefaultValue;
+        if (SelectedCamera.IsAnkerWebcam)
+        {
+            FovDegrees = 95;
+        }
+        AntiFlicker = CameraAntiFlickerMode.Hz60;
+        StatusMessage = $"Reset all hardware sensor, focus, FOV, anti-flicker & PTZ controls to defaults on '{SelectedCamera.FriendlyName}'.";
     }
 
     private void ResetSoftwareColorGrading()
@@ -2583,15 +2604,46 @@ public sealed class CameraStudioViewModel : ObservableObject, IDisposable
         OnPropertyChanged(string.Empty);
     }
 
+    private void OnCameraSystemPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode != Microsoft.Win32.PowerModes.Resume || SelectedCamera is null || SelectedCamera.IsCdcRecoveryBootloader)
+        {
+            return;
+        }
+
+        var cam = SelectedCamera;
+        var profile = BuildCurrentProfileSnapshot(_activePresetName);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(2600).ConfigureAwait(false);
+                CameraStudioService.ApplyHardwareProfileToCamera(cam, profile);
+                LiveTerminalBus.Info($"Re-applied Camera Studio profile to '{cam.FriendlyName}' after system wake.");
+            }
+            catch { }
+        });
+    }
+
     public void Dispose()
     {
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= OnCameraSystemPowerModeChanged;
         _main.PropertyChanged -= OnMainPropertyChanged;
         bool dirty = _diskSaveTimer.IsEnabled || _stateDirty;
         _diskSaveTimer.Stop();
         CameraFirmwareAndGuardianService.SetManualCalibrationSuppression(false);
-        if (dirty)
+        if (dirty && SelectedCamera is not null && !SelectedCamera.IsCdcRecoveryBootloader)
         {
-            PersistActiveCameraStateInBackground();
+            try
+            {
+                var currentSnap = BuildCurrentProfileSnapshot(_activePresetName);
+                var nextLast = _savedState.SafeLastStates.Where(s => !s.BelongsToCamera(SelectedCamera)).ToList();
+                nextLast.Add(currentSnap);
+                _savedState = _savedState with { LastActiveDeviceStates = nextLast };
+                _stateDirty = false;
+                CameraStudioService.SaveState(_savedState);
+            }
+            catch { }
         }
         _capture.Dispose();
     }

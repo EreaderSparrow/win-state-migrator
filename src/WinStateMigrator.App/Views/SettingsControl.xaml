@@ -108,6 +108,19 @@
                               IsChecked="{Binding CreateRestorePointBeforeDrivers}"
                               Margin="0,0,0,8" />
 
+                    <CheckBox Content="Turn off Motherboard &amp; PC RGB on Windows Shutdown / Sleep (Lights-Out + Save to Controller Flash)"
+                              IsChecked="{Binding RgbLightsOutOnShutdown}"
+                              Margin="0,0,0,2" />
+                    <TextBlock Text="Note: If your motherboard still glows in full power-off (S5), also enable 'ErP Ready' or set 'RGB LEDs in Sleep/Soft-Off: Off' in BIOS."
+                               Foreground="#9CA3AF"
+                               FontSize="10.5"
+                               TextWrapping="Wrap"
+                               Margin="22,0,0,8" />
+
+                    <CheckBox Content="Keep AIO Watercooler LCD video/GIF streaming alive in System Tray when closing WAOM"
+                              IsChecked="{Binding KeepAioVideoAliveInBackground}"
+                              Margin="0,0,0,8" />
+
                     <WrapPanel Orientation="Horizontal" Margin="0,2,0,8">
                         <CheckBox Content="Auto-apply saved RGB profile on launch:"
                                   IsChecked="{Binding ApplyStartupRgbProfile}"
@@ -162,11 +175,16 @@
                 <StackPanel>
                     <TextBlock Text="Backup, Compression &amp; Restore Defaults" FontWeight="SemiBold" FontSize="14.5" Foreground="#F9FAFB" Margin="0,0,0,10" />
 
-                    <DockPanel Margin="0,0,0,10">
+                    <DockPanel Margin="0,0,0,4">
                         <TextBlock DockPanel.Dock="Left" Text="Default Backup Folder:" Foreground="#9CA3AF" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
                         <Button DockPanel.Dock="Right" Content="Browse..." Command="{Binding BrowseDefaultBackupFolderCommand}" Background="#252C3B" BorderBrush="#4B5563" Padding="12,5" Margin="8,0,0,0" />
                         <TextBox Text="{Binding DefaultBackupFolder, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" />
                     </DockPanel>
+                    <TextBlock Text="{Binding DefaultBackupFolderFreeSpaceText}"
+                               Foreground="#34D399"
+                               FontFamily="Cascadia Mono, Consolas"
+                               FontSize="11"
+                               Margin="0,0,0,10" />
 
                     <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
                         <CheckBox Content="Use Zstd fast compression by default" IsChecked="{Binding UseZstdByDefault}" Margin="0,0,22,4" />
@@ -198,6 +216,13 @@
                                 BorderBrush="#4B5563"
                                 Padding="12,7"
                                 Margin="0,0,8,0" />
+                        <Button Content="Clear Archive Passwords"
+                                Command="{Binding ClearSavedArchivePasswordsCommand}"
+                                Background="#252C3B"
+                                BorderBrush="#4B5563"
+                                Padding="10,7"
+                                Margin="0,0,8,0"
+                                ToolTip="Remove all remembered archive passwords from Windows DPAPI encrypted cache" />
                         <Button Content="Reset All Settings"
                                 Command="{Binding ResetSettingsCommand}"
                                 Background="#371E24"

@@ -71,7 +71,8 @@ public sealed record DisplayLayoutProfile(
     DateTimeOffset SavedUtc,
     DateTimeOffset? LastAppliedUtc = null,
     DesktopIconSizePreset IconSizePreset = DesktopIconSizePreset.KeepCurrent,
-    DesktopIconSortOrder IconSortOrder = DesktopIconSortOrder.SmartCategories);
+    DesktopIconSortOrder IconSortOrder = DesktopIconSortOrder.SmartCategories,
+    bool AreIconsGroupedInFolders = false);
 
 public sealed record DisplayLayoutApplyResult(
     bool Succeeded,

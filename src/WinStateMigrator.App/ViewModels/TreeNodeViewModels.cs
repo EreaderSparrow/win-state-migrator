@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using WinStateMigrator.App.Infrastructure;
 using WinStateMigrator.Core.Models;
+using WinStateMigrator.Core.Services;
 
 namespace WinStateMigrator.App.ViewModels;
 
@@ -438,11 +439,48 @@ public sealed class SelectablePackageViewModel : ObservableObject
     }
 }
 
-public sealed record TokenRemapRow(
-    string Token,
-    string SourcePath,
-    string CurrentLocalPath,
-    bool IsRemapped);
+public sealed class TokenRemapRow : ObservableObject
+{
+    private string _currentLocalPath;
+    private bool _isRemapped;
+
+    public TokenRemapRow(string token, string sourcePath, string currentLocalPath, bool isRemapped)
+    {
+        Token = token;
+        SourcePath = sourcePath;
+        DefaultLocalPath = currentLocalPath;
+        _currentLocalPath = currentLocalPath;
+        _isRemapped = isRemapped;
+    }
+
+    public string Token { get; }
+    public string SourcePath { get; }
+    public string DefaultLocalPath { get; }
+
+    public string CurrentLocalPath
+    {
+        get => _currentLocalPath;
+        set
+        {
+            var trimmed = value?.Trim() ?? string.Empty;
+            if (SetProperty(ref _currentLocalPath, trimmed))
+            {
+                IsRemapped = !string.Equals(
+                    PathTokenizer.NormalizePath(SourcePath),
+                    PathTokenizer.NormalizePath(trimmed),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+
+    public bool IsRemapped
+    {
+        get => _isRemapped;
+        private set => SetProperty(ref _isRemapped, value);
+    }
+
+    public void ResetToDefault() => CurrentLocalPath = DefaultLocalPath;
+}
 
 public sealed record DryRunFileRow(
     string ActionBadge,

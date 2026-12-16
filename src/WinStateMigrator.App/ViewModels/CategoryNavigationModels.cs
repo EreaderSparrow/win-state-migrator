@@ -19,7 +19,8 @@ public enum NavSectionKind
     Win11Debloat,
     FullTools,
     ActivityLog,
-    Settings
+    Settings,
+    DevDiagnostics
 }
 
 public enum WorkspaceLayoutMode

@@ -77,6 +77,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ProWindowsSetup = new ProWindowsSetupViewModel(this);
         Win11Debloat = new Win11DebloatViewModel(this);
         Settings = new SettingsViewModel(this);
+        DevDiagnostics = new DevQaDiagnosticsViewModel(this);
         _selectedLayoutMode = LayoutModeOptions[0];
 
         CategorySections =
@@ -106,6 +107,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             new("Settings", "Settings", "Startup with Windows, automatic GitHub updates, backup defaults, RGB/AIO LCD & driver preferences", NavSectionKind.Settings)
         ];
 
+#if WAOM_DEV_DIAGNOSTICS
+        ToolSections.Add(new("DevDiagnostics", "QA Diagnostics (DEV)", "Dev-only live automated QA test suites & benchmarks (Waves 1–6, hard 10 GB write cap)", NavSectionKind.DevDiagnostics));
+#endif
+
         var startupCfg = AppSettingsService.Load();
         _isTerminalExpanded = startupCfg.ShowTerminalOnStartup;
         Backup.UseZstdCompression = startupCfg.UseZstdByDefault;
@@ -113,6 +118,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (!string.IsNullOrWhiteSpace(startupCfg.DefaultBackupFolder))
         {
             Backup.DestinationPath = startupCfg.DefaultBackupFolder;
+            BackupManager.BackupRootPath = startupCfg.DefaultBackupFolder;
         }
         DriverUpdates.CreateRestorePointBeforeInstall = startupCfg.CreateRestorePointBeforeDrivers;
 
@@ -283,6 +289,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ProWindowsSetupViewModel ProWindowsSetup { get; }
     public Win11DebloatViewModel Win11Debloat { get; }
     public SettingsViewModel Settings { get; }
+    public DevQaDiagnosticsViewModel DevDiagnostics { get; }
     public ObservableCollection<AuditLogItemViewModel> AuditLogs { get; }
     public ObservableCollection<TerminalLineItemViewModel> TerminalLines { get; }
     public ObservableCollection<NavSectionItem> CategorySections { get; }
@@ -353,6 +360,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsFullToolsView));
                 OnPropertyChanged(nameof(IsActivityLogView));
                 OnPropertyChanged(nameof(IsSettingsView));
+                OnPropertyChanged(nameof(IsDevDiagnosticsView));
                 OnPropertyChanged(nameof(ShowDrivePicker));
                 OnPropertyChanged(nameof(ShowGameMultiDrivePicker));
                 OnPropertyChanged(nameof(ShowPerDriveTabBar));
@@ -433,6 +441,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsFullToolsView => SelectedSection?.Kind == NavSectionKind.FullTools;
     public bool IsActivityLogView => SelectedSection?.Kind == NavSectionKind.ActivityLog;
     public bool IsSettingsView => SelectedSection?.Kind == NavSectionKind.Settings;
+    public bool IsDevDiagnosticsView => SelectedSection?.Kind == NavSectionKind.DevDiagnostics;
     public bool ShowDrivePicker => IsCategoryView && IsCategoryBackupMode && (SelectedSection?.SupportsDrivePicker ?? false);
     public bool ShowGameMultiDrivePicker => IsCategoryView && IsCategoryBackupMode && IsGameSavesCategory;
     public bool ShowPerDriveTabBar => IsCategoryView && IsCategoryBackupMode && !IsGameSavesCategory;
@@ -663,6 +672,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
 
         _activeCts = new CancellationTokenSource();
+        using var sleepGuard = SystemSleepGuard.Acquire();
         IsBusy = true;
         IsIndeterminate = true;
         ProgressPercent = 0;
@@ -729,6 +739,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         string? errorMsg = null;
 
         _activeCts = new CancellationTokenSource();
+        using var sleepGuard = SystemSleepGuard.Acquire();
         IsBusy = true;
         IsIndeterminate = true;
         ProgressPercent = 0;
@@ -826,7 +837,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public void SetStatusPhase(string phase, string detail)
     {
-        RunOnUiThread(() =>
+        PostToUiThreadBackground(() =>
         {
             CurrentPhase = phase;
             CurrentItem = detail;
@@ -836,7 +847,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public void AppendLog(AuditLogEntry entry, bool echoToTerminal = true)
     {
-        RunOnUiThread(() =>
+        PostToUiThreadBackground(() =>
         {
             _activeLiveReportWindow?.AppendLiveLog(entry);
 
@@ -883,7 +894,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _ => ("#60A5FA", "#E2E8F0")
         };
 
-        RunOnUiThread(() =>
+        PostToUiThreadBackground(() =>
         {
             TerminalLines.Add(new TerminalLineItemViewModel(
                 line.TimeText,
@@ -984,6 +995,31 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         });
     }
 
+    public void PostToUiThreadBackground(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        if (dispatcher.CheckAccess())
+        {
+            action();
+            return;
+        }
+
+        try
+        {
+            // Non-blocking Background priority ensures user input (e.g. clicking Cancel) ALWAYS preempts log bursts!
+            dispatcher.BeginInvoke(action, System.Windows.Threading.DispatcherPriority.Background);
+        }
+        catch (TaskCanceledException)
+        {
+            // Ignore late background callbacks during shutdown
+        }
+    }
+
     public void RunOnUiThread(Action action)
     {
         var dispatcher = Application.Current?.Dispatcher;
@@ -1065,5 +1101,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         RgbLighting.Dispose();
         SoundCustomizer.Dispose();
         CameraStudio.Dispose();
+        DevDiagnostics.Dispose();
     }
 }

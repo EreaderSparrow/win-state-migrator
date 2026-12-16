@@ -150,7 +150,7 @@
                                        FontWeight="Bold"
                                        Foreground="#F9FAFB" />
                             <Border Background="#263B82F6" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v2.4.5" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
+                                <TextBlock Text="v2.5.0" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" />
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Windows All-In-One Maintenance"
@@ -868,6 +868,7 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
 
                                     <TextBlock Grid.Column="0"
@@ -887,9 +888,16 @@
                                             Content="Browse..."
                                             Command="{Binding Backup.BrowseDestinationCommand}"
                                             Padding="12,7"
-                                            Margin="0,0,12,0" />
+                                            Margin="0,0,6,0" />
 
                                     <Button Grid.Column="3"
+                                            Content="Set Default"
+                                            Command="{Binding Backup.SaveDestinationAsDefaultCommand}"
+                                            Padding="10,7"
+                                            Margin="0,0,12,0"
+                                            ToolTip="Save this folder as your permanent default backup location across restarts." />
+
+                                    <Button Grid.Column="4"
                                             Content="{Binding BackupActiveCategoryButtonLabel}"
                                             Command="{Binding BackupActiveCategoryCommand}"
                                             Background="#2563EB"
@@ -900,11 +908,18 @@
                                 </Grid>
 
                                 <DockPanel Margin="0,8,0,0">
-                                    <TextBlock DockPanel.Dock="Right"
-                                               Text="{Binding ActiveCategoryBackupSummary}"
-                                               Foreground="{StaticResource AccentTextBrush}"
-                                               FontSize="12"
-                                               VerticalAlignment="Center" />
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Backup.DestinationFreeSpaceText}"
+                                                   Foreground="#34D399"
+                                                   FontFamily="Cascadia Mono, Consolas"
+                                                   FontSize="11.5"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,0,14,0" />
+                                        <TextBlock Text="{Binding ActiveCategoryBackupSummary}"
+                                                   Foreground="{StaticResource AccentTextBrush}"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
 
                                     <Expander Header="Backup Options (Compression, Registry, Snapshot Mode)"
                                               Foreground="{StaticResource MutedTextBrush}"
@@ -1695,11 +1710,14 @@
                                                     <CheckBox Content="Config-Only Overlay (Skip .exe/.dll)" IsChecked="{Binding Restore.ConfigOnlyOverlay}" Margin="0,0,0,6" />
                                                     <CheckBox Content="Rewrite Old User Paths in Configs" IsChecked="{Binding Restore.EnableFileRepathing}" Margin="0,0,0,6" />
                                                     <CheckBox Content="Import HKCU Registry Keys" IsChecked="{Binding Restore.IncludeRegistry}" Margin="0,0,0,10" />
-                                                    <TextBlock Text="Path Token Remap Preview" FontWeight="SemiBold" Margin="0,0,0,6" />
-                                                    <DataGrid ItemsSource="{Binding Restore.TokenRemappings}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" FontSize="11" Height="280">
+                                                    <DockPanel Margin="0,0,0,6">
+                                                        <Button DockPanel.Dock="Right" Content="Reset Paths" Command="{Binding Restore.ResetTokenRemappingsCommand}" Background="#252A36" BorderBrush="#3B4458" Padding="8,2" FontSize="10.5" ToolTip="Reset edited target paths back to this PC's auto-detected folders" />
+                                                        <TextBlock Text="Path Token Remap (Double-Click Path to Edit)" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                    <DataGrid ItemsSource="{Binding Restore.TokenRemappings}" AutoGenerateColumns="False" IsReadOnly="False" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column" FontSize="11" Height="280">
                                                         <DataGrid.Columns>
-                                                            <DataGridTextColumn Header="Token" Binding="{Binding Token}" Width="110" />
-                                                            <DataGridTextColumn Header="This PC Path" Binding="{Binding CurrentLocalPath}" Width="*" />
+                                                            <DataGridTextColumn Header="Token" Binding="{Binding Token}" IsReadOnly="True" Width="110" />
+                                                            <DataGridTextColumn Header="This PC Target Path (Editable)" Binding="{Binding CurrentLocalPath, UpdateSourceTrigger=LostFocus}" Width="*" />
                                                         </DataGrid.Columns>
                                                     </DataGrid>
                                                 </StackPanel>
@@ -1823,6 +1841,11 @@
                     </StackPanel>
 
                     <views:SettingsControl Grid.Row="1" DataContext="{Binding Settings}" />
+                </Grid>
+
+                <!-- VIEW 6: DEV-ONLY QA DIAGNOSTICS & AUTOMATED BENCHMARKS -->
+                <Grid Visibility="{Binding IsDevDiagnosticsView, Converter={StaticResource BoolToVis}}">
+                    <views:DevQaDiagnosticsControl DataContext="{Binding DevDiagnostics}" />
                 </Grid>
             </Grid>
         </Grid>

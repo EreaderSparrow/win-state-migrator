@@ -45,9 +45,11 @@ public sealed class SearchResultItemViewModel : ObservableObject
     public string FullPath => Match.FullPath;
     public string DirectoryPath => Match.DirectoryPath;
     public string DriveRoot => Match.DriveRoot;
-    public string Extension => string.IsNullOrEmpty(Match.Extension) ? "—" : Match.Extension.TrimStart('.').ToUpperInvariant();
+    public string Extension => Match.IsDirectory
+        ? "DIR"
+        : string.IsNullOrEmpty(Match.Extension) ? "—" : Match.Extension.TrimStart('.').ToUpperInvariant();
     public long SizeBytes => Match.SizeBytes;
-    public string SizeText => ByteSizeFormatter.Format(Match.SizeBytes);
+    public string SizeText => Match.IsDirectory ? "<DIR>" : ByteSizeFormatter.Format(Match.SizeBytes);
     public DateTimeOffset LastWriteUtc => Match.LastWriteUtc;
     public string ModifiedText => Match.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 
@@ -100,6 +102,7 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
     private string _maxSizeUnit = "GB";
     private string _selectedDatePreset = "Any time";
     private bool _includeHidden;
+    private bool _includeFolders;
     private bool _excludeSystemFolders = true;
     private string _selectedSort = "Size";
     private bool _sortDescending = true;
@@ -129,6 +132,7 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
         StartSearchCommand = new AsyncRelayCommand(StartSearchAsync, () => !IsSearching, _shell.HandleUnhandledError);
         StopSearchCommand = new RelayCommand(StopSearch, () => IsSearching);
         ClearFiltersCommand = new RelayCommand(ClearFilters, () => !IsSearching);
+        RefreshDrivesCommand = new RelayCommand(RefreshDriveScopes, () => !IsSearching);
         BrowseCustomRootCommand = new RelayCommand(BrowseCustomRoot, () => !IsSearching);
         BrowseDestinationCommand = new RelayCommand(BrowseDestination);
         SelectAllResultsCommand = new RelayCommand(() => SetAllSelected(true), () => Results.Count > 0);
@@ -149,6 +153,7 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand StartSearchCommand { get; }
     public RelayCommand StopSearchCommand { get; }
     public RelayCommand ClearFiltersCommand { get; }
+    public RelayCommand RefreshDrivesCommand { get; }
     public RelayCommand BrowseCustomRootCommand { get; }
     public RelayCommand BrowseDestinationCommand { get; }
     public RelayCommand SelectAllResultsCommand { get; }
@@ -173,6 +178,7 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
     public string MaxSizeUnit { get => _maxSizeUnit; set => SetProperty(ref _maxSizeUnit, value); }
     public string SelectedDatePreset { get => _selectedDatePreset; set => SetProperty(ref _selectedDatePreset, value); }
     public bool IncludeHidden { get => _includeHidden; set => SetProperty(ref _includeHidden, value); }
+    public bool IncludeFolders { get => _includeFolders; set => SetProperty(ref _includeFolders, value); }
     public bool ExcludeSystemFolders { get => _excludeSystemFolders; set => SetProperty(ref _excludeSystemFolders, value); }
 
     public string DestinationFolder
@@ -225,6 +231,7 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
                 StartSearchCommand.RaiseCanExecuteChanged();
                 StopSearchCommand.RaiseCanExecuteChanged();
                 ClearFiltersCommand.RaiseCanExecuteChanged();
+                RefreshDrivesCommand.RaiseCanExecuteChanged();
                 BrowseCustomRootCommand.RaiseCanExecuteChanged();
             }
         }
@@ -294,9 +301,25 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
             }
         }
 
-        var minBytes = ParseSizeFilter(MinSizeText, MinSizeUnit);
-        var maxBytes = ParseSizeFilter(MaxSizeText, MaxSizeUnit);
-        var (afterUtc, beforeUtc) = ResolveDatePreset(SelectedDatePreset);
+        if (!AdvancedSearchService.TryParseSizeFilter(MinSizeText, MinSizeUnit, out var minBytes, out var minErr))
+        {
+            StatusText = minErr ?? "Invalid minimum size.";
+            return;
+        }
+
+        if (!AdvancedSearchService.TryParseSizeFilter(MaxSizeText, MaxSizeUnit, out var maxBytes, out var maxErr))
+        {
+            StatusText = maxErr ?? "Invalid maximum size.";
+            return;
+        }
+
+        if (minBytes.HasValue && maxBytes.HasValue && minBytes.Value > maxBytes.Value)
+        {
+            StatusText = "Minimum size cannot be greater than maximum size.";
+            return;
+        }
+
+        var (afterUtc, beforeUtc) = AdvancedSearchService.ResolveDatePreset(SelectedDatePreset);
 
         var query = new AdvancedSearchQuery(
             SearchRoots: roots,
@@ -311,7 +334,8 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
             ModifiedBeforeUtc: beforeUtc,
             IncludeHidden: IncludeHidden,
             ExcludeSystemFolders: ExcludeSystemFolders,
-            MaxResults: 5000);
+            MaxResults: 5000,
+            IncludeFolders: IncludeFolders);
 
         _searchCts?.Cancel();
         _searchCts?.Dispose();
@@ -415,29 +439,48 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
         MinSizeText = string.Empty;
         MaxSizeText = string.Empty;
         SelectedDatePreset = "Any time";
+        IncludeFolders = false;
         foreach (var p in TypePresets) p.IsSelected = false;
+    }
+
+    public void RefreshDriveScopes()
+    {
+        var previousSelection = DriveScopes.ToDictionary(d => d.DriveRoot, d => d.IsSelected, StringComparer.OrdinalIgnoreCase);
+        DriveScopes.Clear();
+        foreach (var drive in GameSaveDiscoveryService.GetAvailableFixedAndRemovableDrives())
+        {
+            var wasSelected = !previousSelection.TryGetValue(drive, out var prev) || prev;
+            DriveScopes.Add(new DriveSelectionOption(drive, isSelected: wasSelected));
+        }
+
+        StatusText = $"Refreshed drives ({DriveScopes.Count} ready).";
     }
 
     private void BrowseCustomRoot()
     {
-        var dialog = new OpenFolderDialog { Title = "Choose Specific Folder to Search (optional — overrides drive checkboxes)" };
-        if (dialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(dialog.FolderName))
+        var picked = Views.WaomFolderPickerDialog.PickFolder(
+            Application.Current?.MainWindow,
+            title: "WAOM — Choose Specific Folder to Search",
+            initialDirectory: !string.IsNullOrWhiteSpace(CustomRootFolder) && Directory.Exists(CustomRootFolder) ? CustomRootFolder : null,
+            confirmButtonText: "Search This Folder");
+
+        if (!string.IsNullOrWhiteSpace(picked))
         {
-            CustomRootFolder = dialog.FolderName;
+            CustomRootFolder = picked;
         }
     }
 
     private void BrowseDestination()
     {
-        var dialog = new OpenFolderDialog { Title = "Select Destination Folder to Move or Copy Selected Files" };
-        if (!string.IsNullOrWhiteSpace(DestinationFolder) && Directory.Exists(DestinationFolder))
-        {
-            dialog.InitialDirectory = DestinationFolder;
-        }
+        var picked = Views.WaomFolderPickerDialog.PickFolder(
+            Application.Current?.MainWindow,
+            title: "WAOM — Select Destination Folder for Move / Copy",
+            initialDirectory: !string.IsNullOrWhiteSpace(DestinationFolder) && Directory.Exists(DestinationFolder) ? DestinationFolder : null,
+            confirmButtonText: "Select Destination");
 
-        if (dialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(dialog.FolderName))
+        if (!string.IsNullOrWhiteSpace(picked))
         {
-            DestinationFolder = dialog.FolderName;
+            DestinationFolder = picked;
         }
     }
 
@@ -525,7 +568,7 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
                 {
                     foreach (var item in selected)
                     {
-                        if (!File.Exists(item.FullPath))
+                        if (!File.Exists(item.FullPath) && !Directory.Exists(item.FullPath))
                         {
                             Results.Remove(item);
                         }
@@ -541,6 +584,15 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
                     "FileMover",
                     msg,
                     DestinationFolder));
+
+                if (summary.Errors.Count > 0)
+                {
+                    MessageBox.Show(
+                        string.Join(Environment.NewLine, summary.Errors.Take(5)),
+                        $"{verb} Warning",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                }
             });
         });
     }
@@ -554,7 +606,7 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
         }
 
         var confirm = MessageBox.Show(
-            $"Send {selected.Count:N0} selected file(s) ({ByteSizeFormatter.Format(selected.Sum(s => s.SizeBytes))}) to the Windows Recycle Bin?",
+            $"Send {selected.Count:N0} selected item(s) ({ByteSizeFormatter.Format(selected.Sum(s => s.SizeBytes))}) to the Windows Recycle Bin?",
             "Confirm Recycle Bin Delete",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
@@ -564,29 +616,30 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await _shell.ExecuteManagedOperationAsync("Sending files to Recycle Bin", async token =>
+        var targetPaths = selected.Select(s => s.FullPath).ToList();
+        await _shell.ExecuteManagedOperationAsync("Sending items to Recycle Bin", async token =>
         {
-            var deleted = 0;
-            await Task.Run(() =>
-            {
-                foreach (var item in selected)
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (AdvancedSearchService.TryDeleteToRecycleBin(item.FullPath))
-                    {
-                        deleted++;
-                    }
-                }
-            }, token);
+            var batchResult = await Task.Run(() => FileManagementService.DeleteToRecycleBin(targetPaths), token);
 
             _shell.RunOnUiThread(() =>
             {
-                foreach (var item in selected.Where(s => !File.Exists(s.FullPath)).ToList())
+                foreach (var item in selected.Where(s => !File.Exists(s.FullPath) && !Directory.Exists(s.FullPath)).ToList())
                 {
                     Results.Remove(item);
                 }
                 UpdateSelectionSummary();
-                StatusText = $"Moved {deleted:N0} file(s) to the Recycle Bin.";
+                StatusText = batchResult.FailedCount > 0
+                    ? $"Moved {batchResult.SucceededCount:N0} item(s) to Recycle Bin ({batchResult.FailedCount:N0} failed)."
+                    : $"Moved {batchResult.SucceededCount:N0} item(s) to the Recycle Bin.";
+
+                if (batchResult.Errors.Count > 0)
+                {
+                    MessageBox.Show(
+                        string.Join(Environment.NewLine, batchResult.Errors.Take(5)),
+                        "Recycle Bin Warning",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                }
             });
         });
     }
@@ -602,7 +655,7 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
 
     private void OpenFocusedInExplorer()
     {
-        if (FocusedResult is not null && File.Exists(FocusedResult.FullPath))
+        if (FocusedResult is not null && (File.Exists(FocusedResult.FullPath) || Directory.Exists(FocusedResult.FullPath)))
         {
             var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = true };
             psi.ArgumentList.Add($"/select,{FocusedResult.FullPath}");
@@ -637,39 +690,6 @@ public sealed class AdvancedSearchViewModel : ObservableObject, IDisposable
         var snap = ordered.ToList();
         Results.Clear();
         foreach (var item in snap) Results.Add(item);
-    }
-
-    private static long? ParseSizeFilter(string text, string unit)
-    {
-        if (string.IsNullOrWhiteSpace(text) || !double.TryParse(text.Trim(), out var val) || val < 0)
-        {
-            return null;
-        }
-
-        var mult = unit switch
-        {
-            "KB" => 1024d,
-            "MB" => 1024d * 1024d,
-            "GB" => 1024d * 1024d * 1024d,
-            _ => 1d
-        };
-
-        return (long)(val * mult);
-    }
-
-    private static (DateTimeOffset? AfterUtc, DateTimeOffset? BeforeUtc) ResolveDatePreset(string preset)
-    {
-        var now = DateTimeOffset.UtcNow;
-        return preset switch
-        {
-            "Today" => (now.Date, null),
-            "Last 7 days" => (now.AddDays(-7), null),
-            "Last 30 days" => (now.AddDays(-30), null),
-            "Last 6 months" => (now.AddMonths(-6), null),
-            "Last year" => (now.AddYears(-1), null),
-            "Older than 1 year" => (null, now.AddYears(-1)),
-            _ => (null, null)
-        };
     }
 
     public void Dispose()

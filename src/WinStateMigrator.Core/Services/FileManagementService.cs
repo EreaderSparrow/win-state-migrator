@@ -773,7 +773,170 @@ public static class FileManagementService
         }
     }
 
-    // ─── Delete Operations ────────────────────────────────────────────────────
+    // ─── Delete & Recycle Bin Restore Operations ──────────────────────────────
+
+    /// <summary>
+    /// Restores recently deleted files/folders back out of the current user's Windows Recycle Bin
+    /// ($Recycle.Bin\&lt;SID&gt;\$I* / $R* pairs) to support Ctrl+Z Undo after Recycle Bin deletion.
+    /// </summary>
+    public static FileOperationBatchResult RestoreFromRecycleBin(IReadOnlyList<string> originalPaths)
+    {
+        if (!OperatingSystem.IsWindows() || originalPaths is null || originalPaths.Count == 0)
+        {
+            return new FileOperationBatchResult(0, 0, 0, [], []);
+        }
+
+        string? userSid;
+        try
+        {
+            userSid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
+        }
+        catch
+        {
+            userSid = null;
+        }
+
+        if (string.IsNullOrWhiteSpace(userSid))
+        {
+            return new FileOperationBatchResult(0, 0, originalPaths.Count, [], ["Could not resolve current user SID for Recycle Bin restore."]);
+        }
+
+        var succeeded = 0;
+        var failed = 0;
+        var restoredPaths = new List<string>();
+        var errors = new List<string>();
+
+        foreach (var rawPath in originalPaths)
+        {
+            try
+            {
+                var fullOrig = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawPath));
+                var driveRoot = Path.GetPathRoot(fullOrig);
+                if (string.IsNullOrWhiteSpace(driveRoot))
+                {
+                    failed++;
+                    errors.Add($"Invalid path: '{rawPath}'.");
+                    continue;
+                }
+
+                var binDir = Path.Combine(driveRoot, "$Recycle.Bin", userSid);
+                if (!Directory.Exists(binDir))
+                {
+                    failed++;
+                    errors.Add($"Recycle Bin folder not found for '{driveRoot}'.");
+                    continue;
+                }
+
+                string? bestMetaFile = null;
+                long bestDeleteTicks = long.MinValue;
+
+                foreach (var metaFile in Directory.EnumerateFiles(binDir, "$I*"))
+                {
+                    if (!TryParseRecycleBinInfoFile(metaFile, out var parsedOrigPath, out var deleteFileTime))
+                    {
+                        continue;
+                    }
+
+                    var normalizedParsed = Path.TrimEndingDirectorySeparator(parsedOrigPath);
+                    if (string.Equals(normalizedParsed, fullOrig, StringComparison.OrdinalIgnoreCase) &&
+                        deleteFileTime >= bestDeleteTicks)
+                    {
+                        bestDeleteTicks = deleteFileTime;
+                        bestMetaFile = metaFile;
+                    }
+                }
+
+                if (bestMetaFile is null)
+                {
+                    failed++;
+                    errors.Add($"Could not find '{Path.GetFileName(fullOrig)}' in the Recycle Bin (it may have been emptied or already restored).");
+                    continue;
+                }
+
+                var metaName = Path.GetFileName(bestMetaFile);
+                var payloadPath = Path.Combine(binDir, "$R" + metaName[2..]);
+                var isDir = Directory.Exists(payloadPath);
+                var isFile = File.Exists(payloadPath);
+
+                if (!isDir && !isFile)
+                {
+                    failed++;
+                    errors.Add($"Recycle Bin payload missing for '{Path.GetFileName(fullOrig)}'.");
+                    continue;
+                }
+
+                var parentDir = Path.GetDirectoryName(fullOrig);
+                if (!string.IsNullOrEmpty(parentDir))
+                {
+                    Directory.CreateDirectory(parentDir);
+                }
+
+                var destPath = fullOrig;
+                if (File.Exists(destPath) || Directory.Exists(destPath))
+                {
+                    destPath = GenerateUniquePath(parentDir ?? driveRoot, Path.GetFileName(fullOrig), isDir, "{0} ({1})");
+                }
+
+                if (isDir)
+                {
+                    Directory.Move(payloadPath, destPath);
+                }
+                else
+                {
+                    File.Move(payloadPath, destPath);
+                }
+
+                try { File.Delete(bestMetaFile); } catch { }
+                succeeded++;
+                restoredPaths.Add(destPath);
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                errors.Add($"Restore '{Path.GetFileName(rawPath)}' failed: {ex.Message}");
+            }
+        }
+
+        return new FileOperationBatchResult(succeeded, 0, failed, restoredPaths, errors);
+    }
+
+    internal static bool TryParseRecycleBinInfoFile(string metaFilePath, out string originalPath, out long deletionFileTime)
+    {
+        originalPath = string.Empty;
+        deletionFileTime = 0;
+        try
+        {
+            var bytes = File.ReadAllBytes(metaFilePath);
+            if (bytes.Length < 28)
+            {
+                return false;
+            }
+
+            var version = BitConverter.ToInt64(bytes, 0);
+            deletionFileTime = BitConverter.ToInt64(bytes, 16);
+
+            if (version == 2)
+            {
+                var charCount = BitConverter.ToInt32(bytes, 24);
+                var byteLen = Math.Min(bytes.Length - 28, Math.Max(0, charCount * 2));
+                if (byteLen <= 0) return false;
+                originalPath = System.Text.Encoding.Unicode.GetString(bytes, 28, byteLen).TrimEnd('\0');
+                return !string.IsNullOrWhiteSpace(originalPath);
+            }
+
+            if (version == 1)
+            {
+                originalPath = System.Text.Encoding.Unicode.GetString(bytes, 24, bytes.Length - 24).TrimEnd('\0');
+                return !string.IsNullOrWhiteSpace(originalPath);
+            }
+        }
+        catch
+        {
+            // Ignore unreadable metadata file
+        }
+
+        return false;
+    }
 
     public static FileOperationBatchResult DeleteToRecycleBin(IReadOnlyList<string> paths)
     {
@@ -1773,10 +1936,11 @@ public static class FileManagementService
         }
 
         // Pre-scan byte totals only for items that actually stream bytes
-        var (totalFiles, totalBytes) = await Task.Run(() =>
+        var (totalFiles, totalBytes, largestFileBytes) = await Task.Run(() =>
         {
             var files = 0;
             var bytes = 0L;
+            var maxFile = 0L;
             foreach (var item in plan)
             {
                 ct.ThrowIfCancellationRequested();
@@ -1796,12 +1960,35 @@ public static class FileManagementService
                 else
                 {
                     files++;
-                    bytes += SafeGetFileLength(item.SourcePath);
+                    var len = SafeGetFileLength(item.SourcePath);
+                    bytes += len;
+                    if (len > maxFile) maxFile = len;
                 }
             }
 
-            return (files, bytes);
+            return (files, bytes, maxFile);
         }, ct).ConfigureAwait(false);
+
+        if (totalBytes > 0)
+        {
+            var spaceCheck = DiskSpacePreflightService.CheckDestinationSpace(
+                destDir,
+                totalBytes,
+                largestFileBytes > 0 ? [largestFileBytes] : null);
+
+            if (!spaceCheck.HasEnoughSpace)
+            {
+                errors.Add(spaceCheck.SummaryMessage);
+                LiveTerminalBus.Error($"Aborted {(isMove ? "move" : "copy")}: {spaceCheck.SummaryMessage}");
+                return new FileOperationBatchResult(
+                    succeeded,
+                    skipped,
+                    failed + plan.Count,
+                    createdPaths,
+                    errors,
+                    ExceededRecycleBinOrAborted: true);
+            }
+        }
 
         var phase = isMove ? "Moving" : "Copying";
         var progressState = new TransferProgressTracker(phase, Math.Max(1, totalFiles), totalBytes, progress);
@@ -2185,6 +2372,13 @@ public static class FileManagementService
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSizeBytes);
         long totalCopied = 0;
 
+        // Always stream into a temp sibling when overwriting an existing file so cancel/disk-full
+        // NEVER truncates or destroys the user's pre-existing destination file!
+        var useTempStaging = overwriteExisting && File.Exists(destinationFile);
+        var writeTargetPath = useTempStaging
+            ? destinationFile + $".wsmcopy_{Guid.NewGuid():N}.tmp"
+            : destinationFile;
+
         try
         {
             await using (var srcStream = new FileStream(
@@ -2195,8 +2389,8 @@ public static class FileManagementService
                 65536,
                 FileOptions.SequentialScan | FileOptions.Asynchronous))
             await using (var dstStream = new FileStream(
-                destinationFile,
-                overwriteExisting ? FileMode.Create : FileMode.CreateNew,
+                writeTargetPath,
+                useTempStaging ? FileMode.CreateNew : (overwriteExisting ? FileMode.Create : FileMode.CreateNew),
                 FileAccess.Write,
                 FileShare.None,
                 65536,
@@ -2218,20 +2412,30 @@ public static class FileManagementService
                 throw new IOException(
                     $"Size verification failed copying '{sourceFile}' to '{destinationFile}': expected {expectedLength} bytes, copied {totalCopied} bytes.");
             }
+
+            if (useTempStaging)
+            {
+                if (TryGetEntryAttributes(destinationFile, out var existingAttrs) && (existingAttrs & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(destinationFile, NormalizeWritableAttributes(existingAttrs));
+                }
+
+                File.Move(writeTargetPath, destinationFile, overwrite: true);
+            }
         }
         catch
         {
-            // Never leave half-written corrupt destination files on cancellation or error
+            // Delete ONLY the temp/new partial file — never destroy a pre-existing destinationFile!
             try
             {
-                if (File.Exists(destinationFile))
+                if (File.Exists(writeTargetPath))
                 {
-                    if (TryGetEntryAttributes(destinationFile, out var partialAttrs) && (partialAttrs & FileAttributes.ReadOnly) != 0)
+                    if (TryGetEntryAttributes(writeTargetPath, out var partialAttrs) && (partialAttrs & FileAttributes.ReadOnly) != 0)
                     {
-                        File.SetAttributes(destinationFile, NormalizeWritableAttributes(partialAttrs));
+                        File.SetAttributes(writeTargetPath, NormalizeWritableAttributes(partialAttrs));
                     }
 
-                    File.Delete(destinationFile);
+                    File.Delete(writeTargetPath);
                 }
             }
             catch
@@ -2782,16 +2986,8 @@ public static class FileManagementService
 
     // ─── Archive Compress & Extract ───────────────────────────────────────────
 
-    public static bool IsArchiveFile(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return false;
-        }
-
-        var ext = Path.GetExtension(path.Trim());
-        return !string.IsNullOrEmpty(ext) && SupportedArchiveExtensions.Contains(ext);
-    }
+    public static bool IsArchiveFile(string? path) =>
+        ArchiveVolumeGrouper.IsSupportedArchivePath(path);
 
     public static async Task<FileOperationBatchResult> CompressEntriesAsync(
         IReadOnlyList<string> sourcePaths,
@@ -3198,6 +3394,30 @@ public static class FileManagementService
             return await ExtractZipAsync(normalizedArchive, normalizedDest, progress, ct).ConfigureAwait(false);
         }
 
+        // Wave 5: Prefer bundled LGPL 7z.dll / ZstdSharp native engine (zero external 7z.exe install required)
+        if (ArchiveNativeHost.EnsureInitialized(out _, out _) ||
+            normalizedArchive.EndsWith(".tar.zst", StringComparison.OrdinalIgnoreCase) ||
+            normalizedArchive.EndsWith(".tzst", StringComparison.OrdinalIgnoreCase) ||
+            normalizedArchive.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ||
+            normalizedArchive.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase))
+        {
+            var batch = await ArchiveEngineService.ExtractBatchAsync(
+                [normalizedArchive],
+                normalizedDest,
+                ArchiveExtractionMode.MergeIntoSingleFolder,
+                FileCollisionBehavior.Overwrite,
+                password: null,
+                specificEntryIndices: null,
+                progress: progress,
+                ct: ct).ConfigureAwait(false);
+            return new FileOperationBatchResult(
+                batch.EntriesProcessed,
+                batch.SkippedCount,
+                batch.FailedCount,
+                batch.CreatedPaths,
+                batch.Errors);
+        }
+
         return await ExtractExternalArchiveAsync(normalizedArchive, normalizedDest, progress, ct).ConfigureAwait(false);
     }
 
@@ -3323,6 +3543,56 @@ public static class FileManagementService
         }
     }
 
+    public static bool ValidateExternalArchiveEntryPaths(
+        IEnumerable<string> entryPaths,
+        string destinationDirectory,
+        out string? violationReason)
+    {
+        var destFull = EnsureTrailingSeparator(Path.GetFullPath(destinationDirectory));
+
+        foreach (var raw in entryPaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var cleaned = raw.Trim().Replace('/', '\\');
+            if (Path.IsPathRooted(cleaned) || cleaned.StartsWith("\\", StringComparison.Ordinal) ||
+                (cleaned.Length >= 2 && cleaned[1] == ':'))
+            {
+                violationReason = $"Archive entry '{raw}' uses an absolute path (blocked for Zip-Slip protection).";
+                return false;
+            }
+
+            var segments = cleaned.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Any(s => s == ".."))
+            {
+                violationReason = $"Archive entry '{raw}' attempts parent directory traversal ('..') outside destination.";
+                return false;
+            }
+
+            try
+            {
+                var candidate = Path.GetFullPath(Path.Combine(destFull, cleaned));
+                if (!candidate.StartsWith(destFull, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(EnsureTrailingSeparator(candidate), destFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    violationReason = $"Archive entry '{raw}' resolves outside destination directory '{destinationDirectory}'.";
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                violationReason = $"Archive entry '{raw}' has an invalid path: {ex.Message}";
+                return false;
+            }
+        }
+
+        violationReason = null;
+        return true;
+    }
+
     private static async Task<FileOperationBatchResult> ExtractExternalArchiveAsync(
         string archivePath,
         string destinationDirectory,
@@ -3339,18 +3609,65 @@ public static class FileManagementService
 
         if (sevenZipExe is not null)
         {
+            // Pre-flight Zip-Slip & symlink inspection via `7z l -slt`
+            var (listCode, listOut, _) = await RunExternalProcessAsync(
+                sevenZipExe, ["l", "-slt", archivePath], workingDirectory: null, ct).ConfigureAwait(false);
+            if (listCode == 0 && !string.IsNullOrWhiteSpace(listOut))
+            {
+                var listedPaths = new List<string>();
+                foreach (var rawLine in listOut.Split('\n'))
+                {
+                    var line = rawLine.Trim();
+                    if (line.StartsWith("Path = ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var entry = line["Path = ".Length..].Trim();
+                        if (!string.Equals(entry, archivePath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            listedPaths.Add(entry);
+                        }
+                    }
+                    else if (line.StartsWith("Symbolic Link = ", StringComparison.OrdinalIgnoreCase) &&
+                             line.Length > "Symbolic Link = ".Length)
+                    {
+                        var symMsg = $"Blocked archive extraction: '{Path.GetFileName(archivePath)}' contains a symbolic link entry ({line}).";
+                        LiveTerminalBus.Error(symMsg);
+                        return new FileOperationBatchResult(0, 0, 1, [], [symMsg]);
+                    }
+                }
+
+                if (!ValidateExternalArchiveEntryPaths(listedPaths, cleanDest, out var violation))
+                {
+                    LiveTerminalBus.Error(violation!);
+                    return new FileOperationBatchResult(0, 0, 1, [], [violation!]);
+                }
+            }
+
             executable = sevenZipExe;
             args =
             [
                 "x",
                 archivePath,
                 "-o" + cleanDest,
-                "-y"
+                "-y",
+                "-snld"
             ];
         }
         else
         {
             executable = ResolveWindowsTarExecutable();
+            // Pre-flight Zip-Slip inspection via `tar -tf`
+            var (listCode, listOut, _) = await RunExternalProcessAsync(
+                executable, ["-tf", archivePath], workingDirectory: null, ct).ConfigureAwait(false);
+            if (listCode == 0 && !string.IsNullOrWhiteSpace(listOut))
+            {
+                var listedPaths = listOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (!ValidateExternalArchiveEntryPaths(listedPaths, cleanDest, out var violation))
+                {
+                    LiveTerminalBus.Error(violation!);
+                    return new FileOperationBatchResult(0, 0, 1, [], [violation!]);
+                }
+            }
+
             args =
             [
                 "-xf",

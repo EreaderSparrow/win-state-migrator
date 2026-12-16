@@ -1,7 +1,7 @@
 using System.Buffers;
+using System.Globalization;
 using System.IO.Enumeration;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 
@@ -20,7 +20,8 @@ public sealed record AdvancedSearchQuery(
     DateTimeOffset? ModifiedBeforeUtc = null,
     bool IncludeHidden = false,
     bool ExcludeSystemFolders = true,
-    int MaxResults = 5000);
+    int MaxResults = 5000,
+    bool IncludeFolders = false);
 
 public sealed record SearchMatch(
     string Name,
@@ -29,7 +30,8 @@ public sealed record SearchMatch(
     string DriveRoot,
     string Extension,
     long SizeBytes,
-    DateTimeOffset LastWriteUtc);
+    DateTimeOffset LastWriteUtc,
+    bool IsDirectory = false);
 
 public sealed record FileTransferProgress(
     int CompletedCount,
@@ -123,6 +125,9 @@ public static class AdvancedSearchService
 
             try
             {
+                // Round-robin across all valid roots so multi-drive searches scan C:, D:, E:, etc.
+                // fairly instead of exhausting MaxResults on the first drive before touching the rest.
+                var activeRoots = new Queue<(string DriveRoot, Stack<string> Stack)>();
                 foreach (var root in query.SearchRoots)
                 {
                     if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
@@ -133,11 +138,29 @@ public static class AdvancedSearchService
                     var driveRoot = Path.GetPathRoot(root)?.TrimEnd('\\') ?? root;
                     var stack = new Stack<string>();
                     stack.Push(root);
+                    activeRoots.Enqueue((driveRoot, stack));
+                }
 
-                    while (stack.Count > 0 && matchedCount < query.MaxResults)
+                var foldersEligible = query.IncludeFolders &&
+                                      extSet is null &&
+                                      (!query.MinSizeBytes.HasValue || query.MinSizeBytes.Value <= 0);
+
+                var initialRootCount = Math.Max(1, activeRoots.Count);
+                var perTurnMatchCap = Math.Max(1, Math.Min(64, query.MaxResults / initialRootCount));
+
+                while (activeRoots.Count > 0 && matchedCount < query.MaxResults)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var (driveRoot, stack) = activeRoots.Dequeue();
+
+                    // Process a bounded burst of directories/matches per drive turn for good I/O locality + multi-drive fairness
+                    var dirsThisTurn = 0;
+                    var matchesThisTurn = 0;
+                    while (stack.Count > 0 && dirsThisTurn < 16 && matchesThisTurn < perTurnMatchCap && matchedCount < query.MaxResults)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         var currentDir = stack.Pop();
+                        dirsThisTurn++;
 
                         var subDirs = new List<string>();
                         var matchesInDir = new List<SearchMatch>();
@@ -156,7 +179,29 @@ public static class AdvancedSearchService
                                             return false;
                                         }
 
-                                        subDirs.Add(entry.ToFullPath());
+                                        var dirFullPath = entry.ToFullPath();
+                                        subDirs.Add(dirFullPath);
+
+                                        if (foldersEligible && matchedCount + matchesInDir.Count < query.MaxResults)
+                                        {
+                                            var dirMtime = entry.LastWriteTimeUtc;
+                                            if (query.ModifiedAfterUtc.HasValue && dirMtime < query.ModifiedAfterUtc.Value) return false;
+                                            if (query.ModifiedBeforeUtc.HasValue && dirMtime > query.ModifiedBeforeUtc.Value) return false;
+
+                                            if (MatchesNameQuery(dirName, dirFullPath, trimmedQuery, query.MatchFullPath, compiledRegex, stringComparison))
+                                            {
+                                                matchesInDir.Add(new SearchMatch(
+                                                    Name: dirName,
+                                                    FullPath: dirFullPath,
+                                                    DirectoryPath: currentDir,
+                                                    DriveRoot: driveRoot,
+                                                    Extension: "DIR",
+                                                    SizeBytes: 0,
+                                                    LastWriteUtc: dirMtime,
+                                                    IsDirectory: true));
+                                            }
+                                        }
+
                                         return false;
                                     }
 
@@ -185,19 +230,8 @@ public static class AdvancedSearchService
                                     string? fullPath = null;
                                     if (trimmedQuery is not null)
                                     {
-                                        var targetText = query.MatchFullPath ? (fullPath = entry.ToFullPath()) : fileName;
-                                        if (compiledRegex is not null)
-                                        {
-                                            try
-                                            {
-                                                if (!compiledRegex.IsMatch(targetText)) return false;
-                                            }
-                                            catch (RegexMatchTimeoutException)
-                                            {
-                                                return false;
-                                            }
-                                        }
-                                        else if (!targetText.Contains(trimmedQuery, stringComparison))
+                                        fullPath = query.MatchFullPath ? entry.ToFullPath() : null;
+                                        if (!MatchesNameQuery(fileName, fullPath ?? fileName, trimmedQuery, query.MatchFullPath, compiledRegex, stringComparison))
                                         {
                                             return false;
                                         }
@@ -211,7 +245,8 @@ public static class AdvancedSearchService
                                         DriveRoot: driveRoot,
                                         Extension: ext,
                                         SizeBytes: len,
-                                        LastWriteUtc: mtime));
+                                        LastWriteUtc: mtime,
+                                        IsDirectory: false));
                                     return true;
                                 },
                                 enumOpts);
@@ -234,6 +269,7 @@ public static class AdvancedSearchService
                         {
                             await channel.Writer.WriteAsync(m, cancellationToken);
                             matchedCount++;
+                            matchesThisTurn++;
                             if (matchedCount >= query.MaxResults)
                             {
                                 break;
@@ -251,6 +287,11 @@ public static class AdvancedSearchService
                             lastReportedTick = now;
                             onScannedCountChanged?.Invoke(scannedFiles);
                         }
+                    }
+
+                    if (stack.Count > 0 && matchedCount < query.MaxResults)
+                    {
+                        activeRoots.Enqueue((driveRoot, stack));
                     }
                 }
 
@@ -284,6 +325,37 @@ public static class AdvancedSearchService
     {
         Directory.CreateDirectory(destinationDirectory);
 
+        // Pre-flight disk space & FAT32 check before transferring any bytes
+        long requiredBytes = 0;
+        long largestFileBytes = 0;
+        var destRoot = Path.GetPathRoot(Path.GetFullPath(destinationDirectory)) ?? string.Empty;
+        foreach (var src in sourceFiles)
+        {
+            if (!File.Exists(src)) continue;
+            var sameVol = moveFiles && string.Equals(Path.GetPathRoot(Path.GetFullPath(src)), destRoot, StringComparison.OrdinalIgnoreCase);
+            if (sameVol) continue;
+            try
+            {
+                var len = new FileInfo(src).Length;
+                requiredBytes += len;
+                if (len > largestFileBytes) largestFileBytes = len;
+            }
+            catch { }
+        }
+
+        if (requiredBytes > 0)
+        {
+            var spaceCheck = DiskSpacePreflightService.CheckDestinationSpace(
+                destinationDirectory,
+                requiredBytes,
+                largestFileBytes > 0 ? [largestFileBytes] : null);
+
+            if (!spaceCheck.HasEnoughSpace)
+            {
+                return new FileTransferSummary(0, 0, sourceFiles.Count, 0, [spaceCheck.SummaryMessage]);
+            }
+        }
+
         var succeeded = 0;
         var skipped = 0;
         var failed = 0;
@@ -297,6 +369,22 @@ public static class AdvancedSearchService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var src = sourceFiles[i];
+                if (Directory.Exists(src))
+                {
+                    var dirResult = await FileManagementService.CopyOrMoveEntriesAsync(
+                        [src],
+                        destinationDirectory,
+                        isMove: moveFiles,
+                        collision: overwriteExisting ? FileCollisionBehavior.Overwrite : FileCollisionBehavior.AutoRename,
+                        progress: null,
+                        ct: cancellationToken).ConfigureAwait(false);
+                    succeeded += dirResult.SucceededCount;
+                    skipped += dirResult.SkippedCount;
+                    failed += dirResult.FailedCount;
+                    errors.AddRange(dirResult.Errors);
+                    continue;
+                }
+
                 if (!File.Exists(src))
                 {
                     skipped++;
@@ -336,10 +424,12 @@ public static class AdvancedSearchService
                         continue;
                     }
 
-                    // Safe cross-drive stream copy -> verify -> atomic rename -> delete source (if Move)
-                    var tempDest = dest + ".wsmtmp";
+                    // Safe cross-drive stream copy -> verify -> atomic rename -> clear ReadOnly & delete source (if Move)
+                    var tempDest = dest + $".wsmtmp_{Guid.NewGuid():N}";
                     try
                     {
+                        long copiedForFile = 0;
+                        var lastProgressTick = Environment.TickCount64;
                         await using (var inStream = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan | FileOptions.Asynchronous))
                         await using (var outStream = new FileStream(tempDest, FileMode.Create, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
                         {
@@ -347,6 +437,15 @@ public static class AdvancedSearchService
                             while ((read = await inStream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
                             {
                                 await outStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                                copiedForFile += read;
+
+                                var nowTick = Environment.TickCount64;
+                                if (progress is not null && nowTick - lastProgressTick >= 150)
+                                {
+                                    lastProgressTick = nowTick;
+                                    var pct = srcSize > 0 ? (int)Math.Clamp((copiedForFile * 100L) / srcSize, 0, 100) : 100;
+                                    progress.Report(new FileTransferProgress(i, sourceFiles.Count, totalBytes + copiedForFile, $"{fileName} ({pct}%)"));
+                                }
                             }
                             await outStream.FlushAsync(cancellationToken);
                         }
@@ -358,15 +457,27 @@ public static class AdvancedSearchService
                         }
 
                         File.SetLastWriteTimeUtc(tempDest, srcInfo.LastWriteTimeUtc);
+                        if (File.Exists(dest))
+                        {
+                            ClearReadOnlyIfSet(dest);
+                        }
                         File.Move(tempDest, dest, overwrite: true);
 
                         if (moveFiles)
                         {
+                            ClearReadOnlyIfSet(src);
                             File.Delete(src);
                         }
 
                         totalBytes += srcSize;
                         succeeded++;
+                    }
+                    catch (IOException ioEx) when (DiskSpacePreflightService.IsDiskFullException(ioEx))
+                    {
+                        try { if (File.Exists(tempDest)) File.Delete(tempDest); } catch { }
+                        errors.Add($"Transfer aborted: destination drive ran out of disk space ({ioEx.Message}).");
+                        failed += sourceFiles.Count - i;
+                        break;
                     }
                     catch
                     {
@@ -395,21 +506,133 @@ public static class AdvancedSearchService
         return new FileTransferSummary(succeeded, skipped, failed, totalBytes, errors);
     }
 
+    /// <summary>
+    /// Routes single-path Recycle Bin deletion through FileManagementService's STA-safe
+    /// COM IFileOperation engine (with >260-char path support and clean error reporting).
+    /// </summary>
     public static bool TryDeleteToRecycleBin(string path)
     {
-        if (!OperatingSystem.IsWindows() || (!File.Exists(path) && !Directory.Exists(path)))
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(path) || (!File.Exists(path) && !Directory.Exists(path)))
         {
             return false;
         }
 
-        var op = new SHFILEOPSTRUCT
+        var result = FileManagementService.DeleteToRecycleBin([path]);
+        return result.SucceededCount > 0 && result.FailedCount == 0 && !result.ExceededRecycleBinOrAborted;
+    }
+
+    /// <summary>
+    /// Parses a user size input such as "100" (with dropdown unit) OR "100MB" / "2.5 GB" / "500 KB".
+    /// Returns false with a user-facing error message if the text is non-empty and invalid.
+    /// </summary>
+    public static bool TryParseSizeFilter(string? text, string defaultUnit, out long? bytes, out string? errorMessage)
+    {
+        bytes = null;
+        errorMessage = null;
+        if (string.IsNullOrWhiteSpace(text))
         {
-            wFunc = FO_DELETE,
-            pFrom = path + "\0\0",
-            fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT
+            return true;
+        }
+
+        var trimmed = text.Trim();
+        var unit = defaultUnit;
+
+        var match = Regex.Match(trimmed, @"^(?<num>[+-]?\d+(?:[.,]\d+)?)\s*(?<unit>TB|GB|MB|KB|B)?$", RegexOptions.IgnoreCase);
+        if (!match.Success)
+        {
+            errorMessage = $"Invalid size filter '{trimmed}'. Enter a number (e.g. 100 or 2.5 GB).";
+            return false;
+        }
+
+        var numPart = match.Groups["num"].Value.Replace(',', '.');
+        if (match.Groups["unit"].Success && !string.IsNullOrWhiteSpace(match.Groups["unit"].Value))
+        {
+            unit = match.Groups["unit"].Value.ToUpperInvariant();
+        }
+
+        if (!double.TryParse(numPart, NumberStyles.Float, CultureInfo.InvariantCulture, out var val) || val < 0 || double.IsNaN(val) || double.IsInfinity(val))
+        {
+            errorMessage = $"Invalid size filter '{trimmed}'. Size must be a non-negative number.";
+            return false;
+        }
+
+        var mult = unit.ToUpperInvariant() switch
+        {
+            "KB" => 1024d,
+            "MB" => 1024d * 1024d,
+            "GB" => 1024d * 1024d * 1024d,
+            "TB" => 1024d * 1024d * 1024d * 1024d,
+            _ => 1d
         };
 
-        return SHFileOperation(ref op) == 0 && !op.fAnyOperationsAborted;
+        bytes = (long)(val * mult);
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves date presets using local midnight for "Today" so late-night users in negative UTC offsets
+    /// see files modified today in their local timezone.
+    /// </summary>
+    public static (DateTimeOffset? AfterUtc, DateTimeOffset? BeforeUtc) ResolveDatePreset(
+        string preset,
+        DateTimeOffset? localNowOverride = null)
+    {
+        var localNow = localNowOverride ?? DateTimeOffset.Now;
+        var utcNow = localNow.ToUniversalTime();
+        var localMidnightUtc = new DateTimeOffset(localNow.Year, localNow.Month, localNow.Day, 0, 0, 0, localNow.Offset).ToUniversalTime();
+
+        return preset switch
+        {
+            "Today" => (localMidnightUtc, null),
+            "Last 7 days" => (utcNow.AddDays(-7), null),
+            "Last 30 days" => (utcNow.AddDays(-30), null),
+            "Last 6 months" => (utcNow.AddMonths(-6), null),
+            "Last year" => (utcNow.AddYears(-1), null),
+            "Older than 1 year" => (null, utcNow.AddYears(-1)),
+            _ => (null, null)
+        };
+    }
+
+    private static bool MatchesNameQuery(
+        string name,
+        string fullPath,
+        string? trimmedQuery,
+        bool matchFullPath,
+        Regex? compiledRegex,
+        StringComparison stringComparison)
+    {
+        if (trimmedQuery is null)
+        {
+            return true;
+        }
+
+        var targetText = matchFullPath ? fullPath : name;
+        if (compiledRegex is not null)
+        {
+            try
+            {
+                return compiledRegex.IsMatch(targetText);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return false;
+            }
+        }
+
+        return targetText.Contains(trimmedQuery, stringComparison);
+    }
+
+    private static void ClearReadOnlyIfSet(string filePath)
+    {
+        try
+        {
+            var attrs = File.GetAttributes(filePath);
+            if ((attrs & FileAttributes.ReadOnly) != 0)
+            {
+                File.SetAttributes(filePath, attrs & ~FileAttributes.ReadOnly);
+            }
+        }
+        catch { }
     }
 
     private static string GetUniqueDestinationPath(string dir, string fileName)
@@ -426,29 +649,4 @@ public static class AdvancedSearchService
 
         return candidate;
     }
-
-    private const uint FO_DELETE = 0x0003;
-    private const ushort FOF_SILENT = 0x0004;
-    private const ushort FOF_NOCONFIRMATION = 0x0010;
-    private const ushort FOF_ALLOWUNDO = 0x0040;
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct SHFILEOPSTRUCT
-    {
-        public nint hwnd;
-        public uint wFunc;
-        [MarshalAs(UnmanagedType.LPWStr)]
-        public string pFrom;
-        [MarshalAs(UnmanagedType.LPWStr)]
-        public string? pTo;
-        public ushort fFlags;
-        [MarshalAs(UnmanagedType.Bool)]
-        public bool fAnyOperationsAborted;
-        public nint hNameMappings;
-        [MarshalAs(UnmanagedType.LPWStr)]
-        public string? lpszProgressTitle;
-    }
-
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    private static extern int SHFileOperation(ref SHFILEOPSTRUCT lpFileOp);
 }

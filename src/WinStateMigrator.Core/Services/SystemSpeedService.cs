@@ -4,9 +4,12 @@ using System.IO.Enumeration;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.Win32;
+using WinStateMigrator.Core.Models;
 
 namespace WinStateMigrator.Core.Services;
 
@@ -189,31 +192,31 @@ public static partial class SystemSpeedService
         var progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
         var userTemp = Path.GetTempPath();
 
-        var specs = new (string Id, string Name, string Desc, string[] Paths, bool IsRecycleBin, bool Admin, bool DefaultOn)[]
+        var specs = new (string Id, string Name, string Desc, string[] Paths, bool IsRecycleBin, bool Admin, bool DefaultOn, TimeSpan? MinAge)[]
         {
-            ("user-temp", "User Temporary Files", "Safe temporary scratch files in %TEMP%", [userTemp], false, false, true),
-            ("win-temp", "Windows Temp Folder", "System-wide temp files in C:\\Windows\\Temp", [Path.Combine(winDir, "Temp")], false, true, true),
+            ("user-temp", "User Temporary Files", "Safe temporary scratch files in %TEMP% (24h safety grace — skips recent/in-flight installer files)", [userTemp], false, false, true, TimeSpan.FromHours(24)),
+            ("win-temp", "Windows Temp Folder", "System-wide temp files in C:\\Windows\\Temp (24h safety grace — skips recent/in-flight files)", [Path.Combine(winDir, "Temp")], false, true, true, TimeSpan.FromHours(24)),
             ("gpu-shaders", "DirectX & GPU Shader Caches", "Rebuilt automatically by games (D3DSCache, NVIDIA DXCache/GLCache, AMD DxCache)",
                 [
                     Path.Combine(localAppData, "D3DSCache"),
                     Path.Combine(localAppData, "NVIDIA", "DXCache"),
                     Path.Combine(localAppData, "NVIDIA", "GLCache"),
                     Path.Combine(localAppData, "AMD", "DxCache")
-                ], false, false, true),
+                ], false, false, true, null),
             ("crash-dumps", "Crash Dumps & Error Reports", "Old minidumps and Windows Error Reporting archives",
                 [
                     Path.Combine(localAppData, "CrashDumps"),
                     Path.Combine(progData, "Microsoft", "Windows", "WER", "ReportArchive"),
                     Path.Combine(progData, "Microsoft", "Windows", "WER", "ReportQueue")
-                ], false, false, true),
+                ], false, false, true, null),
             ("browser-cache", "Browser Disk Caches (Safe)", "Clears Chrome, Edge, Brave & Firefox caches ONLY — never touches passwords, history, or bookmarks",
-                GetBrowserCachePaths(localAppData), false, false, true),
+                GetBrowserCachePaths(localAppData), false, false, true, null),
             ("win-update-cache", "Windows Update Download Cache", "Leftover installer packages in SoftwareDistribution\\Download",
-                [Path.Combine(winDir, "SoftwareDistribution", "Download")], false, true, false),
+                [Path.Combine(winDir, "SoftwareDistribution", "Download")], false, true, false, null),
             ("delivery-opt", "Delivery Optimization Cache", "Peer-to-peer Windows Update cache files",
-                [Path.Combine(winDir, "ServiceProfiles", "NetworkService", "AppData", "Local", "Microsoft", "Windows", "DeliveryOptimization", "Cache")], false, true, false),
+                [Path.Combine(winDir, "ServiceProfiles", "NetworkService", "AppData", "Local", "Microsoft", "Windows", "DeliveryOptimization", "Cache")], false, true, false, null),
             ("recycle-bin", "Windows Recycle Bin", "Permanently empties deleted files sitting in the Recycle Bin",
-                [], true, false, false)
+                [], true, false, false, null)
         };
 
         var results = new List<JunkCategoryScanResult>(specs.Length);
@@ -227,11 +230,39 @@ public static partial class SystemSpeedService
                 continue;
             }
 
-            var (count, bytes) = MeasurePaths(s.Paths, cancellationToken);
+            var (count, bytes) = MeasurePaths(s.Paths, cancellationToken, s.MinAge);
             results.Add(new JunkCategoryScanResult(s.Id, s.Name, s.Desc, s.Paths, false, s.Admin, s.DefaultOn, count, bytes));
         }
 
         return results;
+    }
+
+    public static List<string> DetectRunningBrowsers()
+    {
+        var found = new List<string>();
+        var browserMap = new (string ProcName, string Label)[]
+        {
+            ("chrome", "Google Chrome"),
+            ("msedge", "Microsoft Edge"),
+            ("firefox", "Mozilla Firefox"),
+            ("brave", "Brave"),
+            ("opera", "Opera"),
+            ("vivaldi", "Vivaldi")
+        };
+
+        foreach (var (procName, label) in browserMap)
+        {
+            try
+            {
+                var procs = Process.GetProcessesByName(procName);
+                var running = procs.Length > 0;
+                foreach (var p in procs) p.Dispose();
+                if (running) found.Add(label);
+            }
+            catch { }
+        }
+
+        return found;
     }
 
     public static JunkCleanSummary CleanJunkCategories(
@@ -263,6 +294,9 @@ public static partial class SystemSpeedService
                 continue;
             }
 
+            // Enforce 24h safety grace period on User Temp & Windows Temp to protect active installers & pending-reboot payloads
+            TimeSpan? minAge = cat.Id is "user-temp" or "win-temp" ? TimeSpan.FromHours(24) : null;
+
             foreach (var root in cat.TargetPaths)
             {
                 if (!Directory.Exists(root))
@@ -270,7 +304,7 @@ public static partial class SystemSpeedService
                     continue;
                 }
 
-                CleanDirectoryContentsSafe(root, ref deleted, ref skipped, ref bytesFreed, cancellationToken);
+                CleanDirectoryContentsSafe(root, ref deleted, ref skipped, ref bytesFreed, cancellationToken, minAge);
             }
         }
 
@@ -313,10 +347,14 @@ public static partial class SystemSpeedService
         return paths.ToArray();
     }
 
-    public static (int FileCount, long TotalBytes) MeasurePaths(IEnumerable<string> directories, CancellationToken cancellationToken = default)
+    public static (int FileCount, long TotalBytes) MeasurePaths(
+        IEnumerable<string> directories,
+        CancellationToken cancellationToken = default,
+        TimeSpan? minFileAge = null)
     {
         var count = 0;
         long totalBytes = 0;
+        var cutoffUtc = minFileAge.HasValue ? DateTimeOffset.UtcNow - minFileAge.Value : (DateTimeOffset?)null;
 
         foreach (var dir in directories)
         {
@@ -341,11 +379,11 @@ public static partial class SystemSpeedService
                 var current = stack.Pop();
                 try
                 {
-                    var enumerable = new FileSystemEnumerable<(long Size, bool IsDir, string? SubPath)>(
+                    var enumerable = new FileSystemEnumerable<(long Size, bool IsDir, string? SubPath, DateTimeOffset LastWriteUtc)>(
                         current,
                         (ref FileSystemEntry e) => e.IsDirectory
-                            ? (0L, true, e.ToFullPath())
-                            : (e.Length, false, null),
+                            ? (0L, true, e.ToFullPath(), DateTimeOffset.MinValue)
+                            : (e.Length, false, null, e.LastWriteTimeUtc),
                         enumOpts);
 
                     foreach (var item in enumerable)
@@ -356,6 +394,10 @@ public static partial class SystemSpeedService
                         }
                         else
                         {
+                            if (cutoffUtc.HasValue && item.LastWriteUtc > cutoffUtc.Value)
+                            {
+                                continue;
+                            }
                             count++;
                             totalBytes += item.Size;
                         }
@@ -373,12 +415,15 @@ public static partial class SystemSpeedService
         ref int filesDeleted,
         ref int filesSkipped,
         ref long bytesFreed,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeSpan? minFileAge = null)
     {
         if (!Directory.Exists(directoryPath))
         {
             return;
         }
+
+        var cutoffUtc = minFileAge.HasValue ? DateTime.UtcNow - minFileAge.Value : (DateTime?)null;
 
         var opts = new EnumerationOptions
         {
@@ -396,7 +441,14 @@ public static partial class SystemSpeedService
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var len = new FileInfo(file).Length;
+                var fi = new FileInfo(file);
+                if (cutoffUtc.HasValue && fi.LastWriteTimeUtc > cutoffUtc.Value)
+                {
+                    filesSkipped++;
+                    continue;
+                }
+
+                var len = fi.Length;
                 File.Delete(file);
                 filesDeleted++;
                 bytesFreed += len;
@@ -414,7 +466,7 @@ public static partial class SystemSpeedService
         foreach (var sub in subDirs)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            CleanDirectoryContentsSafe(sub, ref filesDeleted, ref filesSkipped, ref bytesFreed, cancellationToken);
+            CleanDirectoryContentsSafe(sub, ref filesDeleted, ref filesSkipped, ref bytesFreed, cancellationToken, minFileAge);
             try
             {
                 if (!Directory.EnumerateFileSystemEntries(sub).Any())
@@ -657,6 +709,9 @@ public static partial class SystemSpeedService
 
         try
         {
+            // Snapshot deleted startup entry to %LOCALAPPDATA%\WinStateMigrator\undo\ before removal so it can be recovered
+            SaveStartupDeleteUndoBackup(app);
+
             switch (app.SourceType)
             {
                 case StartupSourceType.UwpStore:
@@ -898,13 +953,13 @@ public static partial class SystemSpeedService
             return ("Unknown Publisher", null);
         }
 
-        string? publisher = null;
+        string? peCompany = null;
         string? friendlyName = null;
 
         try
         {
             var fvi = FileVersionInfo.GetVersionInfo(cacheKey);
-            publisher = CleanMetadataString(fvi.CompanyName);
+            peCompany = CleanMetadataString(fvi.CompanyName);
             var product = CleanMetadataString(fvi.ProductName);
             var description = CleanMetadataString(fvi.FileDescription);
             friendlyName = !string.IsNullOrWhiteSpace(product) && !GenericExecutableNames.Contains(product)
@@ -913,12 +968,22 @@ public static partial class SystemSpeedService
         }
         catch { }
 
-        if (string.IsNullOrWhiteSpace(publisher))
+        // Security-first: verify Authenticode signature via WinVerifyTrust BEFORE trusting spoofable PE CompanyName!
+        string publisher;
+        if (VerifyAuthenticodeSignature(cacheKey, out var verifiedSigner) && !string.IsNullOrWhiteSpace(verifiedSigner))
         {
-            publisher = TryExtractAuthenticodePublisher(cacheKey);
+            publisher = verifiedSigner;
+        }
+        else if (!string.IsNullOrWhiteSpace(peCompany))
+        {
+            publisher = $"{peCompany} (Unsigned)";
+        }
+        else
+        {
+            publisher = "Unsigned / Unknown";
         }
 
-        var resolved = (string.IsNullOrWhiteSpace(publisher) ? "Unknown Publisher" : publisher, friendlyName);
+        var resolved = (publisher, friendlyName);
         if (PublisherCache.Count > 512)
         {
             PublisherCache.Clear();
@@ -1920,6 +1985,36 @@ public static partial class SystemSpeedService
                     if (task is not null)
                     {
                         task.Enabled = enable;
+                        if (enable)
+                        {
+                            // Also re-enable any disabled Logon (9) or Boot (8) triggers so the task truly starts at logon again
+                            try
+                            {
+                                dynamic def = task.Definition;
+                                dynamic triggers = def.Triggers;
+                                int trigCount = (int)triggers.Count;
+                                var modified = false;
+                                for (var t = 1; t <= trigCount; t++)
+                                {
+                                    dynamic trig = triggers[t];
+                                    int trigType = (int)trig.Type;
+                                    if ((trigType == 9 || trigType == 8) && !(bool)trig.Enabled)
+                                    {
+                                        trig.Enabled = true;
+                                        modified = true;
+                                    }
+                                }
+                                if (modified)
+                                {
+                                    // TASK_UPDATE = 4
+                                    rootFolder.RegisterTaskDefinition(taskPath, def, 4, null, null, 0, null);
+                                }
+                            }
+                            catch
+                            {
+                                // Non-fatal if trigger update requires elevated principal
+                            }
+                        }
                         return true;
                     }
                 }
@@ -2260,6 +2355,255 @@ public static partial class SystemSpeedService
         return null;
     }
 
+    private static void SaveStartupDeleteUndoBackup(StartupAppEntry app)
+    {
+        try
+        {
+            var undoDir = TweakUndoSnapshotService.GetUndoDirectory();
+            var safeName = string.Concat((app.Name ?? "startup").Select(c => char.IsLetterOrDigit(c) ? c : '_'));
+            var backupPath = Path.Combine(undoDir, $"startup_deleted_{safeName}_{DateTime.Now:yyyyMMdd_HHmmss}.json");
+            var json = JsonSerializer.Serialize(app, BackupManifest.JsonOptions);
+            File.WriteAllText(backupPath, json, Encoding.UTF8);
+
+            if (app.SourceType == StartupSourceType.StartupFolder &&
+                !string.IsNullOrWhiteSpace(app.ShortcutFilePath) &&
+                File.Exists(app.ShortcutFilePath))
+            {
+                File.Copy(app.ShortcutFilePath, backupPath + ".lnk.bak", overwrite: true);
+            }
+        }
+        catch
+        {
+            // Best-effort undo backup
+        }
+    }
+
+    public static bool VerifyAuthenticodeSignature(string filePath, out string? verifiedPublisher)
+    {
+        verifiedPublisher = null;
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return false;
+        }
+
+        // 1. Direct embedded PE Authenticode signature verification (third-party apps & signed installers)
+        if (VerifyFileWithWinTrust(filePath))
+        {
+            verifiedPublisher = TryExtractAuthenticodePublisher(filePath);
+            if (!string.IsNullOrWhiteSpace(verifiedPublisher))
+            {
+                return true;
+            }
+        }
+
+        // 2. Windows Catalog signature verification (inbox Windows 10/11 binaries like SecurityHealthSystray, notepad, explorer)
+        if (TryVerifyViaWindowsCatalog(filePath, out var catalogSigner))
+        {
+            verifiedPublisher = catalogSigner;
+            return !string.IsNullOrWhiteSpace(verifiedPublisher);
+        }
+
+        return false;
+    }
+
+    private static bool VerifyFileWithWinTrust(string filePath)
+    {
+        var filePtr = nint.Zero;
+        var fileInfoPtr = nint.Zero;
+        try
+        {
+            filePtr = Marshal.StringToCoTaskMemUni(filePath);
+            var fileInfo = new WINTRUST_FILE_INFO
+            {
+                cbStruct = (uint)Marshal.SizeOf<WINTRUST_FILE_INFO>(),
+                pcwszFilePath = filePtr,
+                hFile = nint.Zero,
+                pgKnownSubject = nint.Zero
+            };
+            fileInfoPtr = Marshal.AllocCoTaskMem(Marshal.SizeOf<WINTRUST_FILE_INFO>());
+            Marshal.StructureToPtr(fileInfo, fileInfoPtr, fDeleteOld: false);
+
+            var data = new WINTRUST_DATA
+            {
+                cbStruct = (uint)Marshal.SizeOf<WINTRUST_DATA>(),
+                dwUIChoice = 2,             // WTD_UI_NONE
+                fdwRevocationChecks = 0,    // WTD_REVOKE_NONE (fast & offline-safe)
+                dwUnionChoice = 1,          // WTD_CHOICE_FILE
+                pFile = fileInfoPtr,
+                dwStateAction = 0,          // WTD_STATEACTION_IGNORE
+                dwProvFlags = 0x00001000    // WTD_CACHE_ONLY_URL_RETRIEVAL
+            };
+
+            var action = WinTrustActionGenericVerifyV2;
+            return WinVerifyTrust(nint.Zero, ref action, ref data) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (fileInfoPtr != nint.Zero) Marshal.FreeCoTaskMem(fileInfoPtr);
+            if (filePtr != nint.Zero) Marshal.FreeCoTaskMem(filePtr);
+        }
+    }
+
+    private static bool TryVerifyViaWindowsCatalog(string filePath, out string? catalogPublisher)
+    {
+        catalogPublisher = null;
+        nint hCatAdmin = nint.Zero;
+        nint hCatInfo = nint.Zero;
+        try
+        {
+            // Try SHA-256 catalog context first (modern Windows 10/11), fall back to SHA-1
+            if (!CryptCATAdminAcquireContext2(out hCatAdmin, nint.Zero, "SHA256", nint.Zero, 0))
+            {
+                if (!CryptCATAdminAcquireContext(out hCatAdmin, nint.Zero, 0))
+                {
+                    return false;
+                }
+            }
+
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var handle = fs.SafeFileHandle.DangerousGetHandle();
+
+            uint hashSize = 0;
+            CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, handle, ref hashSize, null, 0);
+            if (hashSize == 0)
+            {
+                return false;
+            }
+
+            var hashBytes = new byte[hashSize];
+            if (!CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, handle, ref hashSize, hashBytes, 0))
+            {
+                return false;
+            }
+
+            hCatInfo = CryptCATAdminEnumCatalogFromHash(hCatAdmin, hashBytes, hashSize, 0, nint.Zero);
+            if (hCatInfo == nint.Zero)
+            {
+                return false;
+            }
+
+            var catInfo = new CATALOG_INFO { cbStruct = (uint)Marshal.SizeOf<CATALOG_INFO>() };
+            if (!CryptCATCatalogInfoFromContext(hCatInfo, ref catInfo, 0) ||
+                string.IsNullOrWhiteSpace(catInfo.wszCatalogFile))
+            {
+                return false;
+            }
+
+            // Verify the catalog file itself with WinVerifyTrust before trusting its publisher
+            if (!VerifyFileWithWinTrust(catInfo.wszCatalogFile))
+            {
+                return false;
+            }
+
+            catalogPublisher = TryExtractAuthenticodePublisher(catInfo.wszCatalogFile);
+            return !string.IsNullOrWhiteSpace(catalogPublisher);
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (hCatInfo != nint.Zero && hCatAdmin != nint.Zero)
+            {
+                try { CryptCATAdminReleaseCatalogContext(hCatAdmin, hCatInfo, 0); } catch { }
+            }
+            if (hCatAdmin != nint.Zero)
+            {
+                try { CryptCATAdminReleaseContext(hCatAdmin, 0); } catch { }
+            }
+        }
+    }
+
+    private static readonly Guid WinTrustActionGenericVerifyV2 = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct CATALOG_INFO
+    {
+        public uint cbStruct;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string wszCatalogFile;
+    }
+
+    [DllImport("wintrust.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATAdminAcquireContext2(
+        out nint phCatAdmin,
+        nint pgSubsystem,
+        string pwszHashAlgorithm,
+        nint pStrongHashPolicy,
+        uint dwFlags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATAdminAcquireContext(out nint phCatAdmin, nint pgSubsystem, uint dwFlags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATAdminCalcHashFromFileHandle2(
+        nint hCatAdmin,
+        nint hFile,
+        ref uint pcbHash,
+        [Out] byte[]? pbHash,
+        uint dwFlags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    private static extern nint CryptCATAdminEnumCatalogFromHash(
+        nint hCatAdmin,
+        [In] byte[] pbHash,
+        uint cbHash,
+        uint dwFlags,
+        nint phPrevCatInfo);
+
+    [DllImport("wintrust.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATCatalogInfoFromContext(
+        nint hCatInfo,
+        ref CATALOG_INFO psCatInfo,
+        uint dwFlags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATAdminReleaseCatalogContext(nint hCatAdmin, nint hCatInfo, uint dwFlags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATAdminReleaseContext(nint hCatAdmin, uint dwFlags);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WINTRUST_FILE_INFO
+    {
+        public uint cbStruct;
+        public nint pcwszFilePath;
+        public nint hFile;
+        public nint pgKnownSubject;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WINTRUST_DATA
+    {
+        public uint cbStruct;
+        public nint pPolicyCallbackData;
+        public nint pSIPClientData;
+        public uint dwUIChoice;
+        public uint fdwRevocationChecks;
+        public uint dwUnionChoice;
+        public nint pFile;
+        public uint dwStateAction;
+        public nint hWVTStateData;
+        public nint pwszURLReference;
+        public uint dwProvFlags;
+        public uint dwUIContext;
+        public nint pSignatureSettings;
+    }
+
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+    private static extern int WinVerifyTrust(nint hwnd, [In] ref Guid pgActionID, [In] ref WINTRUST_DATA pWVTData);
+
     private static string? TryExtractAuthenticodePublisher(string filePath)
     {
         try
@@ -2412,6 +2756,21 @@ public static partial class SystemSpeedService
     // 3. PRO WINDOWS PERFORMANCE BOOSTERS
     // =========================================================================
 
+    private static readonly RegistryValueSpec[] PerformanceUndoSpecs =
+    [
+        new("HKLM", @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode"),
+        new("HKCU", @"Software\Microsoft\GameBar", "AutoGameModeEnabled"),
+        new("HKLM", @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "SystemResponsiveness"),
+        new("HKLM", @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "NetworkThrottlingIndex"),
+        new("HKLM", @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "GPU Priority"),
+        new("HKLM", @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "Priority"),
+        new("HKLM", @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "Scheduling Category"),
+        new("HKLM", @"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff"),
+        new("HKCU", @"Control Panel\Desktop", "MenuShowDelay"),
+        new("HKCU", @"Control Panel\Desktop", "WaitToKillAppTimeout"),
+        new("HKCU", @"Control Panel\Desktop", "HungAppTimeout")
+    ];
+
     public static async Task<IReadOnlyList<PerformanceTweakResult>> ApplyPerformanceTweaksAsync(
         IEnumerable<string> tweakIds,
         IProgress<PerformanceTweakResult>? progress = null,
@@ -2420,6 +2779,13 @@ public static partial class SystemSpeedService
         var idList = tweakIds.ToList();
         return await Task.Run(() =>
         {
+            // Capture real pre-tweak registry values before modifying anything so Revert restores exact prior state
+            var undoPath = TweakUndoSnapshotService.CaptureAndSave("SystemSpeed_Performance", PerformanceUndoSpecs);
+            if (!string.IsNullOrWhiteSpace(undoPath))
+            {
+                LiveTerminalBus.Info($"Saved pre-tweak registry undo snapshot to '{undoPath}'.");
+            }
+
             var results = new List<PerformanceTweakResult>();
             foreach (var id in idList)
             {
@@ -2445,15 +2811,34 @@ public static partial class SystemSpeedService
 
             try
             {
-                // Balanced Power Plan
+                // Always restore Balanced Power Plan, NTFS system-managed last-access, and mouse precision
                 TryRun("powercfg.exe", ["/setactive", "381b4222-f694-41f0-9685-ff5bb260df2e"]);
+                TryRun("fsutil.exe", ["behavior", "set", "disablelastaccess", "2"]);
+                ProWindowsSetupService.SetRawMouseInput(disableAcceleration: false);
+
+                var snapshot = TweakUndoSnapshotService.TryLoadLatest("SystemSpeed_Performance");
+                if (snapshot is not null)
+                {
+                    var (restored, failed) = TweakUndoSnapshotService.RestoreSnapshot(snapshot);
+                    return new PerformanceTweakResult("restore", "Restore Performance Defaults", failed == 0,
+                        $"Restored your exact pre-tweak registry snapshot ({restored} value(s)), Balanced Power Plan, NTFS Last-Access (System Managed), and mouse precision.");
+                }
+
+                // Fallback when no prior snapshot exists: revert ALL performance tweak keys to Windows defaults
+                SetRegDwordSafe(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 1);
+                SetRegDwordSafe(Registry.CurrentUser, @"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1);
                 SetRegDwordSafe(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff", 0);
                 SetRegDwordSafe(Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "SystemResponsiveness", 20);
                 SetRegDwordSafe(Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "NetworkThrottlingIndex", 10);
+                SetRegDwordSafe(Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "GPU Priority", 2);
+                SetRegDwordSafe(Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "Priority", 2);
+                SetRegStringSafe(Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "Scheduling Category", "Medium");
                 SetRegStringSafe(Registry.CurrentUser, @"Control Panel\Desktop", "MenuShowDelay", "400");
-                ProWindowsSetupService.SetRawMouseInput(disableAcceleration: false);
+                SetRegStringSafe(Registry.CurrentUser, @"Control Panel\Desktop", "WaitToKillAppTimeout", "5000");
+                SetRegStringSafe(Registry.CurrentUser, @"Control Panel\Desktop", "HungAppTimeout", "5000");
+
                 return new PerformanceTweakResult("restore", "Restore Performance Defaults", true,
-                    "Reverted power plan to Balanced, restored MMCSS defaults, Power Throttling, menu delay, and mouse precision.");
+                    "Reverted power plan to Balanced, NTFS Last-Access, HAGS, Game Mode, MMCSS & Tasks\\Games, Power Throttling, menu/shutdown timeouts, and mouse precision.");
             }
             catch (Exception ex)
             {

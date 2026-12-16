@@ -182,7 +182,11 @@ public static class VirtualMicProvisioningService
             return (true, existing, $"Virtual Mic ready: '{existing.CaptureVirtualMicEndpoint.FriendlyName}'.");
         }
 
-        // 1. Snapshot user's real Default Speaker & Default Mic BEFORE installing so Windows PnP cannot hijack them
+        // 1. Create a verified System Restore Point before installing a kernel audio driver,
+        //    and snapshot user's real Default Speaker & Default Mic BEFORE installing so Windows PnP cannot hijack them
+        var rp = await SystemRestorePointService.TryCreateVerifiedRestorePointAsync("WAOM — Pre-Virtual Mic Driver Install", ct);
+        if (rp.Succeeded) LiveTerminalBus.Success(rp.Message); else LiveTerminalBus.Warn(rp.Message);
+
         var savedDefaults = CaptureCurrentDefaultEndpoints();
 
         try
@@ -238,12 +242,19 @@ public static class VirtualMicProvisioningService
                 CreateNoWindow = true
             };
 
+            int setupExitCode = 0;
             using (var proc = Process.Start(psi))
             {
                 if (proc is not null)
                 {
                     await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+                    setupExitCode = proc.ExitCode;
                 }
+            }
+
+            if (setupExitCode != 0 && setupExitCode != 3010)
+            {
+                LiveTerminalBus.Warn($"VBCABLE_Setup_x64.exe exited with code {setupExitCode} (continuing to verify whether the virtual audio endpoint registered).");
             }
 
             // Trigger immediate PnP scan so no reboot is needed on Windows 10/11

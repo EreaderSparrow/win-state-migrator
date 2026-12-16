@@ -2,7 +2,8 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:WinStateMigrator.App.ViewModels"
-             PreviewKeyDown="UserControl_PreviewKeyDown">
+             PreviewKeyDown="UserControl_PreviewKeyDown"
+             PreviewMouseDown="UserControl_PreviewMouseDown">
     <UserControl.Resources>
         <ContextMenu x:Key="ExplorerContextMenu"
                      DataContext="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource Self}}">
@@ -15,15 +16,21 @@
             <MenuItem Header="Cut" InputGestureText="Ctrl+X" Command="{Binding CutEntriesCommand}" />
             <MenuItem Header="Copy" InputGestureText="Ctrl+C" Command="{Binding CopyEntriesCommand}" />
             <MenuItem Header="Paste" InputGestureText="Ctrl+V" Command="{Binding PasteEntriesCommand}" />
+            <MenuItem Header="Undo" InputGestureText="Ctrl+Z" Command="{Binding UndoCommand}" />
             <MenuItem Header="Duplicate" InputGestureText="Ctrl+D" Command="{Binding DuplicateEntriesCommand}" />
             <MenuItem Header="Copy Path(s)" Command="{Binding CopyPathCommand}" />
             <MenuItem Header="Move To..." Command="{Binding MoveToCommand}" />
             <MenuItem Header="Copy To..." Command="{Binding CopyToCommand}" />
             <Separator />
-            <MenuItem Header="Compress to .zip" Command="{Binding CompressZipCommand}" />
-            <MenuItem Header="Compress to .7z" Command="{Binding CompressSevenZipCommand}" />
-            <MenuItem Header="Extract Here" Command="{Binding ExtractArchiveCommand}" />
+            <MenuItem Header="Compress Archive (7z / ZIP / TAR.ZST)..." Command="{Binding CompressAdvancedCommand}" />
+            <MenuItem Header="Quick Compress to .zip..." Command="{Binding CompressZipCommand}" />
+            <MenuItem Header="Quick Compress to .7z..." Command="{Binding CompressSevenZipCommand}" />
+            <Separator />
+            <MenuItem Header="Browse Archive (No Extract)" Command="{Binding BrowseArchiveCommand}" FontWeight="SemiBold" />
+            <MenuItem Header="{Binding ExtractHereLabel}" Command="{Binding ExtractArchiveCommand}" />
+            <MenuItem Header="Extract Each to Subfolder" Command="{Binding ExtractArchiveSubfoldersCommand}" />
             <MenuItem Header="Extract To..." Command="{Binding ExtractArchiveToCommand}" />
+            <MenuItem Header="Test Archive Integrity (CRC/SHA)" Command="{Binding TestArchivesCommand}" />
             <Separator />
             <MenuItem Header="Open Terminal Here" Command="{Binding OpenTerminalHereCommand}" />
             <MenuItem Header="Reveal in Explorer" Command="{Binding OpenInExplorerCommand}" />
@@ -118,10 +125,11 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,8,0">
-                    <Button Content="←" Command="{Binding NavigateBackCommand}" Padding="8,4" Margin="0,0,3,0" ToolTip="Back" FontWeight="Bold" />
-                    <Button Content="→" Command="{Binding NavigateForwardCommand}" Padding="8,4" Margin="0,0,3,0" ToolTip="Forward" FontWeight="Bold" />
-                    <Button Content="↑" Command="{Binding NavigateUpCommand}" Padding="8,4" Margin="0,0,3,0" ToolTip="Parent Directory (Backspace)" FontWeight="Bold" />
-                    <Button Content="↻" Command="{Binding RefreshCommand}" Padding="8,4" ToolTip="Refresh &amp; Re-measure Folder Sizes" />
+                    <Button Content="←" Command="{Binding NavigateBackCommand}" Padding="8,4" Margin="0,0,3,0" ToolTip="Back (Alt+Left / Mouse Back)" FontWeight="Bold" />
+                    <Button Content="→" Command="{Binding NavigateForwardCommand}" Padding="8,4" Margin="0,0,3,0" ToolTip="Forward (Alt+Right / Mouse Forward)" FontWeight="Bold" />
+                    <Button Content="↑" Command="{Binding NavigateUpCommand}" Padding="8,4" Margin="0,0,3,0" ToolTip="Parent Directory / This PC (Backspace / Alt+Up)" FontWeight="Bold" />
+                    <Button Content="↻" Command="{Binding RefreshCommand}" Padding="8,4" Margin="0,0,3,0" ToolTip="Refresh &amp; Re-measure Folder Sizes (F5)" />
+                    <Button Content="↶" Command="{Binding UndoCommand}" Padding="8,4" ToolTip="{Binding UndoTooltip}" FontWeight="Bold" />
                 </StackPanel>
 
                 <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
@@ -272,15 +280,51 @@
                            VerticalAlignment="Center" />
             </Grid>
 
-            <!-- ROW 3: Contextual Bulk-Action Bar (Visible when SelectedCount > 0) -->
-            <Border Grid.Row="3"
-                    Visibility="{Binding HasSelection, Converter={StaticResource BoolToVis}}"
-                    Background="#192234"
-                    BorderBrush="#2E4A7A"
-                    BorderThickness="1"
-                    CornerRadius="6"
-                    Padding="8,5"
-                    Margin="0,0,0,8">
+            <!-- ROW 3: Archive Mode Banner + Contextual Bulk-Action Bar -->
+            <StackPanel Grid.Row="3">
+                <Border Visibility="{Binding IsInsideArchive, Converter={StaticResource BoolToVis}}"
+                        Background="#172434"
+                        BorderBrush="#3B82F6"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="8,5"
+                        Margin="0,0,0,6">
+                    <DockPanel LastChildFill="True">
+                        <TextBlock DockPanel.Dock="Left"
+                                   Text="📦 ARCHIVE BROWSE MODE (Zero-Extract) — Click any file to preview in memory"
+                                   Foreground="#93C5FD"
+                                   FontFamily="Cascadia Mono, Consolas"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,10,0" />
+                        <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button Content="{Binding ExtractHereLabel}"
+                                    Command="{Binding ExtractArchiveCommand}"
+                                    Style="{StaticResource BulkActionBtnStyle}"
+                                    Background="#1E3A2F"
+                                    BorderBrush="#10B981"
+                                    Foreground="#6EE7B7" />
+                            <Button Content="Extract To..."
+                                    Command="{Binding ExtractArchiveToCommand}"
+                                    Style="{StaticResource BulkActionBtnStyle}"
+                                    Background="#1E3A2F"
+                                    BorderBrush="#10B981"
+                                    Foreground="#6EE7B7" />
+                            <Button Content="↑ Up / Exit"
+                                    Command="{Binding NavigateUpCommand}"
+                                    Style="{StaticResource BulkActionBtnStyle}" />
+                        </WrapPanel>
+                    </DockPanel>
+                </Border>
+
+                <Border Visibility="{Binding HasSelection, Converter={StaticResource BoolToVis}}"
+                        Background="#192234"
+                        BorderBrush="#2E4A7A"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="8,5"
+                        Margin="0,0,0,8">
                 <DockPanel LastChildFill="True">
                     <TextBlock DockPanel.Dock="Left"
                                Text="{Binding SelectionSummaryText}"
@@ -297,16 +341,48 @@
                         <Button Content="Duplicate" Command="{Binding DuplicateEntriesCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Duplicate in current directory (Ctrl+D)" />
                         <Button Content="Move To..." Command="{Binding MoveToCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Move selected item(s) to another folder" />
                         <Button Content="Copy Paths" Command="{Binding CopyPathCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Copy full path(s) to clipboard" />
-                        <Button Content="Zip (.zip)" Command="{Binding CompressZipCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Compress selected item(s) into a .zip archive" />
-                        <Button Content="7-Zip (.7z)" Command="{Binding CompressSevenZipCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Compress selected item(s) into a .7z archive" />
-                        <Button Content="Extract"
+                        <Button Content="Zip (.zip)" Command="{Binding CompressZipCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Compress selected item(s) into a .zip archive (with options)" />
+                        <Button Content="7-Zip (.7z)" Command="{Binding CompressSevenZipCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Compress selected item(s) into a .7z / .tar.zst archive (with options)" />
+                        <Button Content="Browse Archive"
+                                Command="{Binding BrowseArchiveCommand}"
+                                Visibility="{Binding CanBrowseSingleArchive, Converter={StaticResource BoolToVis}}"
+                                Style="{StaticResource BulkActionBtnStyle}"
+                                Background="#24324D"
+                                BorderBrush="#3B82F6"
+                                Foreground="#93C5FD"
+                                ToolTip="Open archive contents in Explorer without extracting (or double-click)" />
+                        <Button Content="{Binding ExtractHereLabel}"
                                 Command="{Binding ExtractArchiveCommand}"
                                 Visibility="{Binding CanExtractSelected, Converter={StaticResource BoolToVis}}"
                                 Style="{StaticResource BulkActionBtnStyle}"
                                 Background="#1E3A2F"
                                 BorderBrush="#10B981"
                                 Foreground="#6EE7B7"
-                                ToolTip="Extract archive into folder here" />
+                                ToolTip="Extract 1 or multiple selected archives merged directly into this folder" />
+                        <Button Content="Extract Subfolders"
+                                Command="{Binding ExtractArchiveSubfoldersCommand}"
+                                Visibility="{Binding CanTestArchives, Converter={StaticResource BoolToVis}}"
+                                Style="{StaticResource BulkActionBtnStyle}"
+                                Background="#1E3A2F"
+                                BorderBrush="#10B981"
+                                Foreground="#6EE7B7"
+                                ToolTip="Extract each selected archive into its own named subfolder" />
+                        <Button Content="Extract To..."
+                                Command="{Binding ExtractArchiveToCommand}"
+                                Visibility="{Binding CanExtractSelected, Converter={StaticResource BoolToVis}}"
+                                Style="{StaticResource BulkActionBtnStyle}"
+                                Background="#1E3A2F"
+                                BorderBrush="#10B981"
+                                Foreground="#6EE7B7"
+                                ToolTip="Pick destination folder with WAOM Folder Picker (Merge or Subfolders)" />
+                        <Button Content="Test CRC"
+                                Command="{Binding TestArchivesCommand}"
+                                Visibility="{Binding CanTestArchives, Converter={StaticResource BoolToVis}}"
+                                Style="{StaticResource BulkActionBtnStyle}"
+                                Background="#2A2640"
+                                BorderBrush="#8B5CF6"
+                                Foreground="#C4B5FD"
+                                ToolTip="Verify archive CRC/SHA integrity with zero disk writes" />
                         <Button Content="Properties" Command="{Binding PropertiesCommand}" Style="{StaticResource BulkActionBtnStyle}" ToolTip="Inspect detailed properties &amp; attributes (Alt+Enter)" />
                         <Button Content="Delete (Recycle Bin)"
                                 Command="{Binding DeleteToRecycleBinCommand}"
@@ -319,10 +395,21 @@
                     </WrapPanel>
                 </DockPanel>
             </Border>
+            </StackPanel>
 
-            <!-- ROW 4: Multi-View Entry List (Compact ls -la | Detailed | Tiles) -->
-            <Border Grid.Row="4" Background="#141820" BorderBrush="#2B3242" BorderThickness="1" CornerRadius="6">
-                <Grid>
+            <!-- ROW 4: Multi-View Entry List (Compact ls -la | Detailed | Tiles) with 4-side drag-select padding & marquee box -->
+            <Border x:Name="ExplorerListBorder"
+                    Grid.Row="4"
+                    Background="#141820"
+                    BorderBrush="#2B3242"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="14,10,14,10"
+                    PreviewMouseLeftButtonDown="ExplorerList_PreviewMouseLeftButtonDown"
+                    PreviewMouseMove="ExplorerList_PreviewMouseMove"
+                    PreviewMouseLeftButtonUp="ExplorerList_PreviewMouseLeftButtonUp"
+                    LostMouseCapture="ExplorerList_LostMouseCapture">
+                <Grid x:Name="ExplorerListHostGrid" Background="Transparent">
                     <!-- VIEW A: COMPACT (Linux ls -la) -->
                     <Grid Visibility="{Binding IsCompactView, Converter={StaticResource BoolToVis}}">
                         <Grid.RowDefinitions>
@@ -592,6 +679,16 @@
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
+
+                    <!-- Rubber-band marquee selection overlay -->
+                    <Canvas x:Name="MarqueeCanvas" IsHitTestVisible="False" Panel.ZIndex="50">
+                        <Border x:Name="MarqueeRect"
+                                Visibility="Collapsed"
+                                Background="#333B82F6"
+                                BorderBrush="#60A5FA"
+                                BorderThickness="1"
+                                CornerRadius="2" />
+                    </Canvas>
                 </Grid>
             </Border>
 

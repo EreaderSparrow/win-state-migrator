@@ -276,6 +276,7 @@ public sealed class ProWindowsSetupViewModel : ObservableObject
 
     public async Task RefreshLiveStatesAsync()
     {
+        await Task.Run(ProWindowsSetupService.EnsureInitialBaselineCaptured);
         var liveStates = await Task.Run(ProWindowsSetupService.QueryAllLiveStates);
         var map = liveStates.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
 

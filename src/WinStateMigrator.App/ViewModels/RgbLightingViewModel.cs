@@ -304,6 +304,57 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
         SelectedProfile = Profiles.FirstOrDefault();
         RefreshStartupRgbProfileBadge();
         AppSettingsService.SettingsChanged += OnExternalAppSettingsChanged;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
+    }
+
+    private bool _wasConnectedBeforeSuspend;
+
+    private void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e)
+    {
+        try
+        {
+            if (!AppSettingsService.Load().RgbLightsOutOnShutdown) return;
+            StopActiveEffectLoop();
+            _service.ApplyShutdownLightsOut(persistToControllerFlash: true);
+        }
+        catch { }
+    }
+
+    private void OnPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == Microsoft.Win32.PowerModes.Suspend)
+        {
+            _wasConnectedBeforeSuspend = IsConnected;
+            StopActiveEffectLoop();
+            if (AppSettingsService.Load().RgbLightsOutOnShutdown)
+            {
+                try { _service.ApplyShutdownLightsOut(persistToControllerFlash: true); } catch { }
+            }
+        }
+        else if (e.Mode == Microsoft.Win32.PowerModes.Resume && _wasConnectedBeforeSuspend)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(3000);
+                    var (ok, _) = await _service.EnsureConnectedAsync();
+                    if (ok)
+                    {
+                        Application.Current?.Dispatcher?.InvokeAsync(() =>
+                        {
+                            IsConnected = true;
+                            if (ApplyAllCommand.CanExecute(null))
+                            {
+                                ApplyAllCommand.Execute(null);
+                            }
+                        });
+                    }
+                }
+                catch { }
+            });
+        }
     }
 
     private void OnExternalAppSettingsChanged(AppSettings _)
@@ -1301,6 +1352,8 @@ public sealed class RgbLightingViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         AppSettingsService.SettingsChanged -= OnExternalAppSettingsChanged;
         StopActiveEffectLoop();
         LcdStudio.Dispose();

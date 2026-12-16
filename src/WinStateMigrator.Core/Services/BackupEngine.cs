@@ -14,6 +14,8 @@ namespace WinStateMigrator.Core.Services;
 /// </summary>
 public sealed class BackupEngine
 {
+    public const string BackupRootMarkerFileName = ".waom_backup_root";
+
     private readonly PathTokenizer _tokenizer;
     private readonly Func<IVssFileReader> _vssReaderFactory;
     private readonly RegistryExportImportService _registryService;
@@ -54,6 +56,7 @@ public sealed class BackupEngine
         var snapshotId = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHHmmssZ");
         var snapshotDir = ResolveSnapshotDirectory(options.DestinationPath, options.SnapshotMode, snapshotId);
         Directory.CreateDirectory(snapshotDir);
+        WriteBackupRootMarkerSafe(snapshotDir);
 
         var compressionModeStr = options.Compression == CompressionKind.Zstd ? "zstd" : "none";
         var useZstd = options.Compression == CompressionKind.Zstd;
@@ -198,7 +201,7 @@ public sealed class BackupEngine
                                 sourceStream, destArchiveFullPath, useZstd, cancellationToken);
                         }
                     }
-                    catch (IOException readEx) when (!usedVss)
+                    catch (IOException readEx) when (!usedVss && !DiskSpacePreflightService.IsDiskFullException(readEx))
                     {
                         await using var vssStream = fileReader.OpenFromVssFallback(file.SourceAbsolutePath, readEx);
                         usedVss = true;
@@ -248,6 +251,22 @@ public sealed class BackupEngine
                 {
                     throw;
                 }
+                catch (IOException ioEx) when (DiskSpacePreflightService.IsDiskFullException(ioEx))
+                {
+                    var root = Path.GetPathRoot(snapshotDir) ?? snapshotDir;
+                    var fatalEntry = new AuditLogEntry(
+                        DateTimeOffset.UtcNow,
+                        AuditSeverity.Error,
+                        "DiskFull",
+                        $"Backup aborted immediately: destination drive '{root}' ran out of disk space ({ioEx.Message}).",
+                        snapshotDir);
+                    auditLog.Add(fatalEntry);
+                    ReportFileProgress(progress, "Disk Full — Aborting", file.TokenizedDestination,
+                        processedFiles, totalFiles, processedUncompressedBytes, totalBytes, stopwatch.Elapsed, vssCount, skippedLockedCount, fatalEntry);
+                    throw new IOException(
+                        $"Destination drive '{root}' ran out of disk space while backing up '{file.TokenizedDestination}'. Free up space or choose a different backup drive.",
+                        ioEx);
+                }
                 catch (Exception ex)
                 {
                     skippedLockedCount++;
@@ -260,8 +279,10 @@ public sealed class BackupEngine
                         file.SourceAbsolutePath);
                     auditLog.Add(warn);
 
+                    // Cap live UI warning broadcasts to prevent UI thread flooding during mass access errors
+                    var uiWarn = skippedLockedCount <= 100 ? warn : null;
                     ReportFileProgress(progress, "Backing Up", file.TokenizedDestination,
-                        processedFiles, totalFiles, processedUncompressedBytes, totalBytes, stopwatch.Elapsed, vssCount, skippedLockedCount, warn);
+                        processedFiles, totalFiles, processedUncompressedBytes, totalBytes, stopwatch.Elapsed, vssCount, skippedLockedCount, uiWarn);
                 }
             }
         }
@@ -336,7 +357,7 @@ public sealed class BackupEngine
             installedAppsRelPath = "installed_apps.json";
             var inventoryFullPath = Path.Combine(snapshotDir, installedAppsRelPath);
             var invJson = JsonSerializer.Serialize(inventory, BackupManifest.JsonOptions);
-            await File.WriteAllTextAsync(inventoryFullPath, invJson, Encoding.UTF8, cancellationToken);
+            await WriteAllTextAtomicAsync(inventoryFullPath, invJson, cancellationToken);
             LogAudit(AuditSeverity.Success, "Inventory", $"Exported {inventory.Packages.Count} package(s) and {inventory.StandaloneApps.Count} Win32 app(s) to installed_apps.json.");
         }
 
@@ -372,7 +393,7 @@ public sealed class BackupEngine
             RegistryKeys: exportedRegistryKeys);
 
         var manifestJson = JsonSerializer.Serialize(manifest, BackupManifest.JsonOptions);
-        await File.WriteAllTextAsync(manifestPath, manifestJson, Encoding.UTF8, cancellationToken);
+        await WriteAllTextAtomicAsync(manifestPath, manifestJson, cancellationToken);
 
         // Post-backup Integrity Verification
         var verificationPassed = true;
@@ -531,7 +552,63 @@ public sealed class BackupEngine
             sb.AppendLine();
         }
 
-        await File.WriteAllTextAsync(reportPath, sb.ToString(), Encoding.UTF8, cancellationToken);
+        await WriteAllTextAtomicAsync(reportPath, sb.ToString(), cancellationToken);
+    }
+
+    internal static void WriteBackupRootMarkerSafe(string directoryPath)
+    {
+        try
+        {
+            var markerPath = Path.Combine(directoryPath, BackupRootMarkerFileName);
+            if (!File.Exists(markerPath))
+            {
+                File.WriteAllText(markerPath, "WAOM Backup Snapshot Directory — ignored automatically by scanners.\n", Encoding.UTF8);
+                try { File.SetAttributes(markerPath, FileAttributes.Hidden); } catch { }
+            }
+        }
+        catch
+        {
+            // Best-effort marker
+        }
+    }
+
+    internal static bool IsBackupRootDirectory(string directoryPath)
+    {
+        try
+        {
+            return File.Exists(Path.Combine(directoryPath, BackupRootMarkerFileName)) ||
+                   (File.Exists(Path.Combine(directoryPath, "manifest.json")) &&
+                    Directory.Exists(Path.Combine(directoryPath, "payload")));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static async Task WriteAllTextAtomicAsync(string targetPath, string content, CancellationToken cancellationToken = default)
+    {
+        var dir = Path.GetDirectoryName(targetPath);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var tempPath = targetPath + $".{Guid.NewGuid():N}.tmp";
+        var moved = false;
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, content, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+            File.Move(tempPath, targetPath, overwrite: true);
+            moved = true;
+        }
+        finally
+        {
+            if (!moved && File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+        }
     }
 
     private static string ResolveSnapshotDirectory(string destinationPath, SnapshotMode mode, string snapshotId)

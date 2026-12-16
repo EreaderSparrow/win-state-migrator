@@ -605,6 +605,7 @@ public sealed class DiscoveryScanner
                 cancellationToken.ThrowIfCancellationRequested();
                 var subName = Path.GetFileName(subDir);
                 if (filterEngine.ShouldSkipDirectory(subDir, options.ExcludeCaches) ||
+                    BackupEngine.IsBackupRootDirectory(subDir) ||
                     IsUnderAnyClaimedRoot(subDir, claimedRoots))
                 {
                     continue;
@@ -878,7 +879,10 @@ public sealed class DiscoveryScanner
         {
             cancellationToken.ThrowIfCancellationRequested();
             var name = Path.GetFileName(dir);
-            if (StandardSystemRootFolders.Contains(name) || name.StartsWith('$') || name.StartsWith('.'))
+            if (StandardSystemRootFolders.Contains(name) ||
+                name.StartsWith('$') ||
+                name.StartsWith('.') ||
+                BackupEngine.IsBackupRootDirectory(dir))
             {
                 continue;
             }
@@ -1046,6 +1050,11 @@ public sealed class DiscoveryScanner
         {
             cancellationToken.ThrowIfCancellationRequested();
             var currentDir = stack.Pop();
+
+            if (BackupEngine.IsBackupRootDirectory(currentDir))
+            {
+                continue;
+            }
 
             if (!string.Equals(currentDir, rootDirectory, StringComparison.OrdinalIgnoreCase))
             {

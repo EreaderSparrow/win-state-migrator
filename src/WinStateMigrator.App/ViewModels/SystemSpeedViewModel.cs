@@ -406,9 +406,21 @@ public sealed class SystemSpeedViewModel : ObservableObject
         if (selected.Count == 0) return;
 
         var totalBytes = ByteSizeFormatter.Format(selected.Sum(s => s.TotalBytes));
+        var browserNote = string.Empty;
+        if (selected.Any(c => c.Id.Equals("browser-cache", StringComparison.OrdinalIgnoreCase)))
+        {
+            var openBrowsers = SystemSpeedService.DetectRunningBrowsers();
+            if (openBrowsers.Count > 0)
+            {
+                browserNote = $"\n\n⚠ Currently running browser(s): {string.Join(", ", openBrowsers)}.\nClose them first if you want all locked browser cache files cleaned.";
+            }
+        }
+
         var confirm = MessageBox.Show(
             $"Clean {selected.Count} selected junk/cache category(ies) (~{totalBytes})?\n\n" +
-            "Locked files currently in use by Windows or apps will be skipped safely. Browser passwords, history, and bookmarks are NEVER touched.",
+            "• User/Windows Temp files modified in the last 24 hours are automatically preserved.\n" +
+            "• Locked files in use by Windows or apps will be skipped safely.\n" +
+            "• Browser passwords, history, and bookmarks are NEVER touched." + browserNote,
             "Confirm Safe Junk Clean",
             MessageBoxButton.YesNo,
             MessageBoxImage.Question);

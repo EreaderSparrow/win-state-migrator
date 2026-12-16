@@ -40,6 +40,8 @@ public sealed class SettingsViewModel : ObservableObject
     private bool _autoScanDriversAndRgbOnTabOpen = true;
     private bool _createRestorePointBeforeDrivers = true;
     private bool _applyStartupRgbProfile;
+    private bool _rgbLightsOutOnShutdown = true;
+    private bool _keepAioVideoAliveInBackground = true;
     private string _selectedStartupRgbProfileName = string.Empty;
     private bool _autoStartAioLcdOnLaunch;
     private AioLcdPresetChoice? _selectedStartupAioLcdPreset;
@@ -116,6 +118,12 @@ public sealed class SettingsViewModel : ObservableObject
         ClearDefaultLcdMediaCommand = new RelayCommand(() => DefaultAioLcdMediaPath = string.Empty);
         OpenConfigFolderCommand = new RelayCommand(() => OpenFolderInExplorer(AppSettingsService.GetAppDataRoot()));
         OpenLogsFolderCommand = new RelayCommand(() => OpenFolderInExplorer(Path.Combine(AppSettingsService.GetAppDataRoot(), "logs")));
+        ClearSavedArchivePasswordsCommand = new RelayCommand(() =>
+        {
+            ArchivePasswordStore.ClearAllSavedPasswords();
+            UpdateStatusText = "Cleared all saved archive passwords from DPAPI cache.";
+            LiveTerminalBus.Info("Cleared all saved archive passwords.");
+        });
         ResetSettingsCommand = new RelayCommand(ResetToDefaults);
 
         AppSettingsService.SettingsChanged += OnExternalSettingsChanged;
@@ -142,7 +150,20 @@ public sealed class SettingsViewModel : ObservableObject
     public RelayCommand ClearDefaultLcdMediaCommand { get; }
     public RelayCommand OpenConfigFolderCommand { get; }
     public RelayCommand OpenLogsFolderCommand { get; }
+    public RelayCommand ClearSavedArchivePasswordsCommand { get; }
     public RelayCommand ResetSettingsCommand { get; }
+
+    public bool RgbLightsOutOnShutdown
+    {
+        get => _rgbLightsOutOnShutdown;
+        set { if (SetProperty(ref _rgbLightsOutOnShutdown, value)) PersistCurrent(); }
+    }
+
+    public bool KeepAioVideoAliveInBackground
+    {
+        get => _keepAioVideoAliveInBackground;
+        set { if (SetProperty(ref _keepAioVideoAliveInBackground, value)) PersistCurrent(); }
+    }
 
     public string UpdateStatusText
     {
@@ -226,12 +247,33 @@ public sealed class SettingsViewModel : ObservableObject
         {
             if (SetProperty(ref _defaultBackupFolder, value))
             {
+                OnPropertyChanged(nameof(DefaultBackupFolderFreeSpaceText));
                 if (!_loading && !string.IsNullOrWhiteSpace(value))
                 {
                     _main.Backup.DestinationPath = value;
+                    _main.BackupManager.BackupRootPath = value;
                 }
                 PersistCurrent();
             }
+        }
+    }
+
+    public string DefaultBackupFolderFreeSpaceText
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(_defaultBackupFolder))
+            {
+                return "Auto (picks the non-system drive with the most free space)";
+            }
+
+            if (DiskSpacePreflightService.TryGetAvailableFreeSpace(_defaultBackupFolder, out var freeBytes))
+            {
+                var root = Path.GetPathRoot(Path.GetFullPath(_defaultBackupFolder)) ?? _defaultBackupFolder;
+                return $"Available free space on {root}: {ByteSizeFormatter.Format(freeBytes)}";
+            }
+
+            return "Warning: Drive or path is currently unavailable.";
         }
     }
 
@@ -465,6 +507,8 @@ public sealed class SettingsViewModel : ObservableObject
             _selectedAutoUpdateMode = AutoUpdateModeOptions.FirstOrDefault(o => o.Mode == s.AutoUpdateMode) ?? AutoUpdateModeOptions[0];
 
             _defaultBackupFolder = s.DefaultBackupFolder;
+            OnPropertyChanged(nameof(DefaultBackupFolder));
+            OnPropertyChanged(nameof(DefaultBackupFolderFreeSpaceText));
             _useZstdByDefault = s.UseZstdByDefault;
             _verifyHashesByDefault = s.VerifyHashesByDefault;
             _selectedDefaultConflictMode = s.DefaultConflictMode;
@@ -472,6 +516,8 @@ public sealed class SettingsViewModel : ObservableObject
             _autoScanDriversAndRgbOnTabOpen = s.AutoScanDriversAndRgbOnTabOpen;
             _createRestorePointBeforeDrivers = s.CreateRestorePointBeforeDrivers;
             _applyStartupRgbProfile = s.ApplyStartupRgbProfile;
+            _rgbLightsOutOnShutdown = s.RgbLightsOutOnShutdown;
+            _keepAioVideoAliveInBackground = s.KeepAioVideoAliveInBackground;
             _selectedStartupRgbProfileName = s.StartupRgbProfileName;
             _autoStartAioLcdOnLaunch = s.AutoStartAioLcdOnLaunch;
             RefreshAioLcdPresetChoices(s);
@@ -510,6 +556,8 @@ public sealed class SettingsViewModel : ObservableObject
             AutoScanDriversAndRgbOnTabOpen = _autoScanDriversAndRgbOnTabOpen,
             CreateRestorePointBeforeDrivers = _createRestorePointBeforeDrivers,
             ApplyStartupRgbProfile = _applyStartupRgbProfile,
+            RgbLightsOutOnShutdown = _rgbLightsOutOnShutdown,
+            KeepAioVideoAliveInBackground = _keepAioVideoAliveInBackground,
             StartupRgbProfileName = _selectedStartupRgbProfileName,
             AutoStartAioLcdOnLaunch = _autoStartAioLcdOnLaunch,
             StartupAioLcdPresetId = _selectedStartupAioLcdPreset?.Id ?? string.Empty,

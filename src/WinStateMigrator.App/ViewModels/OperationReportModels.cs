@@ -485,6 +485,88 @@ public static class OperationReportFactory
             ? $"{(int)elapsed.TotalMinutes}m {elapsed.Seconds}s"
             : $"{elapsed.TotalSeconds:F1}s";
 
+    public static OperationReportData FromArchiveBatchResult(
+        string operationKind,
+        string operationTitle,
+        ArchiveBatchResult result,
+        string outputFolder,
+        TimeSpan elapsed)
+    {
+        var issues = result.Errors
+            .Select(e => new OperationReportIssue("ERROR", operationKind, e, null))
+            .ToList();
+
+        var outcome = result.FailedCount > 0 || result.Errors.Count > 0
+            ? OperationOutcomeKind.Failed
+            : result.SkippedCount > 0
+                ? OperationOutcomeKind.PassedWithWarnings
+                : OperationOutcomeKind.AllPassed;
+
+        var badge = outcome switch
+        {
+            OperationOutcomeKind.AllPassed => result.VerifiedIntact ? "ARCHIVE VERIFIED" : "ARCHIVE COMPLETE",
+            OperationOutcomeKind.PassedWithWarnings => "COMPLETED WITH SKIPS",
+            _ => "ARCHIVE ERRORS"
+        };
+
+        var headline = outcome switch
+        {
+            OperationOutcomeKind.AllPassed =>
+                $"{operationKind} finished cleanly: {result.EntriesProcessed:N0} item(s) processed ({result.ArchivesProcessed:N0} archive(s)).",
+            OperationOutcomeKind.PassedWithWarnings =>
+                $"{operationKind} finished: {result.EntriesProcessed:N0} processed, {result.SkippedCount:N0} skipped.",
+            _ =>
+                $"{operationKind} encountered {result.FailedCount:N0} error(s) — inspect details below."
+        };
+
+        var qaSummary = result.VerifiedIntact
+            ? $"Archive integrity verified via CRC/SHA-256 ({result.EntriesProcessed:N0} entries, {ByteSizeFormatter.Format(result.TotalBytes)})."
+            : $"Processed {result.EntriesProcessed:N0} file(s) across {result.ArchivesProcessed:N0} archive(s) ({ByteSizeFormatter.Format(result.TotalBytes)}).";
+
+        var metrics = new List<OperationReportMetric>
+        {
+            new("Archives", $"{result.ArchivesProcessed:N0}", "#60A5FA"),
+            new("Items Processed", $"{result.EntriesProcessed:N0}", "#34D399"),
+            new("Skipped / Errors", $"{result.SkippedCount:N0} skipped • {result.FailedCount:N0} err", result.FailedCount > 0 ? "#F87171" : "#93C5FD"),
+            new("Data Size", ByteSizeFormatter.Format(result.TotalBytes), "#A78BFA"),
+            new("Integrity Check", result.VerifiedIntact ? "CRC Passed" : "Completed", result.VerifiedIntact ? "#34D399" : "#93C5FD"),
+            new("Elapsed Time", FormatElapsed(elapsed), "#22D3EE")
+        };
+
+        var highlights = new List<string>
+        {
+            $"Output location: {outputFolder}",
+            $"Created / updated {result.CreatedPaths.Count:N0} path(s) on disk."
+        };
+        if (result.VerifiedIntact)
+        {
+            highlights.Add("Post-creation CRC/SHA integrity verification passed with 0 errors.");
+        }
+
+        var aiPrompt = BuildAiPrompt(
+            operationKind: operationKind,
+            operationTitle: operationTitle,
+            outcome: outcome,
+            qaSummary: qaSummary,
+            outputDir: outputFolder,
+            logPath: null,
+            metrics: metrics,
+            issues: issues);
+
+        return new OperationReportData(
+            WindowTitle: $"{operationKind} Report — {operationTitle}",
+            BadgeText: badge,
+            Headline: headline,
+            QaSummaryLine: qaSummary,
+            Outcome: outcome,
+            Metrics: metrics,
+            Highlights: highlights,
+            Issues: issues,
+            OutputDirectoryPath: outputFolder,
+            LogFilePath: null,
+            AiTroubleshootingPrompt: aiPrompt);
+    }
+
     private static string BuildAiPrompt(
         string operationKind,
         string operationTitle,

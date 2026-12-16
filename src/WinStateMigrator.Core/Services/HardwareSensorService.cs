@@ -28,10 +28,14 @@ public sealed record HardwareTelemetrySnapshot(
 public sealed class HardwareSensorService : IDisposable
 {
     private const int DefaultMinRefreshIntervalMs = 500;
+    private const int OpenRetryBackoffMs = 15_000;
+    private const int MaxConsecutiveOpenFailures = 6;
 
     private readonly object _syncLock = new();
     private Computer? _computer;
     private bool _isOpen;
+    private long _nextOpenRetryTickMs;
+    private int _consecutiveOpenFailures;
     private HardwareTelemetrySnapshot? _cachedSnapshot;
     private long _lastCaptureTickMs;
 
@@ -299,11 +303,13 @@ public sealed class HardwareSensorService : IDisposable
 
     private void EnsureOpen()
     {
-        if (_isOpen) return;
+        if (_isOpen && _computer is not null) return;
+        if (_consecutiveOpenFailures >= MaxConsecutiveOpenFailures) return;
+        if (Environment.TickCount64 < _nextOpenRetryTickMs) return;
 
         try
         {
-            _computer = new Computer
+            var comp = new Computer
             {
                 IsCpuEnabled = true,
                 IsGpuEnabled = true,
@@ -313,13 +319,19 @@ public sealed class HardwareSensorService : IDisposable
                 IsNetworkEnabled = false,
                 IsStorageEnabled = false
             };
-            _computer.Open();
+            comp.Open();
+            _computer = comp;
             _isOpen = true;
+            _consecutiveOpenFailures = 0;
+            _nextOpenRetryTickMs = 0;
         }
-        catch
+        catch (Exception ex)
         {
             _computer = null;
-            _isOpen = true;
+            _isOpen = false;
+            _consecutiveOpenFailures++;
+            _nextOpenRetryTickMs = Environment.TickCount64 + OpenRetryBackoffMs;
+            LiveTerminalBus.Warn($"Hardware sensor init attempt {_consecutiveOpenFailures}/{MaxConsecutiveOpenFailures} failed (will retry in {OpenRetryBackoffMs / 1000}s): {ex.Message}");
         }
     }
 

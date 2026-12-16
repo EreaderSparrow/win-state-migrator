@@ -140,6 +140,34 @@ public static class Win11DebloatService
         }
     }
 
+    private static readonly RegistryValueSpec[] DebloatUndoSpecs =
+    [
+        new("HKCU", @"Software\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot"),
+        new("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "ShowCopilotButton"),
+        new("HKCU", @"Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis"),
+        new("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis"),
+        new("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-338387Enabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-338388Enabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-338389Enabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-353694Enabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-353696Enabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "RotatingLockScreenEnabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "RotatingLockScreenOverlayEnabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SystemPaneSuggestionsEnabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SoftLandingEnabled"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_IrisRecommendations"),
+        new("HKCU", @"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled"),
+        new("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\OneDrive", "DisableFileSyncNGSC"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarDa"),
+        new("HKLM", @"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", "GlobalUserDisabled")
+    ];
+
     public static async Task<DebloatSummary> RunOneClickDebloatAsync(
         IProgress<DebloatStepResult>? stepProgress = null,
         CancellationToken cancellationToken = default)
@@ -149,7 +177,7 @@ public static class Win11DebloatService
             return new DebloatSummary(false, 0, 1, GetPersistentLogFilePath(), [new("OS Check", false, "Win11 Debloat is only supported on Windows.")]);
         }
 
-        return await Task.Run(() =>
+        return await Task.Run(async () =>
         {
             var results = new List<DebloatStepResult>();
 
@@ -158,6 +186,17 @@ public static class Win11DebloatService
                 var r = new DebloatStepResult(name, ok, detail);
                 results.Add(r);
                 stepProgress?.Report(r);
+            }
+
+            // 0. Pre-debloat Safety Checkpoint: Verified System Restore Point + Pre-Tweak Registry Undo Snapshot
+            cancellationToken.ThrowIfCancellationRequested();
+            var rpResult = await SystemRestorePointService.TryCreateVerifiedRestorePointAsync("WAOM — Pre-Win11 Debloat", cancellationToken);
+            Record("Pre-Debloat System Restore Point", rpResult.Succeeded || rpResult.SkippedDueToCooldown, rpResult.Message);
+
+            var undoSnapPath = TweakUndoSnapshotService.CaptureAndSave("Win11Debloat", DebloatUndoSpecs);
+            if (!string.IsNullOrWhiteSpace(undoSnapPath))
+            {
+                Record("Pre-Debloat Registry Undo Snapshot", true, $"Captured exact pre-tweak registry values to '{undoSnapPath}'.");
             }
 
             // 1. Disable Copilot & Recall AI
@@ -424,6 +463,14 @@ public static class Win11DebloatService
                 }
                 catch { }
 
+                var priorSnap = TweakUndoSnapshotService.TryLoadLatest("Win11Debloat");
+                var snapNote = string.Empty;
+                if (priorSnap is not null)
+                {
+                    var (restoredVals, _) = TweakUndoSnapshotService.RestoreSnapshot(priorSnap);
+                    snapNote = $" Restored {restoredVals} exact pre-debloat registry value(s) from your undo snapshot.";
+                }
+
                 TryRunCommand("sc.exe", ["config", "DiagTrack", "start=", "auto"]);
                 foreach (var taskName in TelemetryScheduledTasks)
                 {
@@ -431,7 +478,7 @@ public static class Win11DebloatService
                 }
 
                 RestartExplorerSafe();
-                Record("Restore Windows Policy Defaults", true, "Reverted Copilot, OneDrive, Context Menu, Widgets, Background Apps, Telemetry & Scheduled Tasks to Windows defaults.");
+                Record("Restore Windows Policy Defaults", true, "Reverted Copilot, OneDrive, Context Menu, Widgets, Background Apps, Telemetry & Scheduled Tasks to Windows defaults." + snapNote);
             }
             catch (Exception ex)
             {
@@ -486,7 +533,10 @@ public static class Win11DebloatService
         }
     }
 
-    private static string? TryRunCommand(string fileName, IReadOnlyList<string> args)
+    private static (int ExitCode, string Stdout, string Stderr) RunCommandDeadlockSafe(
+        string fileName,
+        IReadOnlyList<string> args,
+        int timeoutMs)
     {
         try
         {
@@ -500,38 +550,42 @@ public static class Win11DebloatService
             foreach (var a in args) psi.ArgumentList.Add(a);
 
             using var p = Process.Start(psi);
-            if (p is null) return null;
-            var stdout = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(35_000);
-            return stdout;
+            if (p is null) return (-1, string.Empty, "Process failed to start.");
+
+            // Drain BOTH stdout and stderr concurrently to eliminate pipe buffer deadlocks
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
+
+            if (!p.WaitForExit(timeoutMs))
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return (-2, string.Empty, $"Command '{fileName}' timed out after {timeoutMs} ms.");
+            }
+
+            Task.WaitAll([outTask, errTask], 2000);
+            var stdout = outTask.IsCompletedSuccessfully ? outTask.Result : string.Empty;
+            var stderr = errTask.IsCompletedSuccessfully ? errTask.Result : string.Empty;
+            return (p.ExitCode, stdout, stderr);
         }
-        catch
+        catch (Exception ex)
         {
-            return null;
+            return (-1, string.Empty, ex.Message);
         }
+    }
+
+    private static string? TryRunCommand(string fileName, IReadOnlyList<string> args)
+    {
+        var (exitCode, stdout, stderr) = RunCommandDeadlockSafe(fileName, args, timeoutMs: 35_000);
+        if (exitCode != 0 && !string.IsNullOrWhiteSpace(stderr))
+        {
+            LiveTerminalBus.Warn($"{fileName} exited {exitCode}: {stderr.Split('\n')[0].Trim()}");
+        }
+        return exitCode == 0 ? stdout : null;
     }
 
     private static int TryRunCommandWithExitCode(string fileName, IReadOnlyList<string> args)
     {
-        try
-        {
-            var psi = new ProcessStartInfo(fileName)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            foreach (var a in args) psi.ArgumentList.Add(a);
-
-            using var p = Process.Start(psi);
-            if (p is null) return -1;
-            p.WaitForExit(15_000);
-            return p.ExitCode;
-        }
-        catch
-        {
-            return -1;
-        }
+        var (exitCode, _, _) = RunCommandDeadlockSafe(fileName, args, timeoutMs: 15_000);
+        return exitCode;
     }
 }

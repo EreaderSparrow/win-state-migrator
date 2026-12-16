@@ -299,6 +299,30 @@ public static class ProWindowsSetupService
         }
     }
 
+    private static readonly RegistryValueSpec[] ProSetupUndoSpecs =
+    [
+        new("HKCU", ExplorerAdvancedRegPath, "HideFileExt"),
+        new("HKCU", ExplorerAdvancedRegPath, "Hidden"),
+        new("HKCU", ExplorerAdvancedRegPath, "LaunchTo"),
+        new("HKCU", ExplorerAdvancedRegPath, "TaskbarAl"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme"),
+        new("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme"),
+        new("HKLM", @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "VerboseStatus")
+    ];
+
+    public static void EnsureInitialBaselineCaptured()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        if (TweakUndoSnapshotService.TryLoadLatest("ProWindowsSetup_Baseline") is null)
+        {
+            TweakUndoSnapshotService.CaptureAndSave("ProWindowsSetup_Baseline", ProSetupUndoSpecs);
+        }
+    }
+
     public static async Task<IReadOnlyList<ProSetupActionResult>> ApplyTweaksAsync(
         IEnumerable<string> tweakIds,
         bool enable,
@@ -309,6 +333,18 @@ public static class ProWindowsSetupService
         var ids = tweakIds.ToList();
         return await Task.Run(() =>
         {
+            EnsureInitialBaselineCaptured();
+
+            if (enable)
+            {
+                // Capture exact pre-tweak registry values before modifying so Revert restores prior theme/settings accurately
+                var undoPath = TweakUndoSnapshotService.CaptureAndSave("ProWindowsSetup", ProSetupUndoSpecs);
+                if (!string.IsNullOrWhiteSpace(undoPath))
+                {
+                    LiveTerminalBus.Info($"Saved Pro Setup pre-tweak undo snapshot to '{undoPath}'.");
+                }
+            }
+
             var results = new List<ProSetupActionResult>(ids.Count);
             bool anyExplorerRestartTweakChanged = false;
 
@@ -480,12 +516,50 @@ public static class ProWindowsSetupService
 
                 case "dark-mode-everywhere":
                 {
-                    int lightVal = enable ? 0 : 1;
-                    WriteRegDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", lightVal);
-                    WriteRegDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", lightVal);
+                    EnsureInitialBaselineCaptured();
+                    const string themeSubKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+                    if (enable)
+                    {
+                        // Capture exact pre-enable theme state right before enabling Dark Mode Everywhere
+                        TweakUndoSnapshotService.CaptureAndSave("ProWindowsSetup_dark_mode",
+                        [
+                            new RegistryValueSpec("HKCU", themeSubKey, "AppsUseLightTheme"),
+                            new RegistryValueSpec("HKCU", themeSubKey, "SystemUsesLightTheme")
+                        ]);
+
+                        WriteRegDword(Registry.CurrentUser, themeSubKey, "AppsUseLightTheme", 0);
+                        WriteRegDword(Registry.CurrentUser, themeSubKey, "SystemUsesLightTheme", 0);
+                        BroadcastShellRefresh();
+                        return new ProSetupActionResult(tweakId, title, true, true,
+                            "Enabled Dark Mode across Windows System UI and Apps.");
+                    }
+
+                    // Reverting: restore user's exact pre-tweak theme (never blindly force Light Mode if Dark Mode was already active!)
+                    var priorSnap = TweakUndoSnapshotService.TryLoadLatest("ProWindowsSetup_dark_mode")
+                                    ?? TweakUndoSnapshotService.TryLoadLatest("ProWindowsSetup")
+                                    ?? TweakUndoSnapshotService.TryLoadLatest("ProWindowsSetup_Baseline");
+
+                    var themeEntries = priorSnap?.Entries
+                        .Where(e => e.SubKeyPath.Equals(themeSubKey, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+
+                    if (themeEntries is { Count: > 0 })
+                    {
+                        TweakUndoSnapshotService.RestoreSnapshot(new TweakUndoSnapshot("ProWindowsSetup_dark_mode", priorSnap!.CapturedUtc, themeEntries));
+                        BroadcastShellRefresh();
+                        var nowDark = QuerySingleLiveState(tweakId).IsActive;
+                        return new ProSetupActionResult(tweakId, title, true, nowDark,
+                            nowDark
+                                ? "Preserved Dark Mode — Dark Mode was already enabled on Windows before WAOM applied this tweak."
+                                : "Restored your original pre-tweak Windows theme.");
+                    }
+
+                    WriteRegDword(Registry.CurrentUser, themeSubKey, "AppsUseLightTheme", 1);
+                    WriteRegDword(Registry.CurrentUser, themeSubKey, "SystemUsesLightTheme", 1);
                     BroadcastShellRefresh();
-                    return new ProSetupActionResult(tweakId, title, true, enable,
-                        enable ? "Enabled Dark Mode across Windows System UI and Apps." : "Switched Windows System UI and Apps to Light Mode.");
+                    return new ProSetupActionResult(tweakId, title, true, false,
+                        "Switched Windows System UI and Apps to Light Mode.");
                 }
 
                 case "taskbar-align-left":

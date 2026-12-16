@@ -67,6 +67,7 @@ public sealed class BackupViewModel : ObservableObject
         ScanSystemCommand = new AsyncRelayCommand(ScanSystemAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
         AddCustomFolderCommand = new AsyncRelayCommand(AddCustomFolderAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
         BrowseDestinationCommand = new RelayCommand(BrowseDestination, () => !_shell.IsBusy);
+        SaveDestinationAsDefaultCommand = new RelayCommand(SaveDestinationAsDefault, () => !_shell.IsBusy && !string.IsNullOrWhiteSpace(DestinationPath));
         SelectAllCommand = new RelayCommand(() => SetAllChecked(true), () => Categories.Count > 0 && !_shell.IsBusy);
         ClearSelectionCommand = new RelayCommand(() => SetAllChecked(false), () => Categories.Count > 0 && !_shell.IsBusy);
         StartBackupCommand = new AsyncRelayCommand(StartBackupAsync, CanStartBackup, _shell.HandleUnhandledError);
@@ -123,6 +124,7 @@ public sealed class BackupViewModel : ObservableObject
     public AsyncRelayCommand ScanSystemCommand { get; }
     public AsyncRelayCommand AddCustomFolderCommand { get; }
     public RelayCommand BrowseDestinationCommand { get; }
+    public RelayCommand SaveDestinationAsDefaultCommand { get; }
     public RelayCommand SelectAllCommand { get; }
     public RelayCommand ClearSelectionCommand { get; }
     public AsyncRelayCommand StartBackupCommand { get; }
@@ -246,12 +248,33 @@ public sealed class BackupViewModel : ObservableObject
         {
             if (SetProperty(ref _destinationPath, value))
             {
-                StartBackupCommand.RaiseCanExecuteChanged();
-                BackupAllWindowsInstancesCommand.RaiseCanExecuteChanged();
-                CombineWindowsBackupsCommand.RaiseCanExecuteChanged();
-                BackupAndCombineWindowsCommand.RaiseCanExecuteChanged();
+                OnPropertyChanged(nameof(DestinationFreeSpaceText));
+                StartBackupCommand?.RaiseCanExecuteChanged();
+                SaveDestinationAsDefaultCommand?.RaiseCanExecuteChanged();
+                BackupAllWindowsInstancesCommand?.RaiseCanExecuteChanged();
+                CombineWindowsBackupsCommand?.RaiseCanExecuteChanged();
+                BackupAndCombineWindowsCommand?.RaiseCanExecuteChanged();
                 _shell.RefreshActiveCategoryCommands();
             }
+        }
+    }
+
+    public string DestinationFreeSpaceText
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(DestinationPath))
+            {
+                return string.Empty;
+            }
+
+            if (DiskSpacePreflightService.TryGetAvailableFreeSpace(DestinationPath, out var freeBytes))
+            {
+                var root = Path.GetPathRoot(Path.GetFullPath(DestinationPath)) ?? DestinationPath;
+                return $"Free on {root}: {ByteSizeFormatter.Format(freeBytes)}";
+            }
+
+            return string.Empty;
         }
     }
 
@@ -472,6 +495,7 @@ public sealed class BackupViewModel : ObservableObject
         ScanSystemCommand?.RaiseCanExecuteChanged();
         AddCustomFolderCommand?.RaiseCanExecuteChanged();
         BrowseDestinationCommand?.RaiseCanExecuteChanged();
+        SaveDestinationAsDefaultCommand?.RaiseCanExecuteChanged();
         SelectAllCommand?.RaiseCanExecuteChanged();
         ClearSelectionCommand?.RaiseCanExecuteChanged();
         StartBackupCommand?.RaiseCanExecuteChanged();
@@ -837,7 +861,31 @@ public sealed class BackupViewModel : ObservableObject
         if (dialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(dialog.FolderName))
         {
             DestinationPath = dialog.FolderName;
+
+            // If the user has never explicitly set a default backup folder yet, remember their first picked folder automatically
+            var cfg = AppSettingsService.Load();
+            if (string.IsNullOrWhiteSpace(cfg.DefaultBackupFolder))
+            {
+                SaveDestinationAsDefault();
+            }
         }
+    }
+
+    private void SaveDestinationAsDefault()
+    {
+        if (string.IsNullOrWhiteSpace(DestinationPath))
+        {
+            return;
+        }
+
+        _shell.Settings.DefaultBackupFolder = DestinationPath;
+        _shell.BackupManager.BackupRootPath = DestinationPath;
+        _shell.AppendLog(new AuditLogEntry(
+            DateTimeOffset.UtcNow,
+            AuditSeverity.Success,
+            "Settings",
+            $"Saved '{DestinationPath}' as your default backup folder.",
+            DestinationPath));
     }
 
     public void SetCategoryChecked(string categoryName, bool isChecked)
@@ -951,6 +999,52 @@ public sealed class BackupViewModel : ObservableObject
             return;
         }
 
+        // Fast upfront aggregate pre-flight check if all Windows instances are already scanned & cached
+        var cachedPlans = new List<(SourceDriveContext Ctx, List<DiscoveredItem> Items)>();
+        var allInstancesCached = true;
+        foreach (var ctx in winContexts)
+        {
+            if (_contextCategoryCache.TryGetValue((ctx.ContextId, categoryName), out var cachedCat) && cachedCat.Items.Count > 0)
+            {
+                var checkedItems = cachedCat.Items.Where(i => i.IsChecked).Select(i => i.Model).ToList();
+                var effectiveItems = checkedItems.Count > 0 ? checkedItems : cachedCat.Items.Select(i => i.Model).ToList();
+                cachedPlans.Add((ctx, effectiveItems));
+            }
+            else
+            {
+                allInstancesCached = false;
+                break;
+            }
+        }
+
+        if (allInstancesCached && cachedPlans.Count > 0)
+        {
+            var upfrontSpaceCheck = CheckAggregateMultiWindowsDiskSpace(
+                DestinationPath,
+                folderSlug,
+                cachedPlans,
+                combineAfter,
+                out var breakdownLines);
+
+            if (!upfrontSpaceCheck.HasEnoughSpace)
+            {
+                var pickAnother = MessageBox.Show(
+                    $"{upfrontSpaceCheck.SummaryMessage}\n\n" +
+                    $"Breakdown:\n{string.Join("\n", breakdownLines)}\n\n" +
+                    "WAOM blocked this backup before writing a single file so your drive does not fill up.\n\n" +
+                    "Click Yes to pick a different Backup Folder, or No to cancel.",
+                    "Not Enough Disk Space",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+
+                if (pickAnother == MessageBoxResult.Yes)
+                {
+                    BrowseDestination();
+                }
+                return;
+            }
+        }
+
         var title = combineAfter
             ? $"Backing Up & Combining {categoryName} ({winContexts.Count} Windows Instances)"
             : $"Backing Up {categoryName} Across {winContexts.Count} Windows Instances";
@@ -960,14 +1054,24 @@ public sealed class BackupViewModel : ObservableObject
 
         await _shell.ExecuteManagedOperationWithLiveReportAsync(
             title,
-            $"Preparing {categoryName} across {winContexts.Count} Windows installations...",
+            $"Scanning & checking disk space across {winContexts.Count} Windows installations...",
             async token =>
         {
-            var createdSnapshotDirs = new List<string>();
+            // PHASE 1: Gather/scan ALL Windows instances first (0 bytes written to disk yet)
+            var preparedInstances = new List<(SourceDriveContext Ctx, List<DiscoveredItem> Items)>();
 
             foreach (var ctx in winContexts)
             {
                 token.ThrowIfCancellationRequested();
+
+                if (_contextCategoryCache.TryGetValue((ctx.ContextId, categoryName), out var cachedCat) && cachedCat.Items.Count > 0)
+                {
+                    var checkedItems = cachedCat.Items.Where(i => i.IsChecked).Select(i => i.Model).ToList();
+                    var effectiveItems = checkedItems.Count > 0 ? checkedItems : cachedCat.Items.Select(i => i.Model).ToList();
+                    preparedInstances.Add((ctx, effectiveItems));
+                    continue;
+                }
+
                 _shell.SetStatusPhase("Multi-Windows Scan", $"Scanning {categoryName} on {ctx.DriveLabel}...");
 
                 var scanOptions = new ScanOptions(
@@ -994,7 +1098,6 @@ public sealed class BackupViewModel : ObservableObject
                     continue;
                 }
 
-                // Populate cache so user can inspect each tab afterward
                 _shell.RunOnUiThread(() =>
                 {
                     var nodeVm = new BackupCategoryNodeViewModel(cat, OnAnySelectionChanged);
@@ -1002,6 +1105,49 @@ public sealed class BackupViewModel : ObservableObject
                     _contextCategoryCache[(ctx.ContextId, categoryName)] = nodeVm;
                 });
 
+                preparedInstances.Add((ctx, cat.Items.ToList()));
+            }
+
+            if (preparedInstances.Count == 0)
+            {
+                return null;
+            }
+
+            // PHASE 2: Validate path overlaps AND total aggregate disk space across ALL instances (+ Combined) BEFORE writing a single byte!
+            var normBaseDest = PathTokenizer.NormalizePath(DestinationPath);
+            var baseIsDriveRoot = IsDriveRootPath(normBaseDest);
+            foreach (var (ctx, items) in preparedInstances)
+            {
+                var instanceFolder = WindowsInstallationDetector.BuildInstanceFolderName(ctx);
+                var instanceDest = Path.Combine(DestinationPath, folderSlug, instanceFolder);
+                var normInstDest = PathTokenizer.NormalizePath(instanceDest);
+                var allItemFiles = items.SelectMany(i => i.Files).ToList();
+                if (HasBidirectionalPathOverlap(allItemFiles, normInstDest) ||
+                    (!baseIsDriveRoot && !string.IsNullOrWhiteSpace(normBaseDest) && HasBidirectionalPathOverlap(allItemFiles, normBaseDest)))
+                {
+                    throw new IOException(
+                        $"Backup aborted before writing: destination '{DestinationPath}' overlaps one of the selected source folders on {ctx.DriveLabel}. Choose a separate backup drive/folder.");
+                }
+            }
+
+            var aggregateSpaceCheck = CheckAggregateMultiWindowsDiskSpace(
+                DestinationPath,
+                folderSlug,
+                preparedInstances,
+                combineAfter && preparedInstances.Count >= 2,
+                out var phase2Breakdown);
+
+            if (!aggregateSpaceCheck.HasEnoughSpace)
+            {
+                throw new IOException(
+                    $"Pre-flight disk space check failed (0 bytes written):\n{aggregateSpaceCheck.SummaryMessage}\n\nBreakdown:\n{string.Join("\n", phase2Breakdown)}");
+            }
+
+            // PHASE 3: Execute per-instance backups (now guaranteed to have enough space for all instances + combine)
+            var createdSnapshotDirs = new List<string>();
+            foreach (var (ctx, items) in preparedInstances)
+            {
+                token.ThrowIfCancellationRequested();
                 var instanceFolder = WindowsInstallationDetector.BuildInstanceFolderName(ctx);
                 var instanceDest = Path.Combine(DestinationPath, folderSlug, instanceFolder);
 
@@ -1017,7 +1163,7 @@ public sealed class BackupViewModel : ObservableObject
 
                 var engine = new BackupEngine(new PathTokenizer(ctx.EffectiveTokens));
                 var summary = await engine.RunBackupAsync(
-                    cat.Items.ToList(),
+                    items,
                     backupOptions,
                     _shell.CreateProgressReporter(),
                     token);
@@ -1035,6 +1181,13 @@ public sealed class BackupViewModel : ObservableObject
             if (combineAfter && createdSnapshotDirs.Count >= 2)
             {
                 var combinedOut = Path.Combine(DestinationPath, folderSlug, "Combined");
+                var estCombineBytes = instanceResults.Sum(r => r.Summary.TotalWrittenArchiveBytes > 0 ? r.Summary.TotalWrittenArchiveBytes : r.Summary.TotalUncompressedBytes);
+                var combineSpace = DiskSpacePreflightService.CheckDestinationSpace(combinedOut, estCombineBytes);
+                if (!combineSpace.HasEnoughSpace)
+                {
+                    throw new IOException(
+                        $"Per-instance backups succeeded, but pre-flight disk space check failed before combining into '{combinedOut}':\n{combineSpace.SummaryMessage}");
+                }
                 combinedSummary = await BackupManagerService.MergeSnapshotsAsync(
                     new SnapshotMergeOptions(
                         SourceSnapshotDirectories: createdSnapshotDirs,
@@ -1101,6 +1254,18 @@ public sealed class BackupViewModel : ObservableObject
                 "Need 2+ Instance Backups to Combine",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);
+            return;
+        }
+
+        var estCombineBytes = discovered.Sum(d => d.TotalUncompressedBytes);
+        var combineSpaceCheck = DiskSpacePreflightService.CheckDestinationSpace(combinedOut, estCombineBytes);
+        if (!combineSpaceCheck.HasEnoughSpace)
+        {
+            MessageBox.Show(
+                $"{combineSpaceCheck.SummaryMessage}\n\nPlease free up space or change your Backup Folder to a drive with more free space before combining.",
+                "Not Enough Disk Space",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
             return;
         }
 
@@ -1178,14 +1343,45 @@ public sealed class BackupViewModel : ObservableObject
         SourceDriveContext? sourceContext = null)
     {
         var normalizedDest = PathTokenizer.NormalizePath(targetDestination);
-        if (selectedItems.SelectMany(i => i.Files).Any(f =>
-                f.SourceAbsolutePath.StartsWith(normalizedDest + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+        var normalizedBaseDest = PathTokenizer.NormalizePath(DestinationPath);
+        var baseIsDriveRoot = IsDriveRootPath(normalizedBaseDest);
+        var uniqueSourceFiles = selectedItems
+            .SelectMany(i => i.Files)
+            .GroupBy(f => f.SourceAbsolutePath, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+
+        if (HasBidirectionalPathOverlap(uniqueSourceFiles, normalizedDest) ||
+            (!baseIsDriveRoot && !string.IsNullOrWhiteSpace(normalizedBaseDest) && HasBidirectionalPathOverlap(uniqueSourceFiles, normalizedBaseDest)))
         {
             MessageBox.Show(
-                "The chosen backup destination is inside one of the selected source folders. Please pick an external drive or separate backup directory.",
+                $"The chosen backup destination ('{DestinationPath}') overlaps (is inside or contains) one of the selected source folders. Please pick an external drive or separate backup directory.",
                 "Invalid Backup Destination",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
+            return;
+        }
+
+        var requiredBytes = uniqueSourceFiles.Sum(f => f.SizeBytes);
+        var spaceCheck = DiskSpacePreflightService.CheckDestinationSpace(
+            targetDestination,
+            requiredBytes,
+            uniqueSourceFiles.Select(f => f.SizeBytes));
+
+        if (!spaceCheck.HasEnoughSpace)
+        {
+            var pickAnother = MessageBox.Show(
+                $"{spaceCheck.SummaryMessage}\n\n" +
+                "WAOM blocked this backup before writing so your drive does not fill up.\n\n" +
+                "Click Yes to pick a different Backup Folder, or No to cancel.",
+                "Not Enough Disk Space",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+
+            if (pickAnother == MessageBoxResult.Yes)
+            {
+                BrowseDestination();
+            }
             return;
         }
 
@@ -1391,16 +1587,101 @@ public sealed class BackupViewModel : ObservableObject
         }
     }
 
+    private static DiskSpaceCheckResult CheckAggregateMultiWindowsDiskSpace(
+        string destinationPath,
+        string folderSlug,
+        IReadOnlyList<(SourceDriveContext Ctx, List<DiscoveredItem> Items)> instancePlans,
+        bool includeCombinedCopy,
+        out List<string> breakdownLines)
+    {
+        var parts = new List<SpaceRequirementPart>(instancePlans.Count);
+        var allFileSizes = new List<long>();
+
+        foreach (var (ctx, items) in instancePlans)
+        {
+            var uniqueFiles = items
+                .SelectMany(i => i.Files)
+                .GroupBy(f => f.SourceAbsolutePath, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .ToList();
+
+            long instanceBytes = 0;
+            foreach (var f in uniqueFiles)
+            {
+                instanceBytes += Math.Max(0L, f.SizeBytes);
+                allFileSizes.Add(f.SizeBytes);
+            }
+
+            parts.Add(new SpaceRequirementPart(ctx.DriveLabel, instanceBytes, uniqueFiles.Count));
+        }
+
+        var probeTarget = Path.Combine(destinationPath, folderSlug);
+        return DiskSpacePreflightService.CheckAggregateDestinationSpace(
+            probeTarget,
+            parts,
+            includeCombinedCopy,
+            out breakdownLines,
+            allFileSizes);
+    }
+
+    private static bool IsDriveRootPath(string normalizedPath)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var root = Path.GetPathRoot(normalizedPath)?.TrimEnd('\\');
+            var trimmed = normalizedPath.TrimEnd('\\');
+            return !string.IsNullOrWhiteSpace(root) &&
+                   string.Equals(trimmed, root, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool HasBidirectionalPathOverlap(IEnumerable<DiscoveredFileEntry> files, string normalizedDest)
+    {
+        var destPrefix = normalizedDest + Path.DirectorySeparatorChar;
+        foreach (var f in files)
+        {
+            var src = f.SourceAbsolutePath;
+            if (src.Equals(normalizedDest, StringComparison.OrdinalIgnoreCase) ||
+                src.StartsWith(destPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var srcDir = Path.GetDirectoryName(src);
+            if (!string.IsNullOrEmpty(srcDir) &&
+                normalizedDest.StartsWith(srcDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static string SuggestDefaultBackupDrivePath()
     {
         try
         {
             var sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
             var externalDrive = DriveInfo.GetDrives()
-                .FirstOrDefault(d =>
+                .Where(d =>
                     d.IsReady &&
                     d.DriveType is DriveType.Removable or DriveType.Fixed &&
-                    !string.Equals(d.Name, sysRoot, StringComparison.OrdinalIgnoreCase));
+                    !string.Equals(d.Name, sysRoot, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(d =>
+                {
+                    try { return d.AvailableFreeSpace; } catch { return 0L; }
+                })
+                .FirstOrDefault();
 
             if (externalDrive is not null)
             {

@@ -41,6 +41,8 @@ public sealed class OperationReportWindow : Window
 
     private bool _isLiveRunning;
     private long _lastProgressTickMs;
+    private long _lastFeedFlushMs;
+    private bool _feedDirty;
 
     // Live UI controls (nullable when created directly in final report mode)
     private TextBlock? _livePhaseText;
@@ -66,12 +68,16 @@ public sealed class OperationReportWindow : Window
 
         ConfigureWindowChrome($"WAOM — {operationTitle}");
 
-        _elapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _elapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _elapsedTimer.Tick += (_, _) =>
         {
             if (_liveElapsedTileValue is not null)
             {
                 _liveElapsedTileValue.Text = FormatClock(_elapsedStopwatch.Elapsed);
+            }
+            if (_feedDirty)
+            {
+                FlushLiveFeed();
             }
         };
         _elapsedTimer.Start();
@@ -203,6 +209,19 @@ public sealed class OperationReportWindow : Window
             _liveFeedLines.RemoveAt(0);
         }
 
+        _feedDirty = true;
+        var nowMs = _elapsedStopwatch.ElapsedMilliseconds;
+        if (nowMs - _lastFeedFlushMs >= 150)
+        {
+            FlushLiveFeed();
+        }
+    }
+
+    private void FlushLiveFeed()
+    {
+        if (_liveFeedBox is null || !_feedDirty) return;
+        _feedDirty = false;
+        _lastFeedFlushMs = _elapsedStopwatch.ElapsedMilliseconds;
         _liveFeedBox.Text = string.Join(Environment.NewLine, _liveFeedLines);
         _liveFeedBox.ScrollToEnd();
     }

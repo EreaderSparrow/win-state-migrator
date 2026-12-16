@@ -314,7 +314,7 @@ public static class FileInspectorService
         }
 
         var info = new FileInfo(filePath);
-        if ((info.Attributes & FileAttributes.Offline) != 0)
+        if (IsCloudOnlyPlaceholder(info.Attributes))
         {
             return new FilePreviewResult(
                 filePath,
@@ -341,11 +341,12 @@ public static class FileInspectorService
                 return new FilePreviewResult(filePath, false, false, 0, "(Empty file — 0 bytes)", "Empty");
             }
 
-            // Probe first 8 KB to decide Text vs Binary (xxd hex dump)
+            // Probe first 8 KB to decide Text (UTF-8 / UTF-16 LE / UTF-16 BE) vs Binary (xxd hex dump)
             var probeLen = (int)Math.Min(8192, totalBytes);
             var probe = new byte[probeLen];
             var probeRead = await fs.ReadAsync(probe.AsMemory(0, probeLen), cancellationToken);
-            var isBinary = LooksBinary(probe.AsSpan(0, probeRead));
+            var detectedEncoding = DetectTextEncoding(probe.AsSpan(0, probeRead), out var encodingLabel, out var bomLength);
+            var isBinary = detectedEncoding is null;
 
             if (isBinary)
             {
@@ -377,12 +378,12 @@ public static class FileInspectorService
                 }
             }
 
-            var rawText = Encoding.UTF8.GetString(textBytes);
+            var rawText = detectedEncoding!.GetString(textBytes, bomLength, Math.Max(0, textBytes.Length - bomLength));
             var numbered = FormatNumberedText(rawText);
             var isTruncated = totalBytes > textBytes.Length;
             var textHeader = isTruncated
-                ? $"TEXT (UTF-8 — showing first {textBytes.Length:N0} of {totalBytes:N0} bytes)"
-                : $"TEXT (UTF-8 — {totalBytes:N0} bytes)";
+                ? $"TEXT ({encodingLabel} — showing first {textBytes.Length:N0} of {totalBytes:N0} bytes)"
+                : $"TEXT ({encodingLabel} — {totalBytes:N0} bytes)";
 
             return new FilePreviewResult(filePath, false, isTruncated, totalBytes, numbered, textHeader);
         }
@@ -392,8 +393,31 @@ public static class FileInspectorService
         }
     }
 
+    private const FileAttributes RecallOnDataAccessAttribute = (FileAttributes)0x00400000;
+    private const FileAttributes RecallOnOpenAttribute = (FileAttributes)0x00040000;
+
+    public static bool IsCloudOnlyPlaceholder(FileAttributes attrs) =>
+        (attrs & (FileAttributes.Offline | RecallOnDataAccessAttribute | RecallOnOpenAttribute)) != 0;
+
     public static async Task<string> ComputeSha256Async(string filePath, CancellationToken cancellationToken = default)
     {
+        try
+        {
+            var attrs = File.GetAttributes(filePath);
+            if (IsCloudOnlyPlaceholder(attrs))
+            {
+                throw new InvalidOperationException("Cloud-only / Offline placeholder file — skipped SHA-256 to avoid triggering a cloud download.");
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Continue if attribute lookup fails
+        }
+
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
         try
@@ -475,6 +499,71 @@ public static class FileInspectorService
         }
 
         return sb.ToString();
+    }
+
+    private static Encoding? DetectTextEncoding(ReadOnlySpan<byte> probe, out string encodingLabel, out int bomLength)
+    {
+        encodingLabel = "UTF-8";
+        bomLength = 0;
+
+        if (probe.IsEmpty)
+        {
+            return Encoding.UTF8;
+        }
+
+        // UTF-8 BOM
+        if (probe.Length >= 3 && probe[0] == 0xEF && probe[1] == 0xBB && probe[2] == 0xBF)
+        {
+            encodingLabel = "UTF-8";
+            bomLength = 3;
+            return LooksBinary(probe[3..]) ? null : Encoding.UTF8;
+        }
+
+        // UTF-16 LE BOM (e.g., Windows .reg files, PowerShell exports)
+        if (probe.Length >= 2 && probe[0] == 0xFF && probe[1] == 0xFE)
+        {
+            // Exclude UTF-32 LE BOM (FF FE 00 00)
+            if (!(probe.Length >= 4 && probe[2] == 0x00 && probe[3] == 0x00))
+            {
+                encodingLabel = "UTF-16 LE";
+                bomLength = 2;
+                return Encoding.Unicode;
+            }
+        }
+
+        // UTF-16 BE BOM
+        if (probe.Length >= 2 && probe[0] == 0xFE && probe[1] == 0xFF)
+        {
+            encodingLabel = "UTF-16 BE";
+            bomLength = 2;
+            return Encoding.BigEndianUnicode;
+        }
+
+        // Heuristic for BOM-less UTF-16 LE text (printable ASCII in even bytes, 0x00 in odd bytes)
+        if (probe.Length >= 8)
+        {
+            var pairs = Math.Min(probe.Length / 2, 256);
+            var zeroOdd = 0;
+            var zeroEven = 0;
+            var printableEven = 0;
+            for (var i = 0; i < pairs; i++)
+            {
+                var even = probe[i * 2];
+                var odd = probe[i * 2 + 1];
+                if (odd == 0) zeroOdd++;
+                if (even == 0) zeroEven++;
+                if ((even >= 32 && even <= 126) || even is 9 or 10 or 13) printableEven++;
+            }
+
+            if (zeroOdd >= pairs * 0.65 && zeroEven <= pairs * 0.05 && printableEven >= pairs * 0.65)
+            {
+                encodingLabel = "UTF-16 LE";
+                bomLength = 0;
+                return Encoding.Unicode;
+            }
+        }
+
+        return LooksBinary(probe) ? null : Encoding.UTF8;
     }
 
     private static bool LooksBinary(ReadOnlySpan<byte> probe)

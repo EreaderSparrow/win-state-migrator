@@ -11,11 +11,12 @@ public sealed record DriverCategoryFilterOption(string Label, DriverHardwareCate
 
 public sealed class SelectablePendingDriverUpdate : ObservableObject
 {
-    private bool _isSelected = true;
+    private bool _isSelected;
 
-    public SelectablePendingDriverUpdate(PendingDriverUpdateInfo info)
+    public SelectablePendingDriverUpdate(PendingDriverUpdateInfo info, bool initialSelected = true)
     {
         Info = info;
+        _isSelected = initialSelected;
     }
 
     public PendingDriverUpdateInfo Info { get; }
@@ -289,10 +290,18 @@ public sealed class DriverUpdatesViewModel : ObservableObject
                 () => DriverUpdateService.EnrichAndScanHardwareDrivers(rawPending),
                 ct);
 
+            var downgradeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             PendingUpdates.Clear();
             foreach (var p in enrichedPending)
             {
-                var item = new SelectablePendingDriverUpdate(p);
+                var isDowngrade = DriverUpdateService.IsPotentialDowngrade(
+                    p.CurrentVersion, p.CurrentDate, p.AvailableVersion, p.DriverVerDate);
+                if (isDowngrade)
+                {
+                    downgradeIds.Add(p.UpdateId);
+                }
+
+                var item = new SelectablePendingDriverUpdate(p, initialSelected: !isDowngrade);
                 item.PropertyChanged += (_, e) =>
                 {
                     if (e.PropertyName == nameof(SelectablePendingDriverUpdate.IsSelected))
@@ -307,13 +316,17 @@ public sealed class DriverUpdatesViewModel : ObservableObject
             _allDriverRows.Clear();
             foreach (var d in installed)
             {
-                _allDriverRows.Add(new HardwareDriverRowViewModel(d, initialSelected: true, SyncSelectionByUpdateId));
+                var autoSelect = string.IsNullOrWhiteSpace(d.MatchedUpdateId) || !downgradeIds.Contains(d.MatchedUpdateId);
+                _allDriverRows.Add(new HardwareDriverRowViewModel(d, initialSelected: autoSelect, SyncSelectionByUpdateId));
             }
             RebuildFilteredDrivers();
 
             var problemCount = installed.Count(d => d.HealthStatus == DriverHealthStatus.ProblemOrMissing);
+            var downgradeNote = downgradeIds.Count > 0
+                ? $" ({downgradeIds.Count} older catalog driver(s) auto-unchecked to prevent downgrades)"
+                : string.Empty;
             StatusMessage = enrichedPending.Count > 0 || problemCount > 0
-                ? $"Found {enrichedPending.Count} available WHQL driver update(s) and {problemCount} device(s) needing attention across {installed.Count} hardware components."
+                ? $"Found {enrichedPending.Count} available WHQL driver update(s){downgradeNote} and {problemCount} device(s) needing attention across {installed.Count} hardware components."
                 : $"Scanned {installed.Count} hardware components — all WHQL catalog drivers are up to date! Use Vendor Suites on the right for latest Game-Ready GPU/Chipset releases.";
 
             var navItem = _main.ToolSections.FirstOrDefault(s => s.Kind == NavSectionKind.DriverUpdates);
@@ -388,17 +401,24 @@ public sealed class DriverUpdatesViewModel : ObservableObject
 
     private async Task BackupAllDriversAsync()
     {
-        var dialog = new OpenFolderDialog
+        if (!_main.IsElevated)
         {
-            Title = "Choose Destination Folder to Backup All Installed Hardware Drivers"
-        };
+            StatusMessage = "Administrator privileges are required to export installed hardware drivers via pnputil.";
+            System.Windows.MessageBox.Show(StatusMessage, "Administrator Required", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+            return;
+        }
 
-        if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FolderName))
+        var chosenFolder = Views.WaomFolderPickerDialog.PickFolder(
+            System.Windows.Application.Current?.MainWindow,
+            title: "WAOM — Choose Destination Folder to Backup All Installed Drivers",
+            confirmButtonText: "Backup Drivers Here");
+
+        if (string.IsNullOrWhiteSpace(chosenFolder))
         {
             return;
         }
 
-        var targetDir = Path.Combine(dialog.FolderName, $"WinState_DriversBackup_{DateTime.Now:yyyyMMdd_HHmm}");
+        var targetDir = Path.Combine(chosenFolder, $"WinState_DriversBackup_{DateTime.Now:yyyyMMdd_HHmm}");
         await _main.ExecuteManagedOperationAsync("Backing Up All Hardware Drivers (pnputil)", async ct =>
         {
             StatusMessage = $"Exporting all installed third-party drivers to '{targetDir}'...";
@@ -410,20 +430,62 @@ public sealed class DriverUpdatesViewModel : ObservableObject
 
     private async Task InstallInfFolderAsync()
     {
-        var dialog = new OpenFolderDialog
+        if (!_main.IsElevated)
         {
-            Title = "Select Extracted Driver Folder Containing .INF Files (Motherboard, Audio, GPU, etc.)"
-        };
+            StatusMessage = "Administrator privileges are required to install .INF hardware driver packages.";
+            System.Windows.MessageBox.Show(StatusMessage, "Administrator Required", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+            return;
+        }
 
-        if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FolderName))
+        var folder = Views.WaomFolderPickerDialog.PickFolder(
+            System.Windows.Application.Current?.MainWindow,
+            title: "WAOM — Select Extracted Driver Folder Containing .INF Files",
+            confirmButtonText: "Inspect & Install .INF");
+
+        if (string.IsNullOrWhiteSpace(folder))
         {
             return;
         }
 
-        var folder = dialog.FolderName;
+        var infPackages = await Task.Run(() => DriverUpdateService.InspectInfPackagesInFolder(folder));
+        if (infPackages.Count == 0)
+        {
+            StatusMessage = $"No .INF driver packages were found under '{folder}'.";
+            System.Windows.MessageBox.Show(StatusMessage, "No .INF Drivers Found", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+            return;
+        }
+
+        var previewLines = infPackages
+            .Take(12)
+            .Select(p => $"• {p.FileName} — {p.DriverClass} | Provider: {p.Provider} | Ver: {p.DriverVersionDate}")
+            .ToList();
+        if (infPackages.Count > 12)
+        {
+            previewLines.Add($"• … and {infPackages.Count - 12} more .INF file(s)");
+        }
+
+        var confirm = System.Windows.MessageBox.Show(
+            $"Found {infPackages.Count} .INF driver package(s) in:\n{folder}\n\n" +
+            string.Join("\n", previewLines) +
+            "\n\nProceed to install these driver packages via Windows pnputil?",
+            "Preview & Confirm .INF Driver Install",
+            System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Question);
+
+        if (confirm != System.Windows.MessageBoxResult.Yes)
+        {
+            return;
+        }
+
         await _main.ExecuteManagedOperationAsync("Installing .INF Hardware Drivers", async ct =>
         {
-            StatusMessage = $"Installing all .INF driver packages from '{folder}'...";
+            if (CreateRestorePointBeforeInstall)
+            {
+                var rp = await SystemRestorePointService.TryCreateVerifiedRestorePointAsync("WAOM — Pre-.INF Driver Install", ct);
+                if (rp.Succeeded) LiveTerminalBus.Success(rp.Message); else LiveTerminalBus.Warn(rp.Message);
+            }
+
+            StatusMessage = $"Installing {infPackages.Count} .INF driver package(s) from '{folder}'...";
             var (ok, msg) = await DriverUpdateService.InstallDriverFolderViaPnpUtilAsync(folder, ct);
             StatusMessage = msg;
             _main.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, ok ? AuditSeverity.Success : AuditSeverity.Warning, "Drivers", msg, folder));

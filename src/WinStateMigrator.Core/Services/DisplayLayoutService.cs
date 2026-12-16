@@ -321,6 +321,25 @@ public static class DisplayLayoutService
         return output;
     }
 
+    public static bool AreDesktopIconsCurrentlyGrouped()
+    {
+        try
+        {
+            var undoPath = GetFolderUndoFilePath();
+            if (!File.Exists(undoPath))
+            {
+                return false;
+            }
+
+            var records = JsonSerializer.Deserialize<List<DesktopFolderGroupRecord>>(File.ReadAllText(undoPath), BackupManifest.JsonOptions);
+            return records is { Count: > 0 } && records.Any(r => File.Exists(r.MovedFullPath));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static DesktopFolderGroupSummary GroupDesktopIconsIntoCategoryFolders()
     {
         var userDesktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
@@ -389,6 +408,8 @@ public static class DisplayLayoutService
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         File.WriteAllText(undoPath, JsonSerializer.Serialize(movedRecords, BackupManifest.JsonOptions), Encoding.UTF8);
 
+        NotifyDesktopFolderChanged(userDesktop);
+
         var msg = $"Organized {movedCount} desktop shortcut(s)/file(s) into {createdFolders.Count} category folder(s). Click 'Ungroup Folders' anytime to undo.";
         Win11DebloatService.AppendPersistentLog("Desktop Folder Grouping", [msg]);
         return new DesktopFolderGroupSummary(movedCount, createdFolders.Count, msg);
@@ -436,6 +457,11 @@ public static class DisplayLayoutService
         }
 
         try { File.Delete(undoPath); } catch { }
+        var userDesktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (!string.IsNullOrWhiteSpace(userDesktop))
+        {
+            NotifyDesktopFolderChanged(userDesktop);
+        }
         var msg = $"Restored {restored} shortcut(s)/file(s) back to the main Desktop and removed {removedFolders} empty category folder(s).";
         Win11DebloatService.AppendPersistentLog("Desktop Folder Ungroup", [msg]);
         return new DesktopFolderGroupSummary(restored, removedFolders, msg);
@@ -723,7 +749,10 @@ public static class DisplayLayoutService
             var classified = new List<(int Index, string Name, DesktopIconClassification Info, int SavedOrder)>(currentIcons.Count);
 
             var savedRank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var useLockedMasterOrder = settings is { LockIconOrderAcrossMonitors: true, LockedMasterIconOrder.Count: > 0 };
+            // Respect explicit sort choices (SmartCategories, ColumnPerGroup, Name, Date, Type);
+            // only apply LockedMasterIconOrder when IconSortOrder is SavedOrder!
+            var useLockedMasterOrder = profile.IconSortOrder == DesktopIconSortOrder.SavedOrder &&
+                                       settings is { LockIconOrderAcrossMonitors: true, LockedMasterIconOrder.Count: > 0 };
             if (useLockedMasterOrder)
             {
                 for (var s = 0; s < settings!.LockedMasterIconOrder.Count; s++)
@@ -907,13 +936,56 @@ public static class DisplayLayoutService
         return results;
     }
 
-    public static (int Restored, int Matched) RestoreOpenWindows(DisplayLayoutProfile profile)
+    /// <summary>
+    /// Clamps a saved window rectangle into the nearest visible monitor work area (rcWork)
+    /// so windows saved on a disconnected display or different DPI never restore off-screen.
+    /// </summary>
+    public static (int Left, int Top, int Right, int Bottom) ClampWindowRectToMonitors(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        IReadOnlyList<DisplayMonitorInfo> monitors)
+    {
+        if (monitors is null || monitors.Count == 0)
+        {
+            return (left, top, right, bottom);
+        }
+
+        var width = Math.Max(200, right - left);
+        var height = Math.Max(150, bottom - top);
+        var centerX = left + width / 2;
+        var centerY = top + height / 2;
+
+        // Check if at least part of the titlebar / center is already on a visible monitor
+        var containing = monitors.FirstOrDefault(m =>
+            centerX >= m.WorkLeft && centerX <= (m.WorkLeft + m.WorkWidth) &&
+            top >= m.WorkTop - 8 && top <= (m.WorkTop + m.WorkHeight) - 40);
+
+        var target = containing ?? monitors.FirstOrDefault(m => m.IsPrimary) ?? monitors[0];
+        var workW = Math.Max(320, target.WorkWidth);
+        var workH = Math.Max(240, target.WorkHeight);
+        var workRight = target.WorkLeft + workW;
+        var workBottom = target.WorkTop + workH;
+
+        var clampedW = Math.Min(width, workW);
+        var clampedH = Math.Min(height, workH);
+        var clampedLeft = Math.Clamp(left, target.WorkLeft, Math.Max(target.WorkLeft, workRight - clampedW));
+        var clampedTop = Math.Clamp(top, target.WorkTop, Math.Max(target.WorkTop, workBottom - clampedH));
+
+        return (clampedLeft, clampedTop, clampedLeft + clampedW, clampedTop + clampedH);
+    }
+
+    public static (int Restored, int Matched) RestoreOpenWindows(
+        DisplayLayoutProfile profile,
+        IReadOnlyList<DisplayMonitorInfo>? currentMonitors = null)
     {
         if (!OperatingSystem.IsWindows() || profile.Windows.Count == 0)
         {
             return (0, 0);
         }
 
+        var monitors = currentMonitors ?? GetConnectedMonitors();
         var liveWindows = EnumerateManagedAppWindows().ToList();
         var usedLiveIndices = new HashSet<int>();
         var restored = 0;
@@ -936,6 +1008,9 @@ public static class DisplayLayoutService
                 continue;
             }
 
+            var (cLeft, cTop, cRight, cBottom) = ClampWindowRectToMonitors(
+                saved.NormalLeft, saved.NormalTop, saved.NormalRight, saved.NormalBottom, monitors);
+
             var wp = new WINDOWPLACEMENT
             {
                 length = Marshal.SizeOf<WINDOWPLACEMENT>(),
@@ -943,10 +1018,10 @@ public static class DisplayLayoutService
                 showCmd = SW_SHOWNORMAL,
                 rcNormalPosition = new RECT
                 {
-                    Left = saved.NormalLeft,
-                    Top = saved.NormalTop,
-                    Right = saved.NormalRight,
-                    Bottom = saved.NormalBottom
+                    Left = cLeft,
+                    Top = cTop,
+                    Right = cRight,
+                    Bottom = cBottom
                 }
             };
 
@@ -970,10 +1045,89 @@ public static class DisplayLayoutService
         return (restored, matched);
     }
 
+    public static string GetBeforeLastApplyUndoPath() =>
+        Path.Combine(AppSettingsService.GetAppDataRoot(), "undo", "display_layout_before_last_apply.json");
+
+    public static DisplayLayoutProfile? TryLoadBeforeLastApplyUndo()
+    {
+        try
+        {
+            var path = GetBeforeLastApplyUndoPath();
+            if (!File.Exists(path)) return null;
+            var json = File.ReadAllText(path, Encoding.UTF8);
+            return JsonSerializer.Deserialize<DisplayLayoutProfile>(json, BackupManifest.JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void SaveBeforeLastApplyUndo(IReadOnlyList<DisplayMonitorInfo>? currentMonitors = null)
+    {
+        try
+        {
+            var monitors = currentMonitors ?? GetConnectedMonitors();
+            var icons = CaptureDesktopIcons();
+            var windows = CaptureOpenWindows();
+            var isGrouped = AreDesktopIconsCurrentlyGrouped();
+            var snapshot = new DisplayLayoutProfile(
+                Id: "undo_before_last_apply",
+                Name: "Before Last Apply",
+                MonitorCount: monitors.Count,
+                ExactTopologySignature: BuildExactTopologySignature(monitors),
+                ResolutionSignature: BuildResolutionSignature(monitors),
+                IconPlacementMode: IconPlacementMode.ExactSavedPositions,
+                TargetMonitorIndex: 1,
+                RestoreIcons: icons.Count > 0,
+                RestoreWindows: windows.Count > 0,
+                Icons: icons,
+                Windows: windows,
+                SavedUtc: DateTimeOffset.UtcNow,
+                LastAppliedUtc: null,
+                AreIconsGroupedInFolders: isGrouped);
+
+            var path = GetBeforeLastApplyUndoPath();
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(snapshot, BackupManifest.JsonOptions), Encoding.UTF8);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            // Best-effort undo capture
+        }
+    }
+
+    private static void PersistLastAppliedUtc(string profileId)
+    {
+        if (string.IsNullOrWhiteSpace(profileId) || profileId.StartsWith("adhoc", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        try
+        {
+            var profiles = LoadProfiles();
+            var idx = profiles.FindIndex(p => p.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0)
+            {
+                profiles[idx] = profiles[idx] with { LastAppliedUtc = DateTimeOffset.UtcNow };
+                SaveProfiles(profiles);
+            }
+        }
+        catch
+        {
+            // Non-fatal metadata update
+        }
+    }
+
     public static DisplayLayoutApplyResult ApplyProfile(
         DisplayLayoutProfile profile,
         IReadOnlyList<DisplayMonitorInfo>? monitors = null,
-        DisplayLayoutSettings? settings = null)
+        DisplayLayoutSettings? settings = null,
+        bool captureUndoBeforeApply = true)
     {
         var currentMonitors = monitors ?? GetConnectedMonitors();
         var effectiveSettings = settings ?? LoadSettings();
@@ -982,14 +1136,56 @@ public static class DisplayLayoutService
         var windowsRestored = 0;
         var windowsMatched = 0;
 
+        if (captureUndoBeforeApply)
+        {
+            SaveBeforeLastApplyUndo(currentMonitors);
+        }
+
+        // Sync Grouped vs Ungrouped desktop folder state when switching profiles (or undoing!)
         if (profile.RestoreIcons)
         {
+            var currentlyGrouped = AreDesktopIconsCurrentlyGrouped();
+            var didToggleGrouping = false;
+            HashSet<string>? preTransitionNames = null;
+
+            if (profile.AreIconsGroupedInFolders && !currentlyGrouped)
+            {
+                preTransitionNames = CaptureDesktopIcons().Select(i => i.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                GroupDesktopIconsIntoCategoryFolders();
+                didToggleGrouping = true;
+            }
+            else if (!profile.AreIconsGroupedInFolders && currentlyGrouped)
+            {
+                preTransitionNames = CaptureDesktopIcons().Select(i => i.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                UngroupDesktopCategoryFolders();
+                didToggleGrouping = true;
+            }
+
+            if (didToggleGrouping)
+            {
+                // Poll until Windows Explorer's SysListView32 finishes materializing all moved/created desktop icons
+                WaitForDesktopIconsToSettle(profile.Icons, preTransitionNames ?? [], maxWaitMs: 3500);
+            }
+
             (iconsMoved, iconsMatched) = RestoreDesktopIcons(profile, currentMonitors, effectiveSettings);
+
+            if (didToggleGrouping)
+            {
+                // Second settlement pass catches any trailing Explorer SHChangeNotify auto-placement
+                // so switching Grouped <-> Ungrouped lands in exact profile order on the VERY FIRST click!
+                Thread.Sleep(450);
+                (iconsMoved, iconsMatched) = RestoreDesktopIcons(profile, currentMonitors, effectiveSettings);
+            }
         }
 
         if (profile.RestoreWindows)
         {
-            (windowsRestored, windowsMatched) = RestoreOpenWindows(profile);
+            (windowsRestored, windowsMatched) = RestoreOpenWindows(profile, currentMonitors);
+        }
+
+        if (captureUndoBeforeApply)
+        {
+            PersistLastAppliedUtc(profile.Id);
         }
 
         var msg = $"Applied '{profile.Name}': {iconsMoved} desktop icon(s) positioned, {windowsRestored} app window(s) restored.";
@@ -1278,6 +1474,68 @@ public static class DisplayLayoutService
         public RECT rc;
         public nint lParam;
     }
+
+    private static void WaitForDesktopIconsToSettle(
+        IReadOnlyList<DesktopIconPosition> expectedIcons,
+        HashSet<string> preTransitionNames,
+        int maxWaitMs = 3500)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var expectedSet = expectedIcons
+            .Select(i => i.Name)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var sw = Stopwatch.StartNew();
+        Thread.Sleep(350);
+
+        HashSet<string>? lastSnapshot = null;
+        var stableConsecutivePolls = 0;
+
+        while (sw.ElapsedMilliseconds < maxWaitMs)
+        {
+            var currentNames = CaptureDesktopIcons()
+                .Select(i => i.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var changedFromBefore = preTransitionNames.Count == 0 || !currentNames.SetEquals(preTransitionNames);
+            var expectedCoverageOk = expectedSet.Count == 0 ||
+                (expectedSet.Count(n => currentNames.Contains(n)) >= Math.Max(1, (int)(expectedSet.Count * 0.85)));
+
+            if (lastSnapshot is not null && currentNames.SetEquals(lastSnapshot))
+            {
+                stableConsecutivePolls++;
+            }
+            else
+            {
+                stableConsecutivePolls = 0;
+            }
+
+            lastSnapshot = currentNames;
+
+            if (changedFromBefore && expectedCoverageOk && stableConsecutivePolls >= 2)
+            {
+                break;
+            }
+
+            Thread.Sleep(200);
+        }
+    }
+
+    private static void NotifyDesktopFolderChanged(string desktopPath)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(desktopPath)) return;
+        try
+        {
+            // SHCNE_UPDATEDIR (0x00001000) | SHCNF_PATHW (0x0005) | SHCNF_FLUSH (0x1000)
+            SHChangeNotify(0x00001000, 0x1005, desktopPath, null);
+        }
+        catch { }
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern void SHChangeNotify(uint wEventId, uint uFlags, string? dwItem1, string? dwItem2);
 
     [DllImport("shell32.dll")]
     private static extern nuint SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);

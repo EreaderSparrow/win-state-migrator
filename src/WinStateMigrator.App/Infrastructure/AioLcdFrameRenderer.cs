@@ -32,6 +32,8 @@ public static class AioLcdFrameRenderer
 {
     private const int MaxWireJpegBytes = 440_000;
     private const int MaxGifLogicalDimension = 640;
+    public const long MaxGifFileSizeBytes = 50L * 1024 * 1024; // 50 MB safety cap
+    public const int MaxGifDecodedFrames = 300;                // Cap decoded RAM frames to avoid OOM
 
     /// <summary>
     /// Decodes a static image (PNG/JPG/BMP/WebP/etc.) or animated GIF89a into full-canvas
@@ -41,6 +43,14 @@ public static class AioLcdFrameRenderer
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
+            return [];
+        }
+
+        var fi = new FileInfo(filePath);
+        if (fi.Length > MaxGifFileSizeBytes &&
+            filePath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase))
+        {
+            LiveTerminalBus.Warn($"Skipped oversized GIF '{fi.Name}' ({fi.Length / (1024 * 1024)} MB exceeds {MaxGifFileSizeBytes / (1024 * 1024)} MB safety limit).");
             return [];
         }
 
@@ -107,13 +117,20 @@ public static class AioLcdFrameRenderer
         }
 
         var compositor = new AioLcdPixelPipeline.GifCanvasCompositor(logicalW, logicalH);
-        var result = new List<CompositedBgraFrame>(decoder.Frames.Count);
+        var frameLimit = Math.Min(decoder.Frames.Count, MaxGifDecodedFrames);
+        if (decoder.Frames.Count > MaxGifDecodedFrames)
+        {
+            LiveTerminalBus.Warn($"Animated GIF has {decoder.Frames.Count} frames — capping to first {MaxGifDecodedFrames} frames to keep RAM usage safe.");
+        }
+
+        var result = new List<CompositedBgraFrame>(frameLimit);
         byte[]? copyScratch = null;
 
         try
         {
-            foreach (var frame in decoder.Frames)
+            for (var frameIdx = 0; frameIdx < frameLimit; frameIdx++)
             {
+                var frame = decoder.Frames[frameIdx];
                 var meta = frame.Metadata as BitmapMetadata;
                 int left = TryGetMetadataInt(meta, "/imgdesc/Left", out var l) ? Math.Max(0, l) : 0;
                 int top = TryGetMetadataInt(meta, "/imgdesc/Top", out var t) ? Math.Max(0, t) : 0;

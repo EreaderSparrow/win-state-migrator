@@ -1,10 +1,18 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Management;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using WinStateMigrator.Core.Models;
 
 namespace WinStateMigrator.Core.Services;
+
+public sealed record InfPackagePreview(
+    string FileName,
+    string RelativePath,
+    string Provider,
+    string DriverClass,
+    string DriverVersionDate);
 
 /// <summary>
 /// Genuine, zero-snake-oil Windows Hardware &amp; Driver Update engine:
@@ -15,7 +23,7 @@ namespace WinStateMigrator.Core.Services;
 /// 3. Detects exact CPU, GPU &amp; Motherboard vendors to surface official Game-Ready / Chipset updaters (AMD, NVIDIA, Intel)
 ///    plus 1-click Driver Backup (pnputil /export-driver) and .INF folder installation.
 /// </summary>
-public sealed class DriverUpdateService
+public sealed class DriverUpdateService : IDisposable
 {
     private readonly object _wuLock = new();
     private dynamic? _wuSession;
@@ -134,6 +142,98 @@ public sealed class DriverUpdateService
         catch { }
 
         return new HardwareSystemSummary(cpu, mbVendor, mbModel, bios, gpu, gpuVer);
+    }
+
+    /// <summary>
+    /// Detects when a Windows Update catalog driver is OLDER than the currently installed OEM/vendor
+    /// driver (by semantic version or driver date) so WAOM never auto-selects accidental downgrades.
+    /// </summary>
+    public static bool IsPotentialDowngrade(
+        string? installedVersion,
+        DateTime? installedDate,
+        string? availableVersion,
+        DateTime? availableDate)
+    {
+        if (TryParseDriverVersion(installedVersion, out var curV) &&
+            TryParseDriverVersion(availableVersion, out var availV))
+        {
+            if (availV < curV)
+            {
+                return true;
+            }
+
+            if (availV > curV)
+            {
+                return false;
+            }
+        }
+
+        if (installedDate.HasValue && availableDate.HasValue &&
+            availableDate.Value.Date < installedDate.Value.Date)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryParseDriverVersion(string? raw, out Version version)
+    {
+        version = new Version(0, 0);
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        var match = Regex.Match(raw.Trim(), @"\b\d+\.\d+(?:\.\d+)?(?:\.\d+)?\b");
+        return match.Success && Version.TryParse(match.Value, out version!);
+    }
+
+    /// <summary>
+    /// Parses .INF headers (Provider, Class, DriverVer) before running pnputil /add-driver /install
+    /// so the user can inspect exactly what packages are about to be installed.
+    /// </summary>
+    public static List<InfPackagePreview> InspectInfPackagesInFolder(string folderPath, int maxFiles = 100)
+    {
+        var results = new List<InfPackagePreview>();
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+        {
+            return results;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(folderPath, "*.inf", SearchOption.AllDirectories).Take(maxFiles))
+        {
+            var provider = "Unknown";
+            var drvClass = "Unknown";
+            var driverVer = "Unknown";
+            try
+            {
+                foreach (var rawLine in File.ReadLines(file).Take(120))
+                {
+                    var line = rawLine.Trim();
+                    if (line.Length == 0 || line.StartsWith(';')) continue;
+                    var eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+
+                    var key = line[..eq].Trim();
+                    var val = line[(eq + 1)..].Split(';')[0].Trim().Trim('"');
+
+                    if (key.Equals("Provider", StringComparison.OrdinalIgnoreCase)) provider = val;
+                    else if (key.Equals("Class", StringComparison.OrdinalIgnoreCase)) drvClass = val;
+                    else if (key.Equals("DriverVer", StringComparison.OrdinalIgnoreCase)) driverVer = val;
+                }
+            }
+            catch { }
+
+            results.Add(new InfPackagePreview(
+                FileName: Path.GetFileName(file),
+                RelativePath: Path.GetRelativePath(folderPath, file),
+                Provider: provider,
+                DriverClass: drvClass,
+                DriverVersionDate: driverVer));
+        }
+
+        return results;
     }
 
     public static string ExtractVersionFromTitle(string? title)
@@ -318,8 +418,9 @@ public sealed class DriverUpdateService
 
             if (matchedUpdate is not null)
             {
+                var isDowngrade = IsPotentialDowngrade(drv.Version, drv.Date, matchedUpdate.AvailableVersion, matchedUpdate.DriverVerDate);
                 health = DriverHealthStatus.UpdateAvailable;
-                statusText = "Update Available";
+                statusText = isDowngrade ? "⚠ Potential Downgrade (Older than installed)" : "Update Available";
             }
             else if (errCode != 0 || deviceName.Contains("Microsoft Basic Display", StringComparison.OrdinalIgnoreCase))
             {
@@ -624,10 +725,20 @@ public sealed class DriverUpdateService
     {
         if (createRestorePoint)
         {
-            progress?.Report("Creating pre-update System Restore Point...");
+            progress?.Report("Creating verified pre-update System Restore Point...");
             LiveTerminalBus.Command("powershell.exe Checkpoint-Computer -Description 'WAOM — Pre-Driver Update'");
-            await TryCreateSystemRestorePointAsync("WAOM — Pre-Driver Update", cancellationToken);
-            LiveTerminalBus.Success("Pre-update System Restore Point step completed.");
+            var rpResult = await SystemRestorePointService.TryCreateVerifiedRestorePointAsync(
+                "WAOM — Pre-Driver Update",
+                cancellationToken);
+
+            if (rpResult.Succeeded)
+            {
+                LiveTerminalBus.Success(rpResult.Message);
+            }
+            else
+            {
+                LiveTerminalBus.Warn(rpResult.Message);
+            }
         }
 
         return await Task.Run(async () =>
@@ -1141,29 +1252,38 @@ public sealed class DriverUpdateService
         return (proc.ExitCode, captured);
     }
 
-    private static async Task TryCreateSystemRestorePointAsync(string description, CancellationToken cancellationToken)
+    public void Dispose()
     {
+        lock (_wuLock)
+        {
+            foreach (var obj in _cachedWuObjects.Values)
+            {
+                ReleaseComSafe(obj);
+            }
+            _cachedWuObjects.Clear();
+            ReleaseComSafe(_wuSession);
+            _wuSession = null;
+        }
+    }
+
+    private static void ReleaseComSafe(object? comObj)
+    {
+        if (comObj is null || !OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         try
         {
-            var psi = new ProcessStartInfo("powershell.exe")
+            if (Marshal.IsComObject(comObj))
             {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            psi.ArgumentList.Add("-NoProfile");
-            psi.ArgumentList.Add("-NonInteractive");
-            psi.ArgumentList.Add("-Command");
-            psi.ArgumentList.Add($"Checkpoint-Computer -Description '{description.Replace("'", "")}' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction SilentlyContinue");
-
-            using var p = Process.Start(psi);
-            if (p is not null)
-            {
-                await p.WaitForExitAsync(cancellationToken);
+                Marshal.FinalReleaseComObject(comObj);
             }
         }
-        catch { }
+        catch
+        {
+            // Ignore COM release errors on shutdown
+        }
     }
 
     public static DateTime? ParseWmiDate(string? rawDmtf)

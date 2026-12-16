@@ -1230,9 +1230,17 @@ public sealed class SoundCustomizerService : IDisposable
             sb.AppendLine($"# Speaker: {spk.DeviceName} ({spk.PresetName})");
             sb.AppendLine($"Device: {spk.EndpointGuid}");
 
-            if (Math.Abs(spk.PreampDb) > 0.04)
+            // Automatic anti-clipping preamp headroom guard: when EQ / Bass / Clarity push positive gain
+            // above 0 dBFS without manual preamp attenuation, apply compensating negative preamp cleanly.
+            var maxBandBoost = spk.Bands10Db is { Length: 10 } ? spk.Bands10Db.Max() : 0.0;
+            var totalPositiveBoost = Math.Max(0.0, maxBandBoost)
+                                     + Math.Max(0.0, spk.BassBoostDb) * 0.5
+                                     + Math.Max(0.0, spk.ClarityDb) * 0.5;
+            var effectivePreampDb = ComputeAntiClippingPreampDb(spk.PreampDb, totalPositiveBoost);
+
+            if (Math.Abs(effectivePreampDb) > 0.04)
             {
-                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Preamp: {Math.Clamp(spk.PreampDb, -15, 12):0.0} dB"));
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Preamp: {Math.Clamp(effectivePreampDb, -15, 12):0.0} dB"));
             }
 
             if (Math.Abs(spk.BassBoostDb) > 0.04)
@@ -1629,6 +1637,7 @@ public sealed class SoundCustomizerService : IDisposable
                     if (autoSwitchDefaultMicForDiscord)
                     {
                         _activeRealDefaultMicToRestore = micMmDeviceId;
+                        _savedPerRoleDefaultMics = CaptureCurrentDefaultEndpoints();
                         try
                         {
                             var st = LoadState();
@@ -1640,12 +1649,35 @@ public sealed class SoundCustomizerService : IDisposable
                     }
                 }
 
+                var captureInstance = _micCapture;
                 _micCapture.DataAvailable += (_, e) =>
                 {
                     if (e.BytesRecorded > 0)
                     {
                         _monitorRawBuffer?.AddSamples(e.Buffer, 0, e.BytesRecorded);
                         _discordRawBuffer?.AddSamples(e.Buffer, 0, e.BytesRecorded);
+                    }
+                };
+
+                _micCapture.RecordingStopped += (_, e) =>
+                {
+                    // Detect unexpected USB/Bluetooth headset unplug or audio engine fault while live
+                    if (e.Exception is not null || (ReferenceEquals(_micCapture, captureInstance) && (IsDiscordStreamActive || IsMicMonitoring)))
+                    {
+                        _ = Task.Run(() =>
+                        {
+                            lock (_voiceEngineLock)
+                            {
+                                if (!ReferenceEquals(_micCapture, captureInstance))
+                                {
+                                    return;
+                                }
+
+                                var reason = e.Exception?.Message ?? "Microphone disconnected or stopped unexpectedly";
+                                LiveTerminalBus.Warn($"Live Voice stream interrupted ({reason}) — restoring Windows default microphones safely.");
+                                StopLiveVoiceEngineInternal();
+                            }
+                        });
                     }
                 };
 
@@ -1747,11 +1779,27 @@ public sealed class SoundCustomizerService : IDisposable
         IsMicMonitoring = false;
         IsDiscordStreamActive = false;
 
-        if (!string.IsNullOrWhiteSpace(_activeRealDefaultMicToRestore))
+        if (_savedPerRoleDefaultMics is not null || !string.IsNullOrWhiteSpace(_activeRealDefaultMicToRestore))
         {
-            var restoreId = _activeRealDefaultMicToRestore;
+            var perRoleSnap = _savedPerRoleDefaultMics;
+            var fallbackId = _activeRealDefaultMicToRestore;
+            _savedPerRoleDefaultMics = null;
             _activeRealDefaultMicToRestore = null;
-            AudioPolicyConfig.SetDefaultEndpointAllRoles(restoreId);
+
+            if (perRoleSnap is not null &&
+                (!string.IsNullOrWhiteSpace(perRoleSnap.CaptureConsole) ||
+                 !string.IsNullOrWhiteSpace(perRoleSnap.CaptureMultimedia) ||
+                 !string.IsNullOrWhiteSpace(perRoleSnap.CaptureComms)))
+            {
+                AudioPolicyConfig.SetDefaultEndpointForRole(perRoleSnap.CaptureConsole, AudioPolicyConfig.ERole.eConsole);
+                AudioPolicyConfig.SetDefaultEndpointForRole(perRoleSnap.CaptureMultimedia, AudioPolicyConfig.ERole.eMultimedia);
+                AudioPolicyConfig.SetDefaultEndpointForRole(perRoleSnap.CaptureComms, AudioPolicyConfig.ERole.eCommunications);
+            }
+            else if (!string.IsNullOrWhiteSpace(fallbackId))
+            {
+                AudioPolicyConfig.SetDefaultEndpointAllRoles(fallbackId);
+            }
+
             try
             {
                 var st = LoadState();
@@ -2322,19 +2370,42 @@ public sealed class SoundCustomizerService : IDisposable
         return dirs;
     }
 
-    private static void EnsureCleanWaomMainConfig(string mainConfigPath)
+    private DefaultEndpointsSnapshot? _savedPerRoleDefaultMics;
+
+    /// <summary>
+    /// Computes an automatic anti-clipping preamp value (dB) when the user has not already set
+    /// negative preamp attenuation (PreampDb &gt;= 0) and positive EQ boosts push peak gain above 0 dBFS.
+    /// </summary>
+    public static double ComputeAntiClippingPreampDb(double userPreampDb, double maxPositiveBoostDb)
     {
-        var desired = WaomCleanConfigHeader + Environment.NewLine + $"Include: {WinStateIncludeFileName}" + Environment.NewLine;
+        // Respect any explicit negative attenuation chosen by the user or preset
+        if (userPreampDb < -0.04 || maxPositiveBoostDb <= 0.5)
+        {
+            return userPreampDb;
+        }
+
+        var predictedPeak = userPreampDb + maxPositiveBoostDb;
+        if (predictedPeak <= 0.0)
+        {
+            return userPreampDb;
+        }
+
+        return Math.Clamp(-maxPositiveBoostDb, -15.0, 0.0);
+    }
+
+    internal static void EnsureCleanWaomMainConfig(string mainConfigPath)
+    {
+        var includeLine = $"Include: {WinStateIncludeFileName}";
+        var desiredNew = WaomCleanConfigHeader + Environment.NewLine + includeLine + Environment.NewLine;
 
         if (!File.Exists(mainConfigPath))
         {
-            File.WriteAllText(mainConfigPath, desired, new UTF8Encoding(false));
+            File.WriteAllText(mainConfigPath, desiredNew, new UTF8Encoding(false));
             return;
         }
 
         var existing = File.ReadAllText(mainConfigPath, Encoding.UTF8);
-        if (existing.TrimStart().StartsWith(WaomCleanConfigHeader, StringComparison.OrdinalIgnoreCase) &&
-            existing.Contains(WinStateIncludeFileName, StringComparison.OrdinalIgnoreCase))
+        if (existing.Contains(WinStateIncludeFileName, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
@@ -2345,7 +2416,13 @@ public sealed class SoundCustomizerService : IDisposable
             try { File.Copy(mainConfigPath, backupPath); } catch { }
         }
 
-        File.WriteAllText(mainConfigPath, desired, new UTF8Encoding(false));
+        // Preserve any existing user/Peace Equalizer APO includes non-destructively!
+        var preserved = existing.TrimEnd();
+        var merged = string.IsNullOrWhiteSpace(preserved)
+            ? desiredNew
+            : preserved + Environment.NewLine + Environment.NewLine + WaomCleanConfigHeader + Environment.NewLine + includeLine + Environment.NewLine;
+
+        File.WriteAllText(mainConfigPath, merged, new UTF8Encoding(false));
     }
 
     private static string FormatStreamingMethodLabel(AiVoiceStreamingMethod method) => method switch

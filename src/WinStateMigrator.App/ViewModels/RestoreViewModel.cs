@@ -67,6 +67,7 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
         SelectAllGroupsCommand = new RelayCommand(() => SetAllGroupsChecked(true), () => HasLoadedSnapshot);
         SelectMissingAppsCommand = new RelayCommand(SelectMissingAppsOnly, () => HasLoadedSnapshot);
         ClearGroupsCommand = new RelayCommand(() => SetAllGroupsChecked(false), () => HasLoadedSnapshot);
+        ResetTokenRemappingsCommand = new RelayCommand(ResetTokenRemappings, () => HasLoadedSnapshot && TokenRemappings.Count > 0);
     }
 
     public ObservableCollection<RestoreCategoryNodeViewModel> Categories { get; }
@@ -87,6 +88,7 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
     public RelayCommand SelectAllGroupsCommand { get; }
     public RelayCommand SelectMissingAppsCommand { get; }
     public RelayCommand ClearGroupsCommand { get; }
+    public RelayCommand ResetTokenRemappingsCommand { get; }
 
     public string SnapshotPath
     {
@@ -203,6 +205,7 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
         SelectAllGroupsCommand.RaiseCanExecuteChanged();
         SelectMissingAppsCommand.RaiseCanExecuteChanged();
         ClearGroupsCommand.RaiseCanExecuteChanged();
+        ResetTokenRemappingsCommand.RaiseCanExecuteChanged();
     }
 
     private async Task BrowseAndLoadSnapshotAsync()
@@ -451,6 +454,38 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
             return;
         }
 
+        // Pre-flight disk space check grouped by target volume (accounting for .bak copies if enabled)
+        var bytesByVolume = plan.FileActions
+            .Where(f => f.Action is DryRunActionKind.CreateNew
+                or DryRunActionKind.OverwriteExisting
+                or DryRunActionKind.BackupToBakAndOverwrite)
+            .GroupBy(f => Path.GetPathRoot(Path.GetFullPath(f.ResolvedDestinationPath)) ?? string.Empty, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var volGroup in bytesByVolume)
+        {
+            if (string.IsNullOrWhiteSpace(volGroup.Key)) continue;
+            long needed = 0;
+            foreach (var item in volGroup)
+            {
+                needed += item.Entry.SizeBytes;
+                if (item.Action == DryRunActionKind.BackupToBakAndOverwrite && File.Exists(item.ResolvedDestinationPath))
+                {
+                    try { needed += new FileInfo(item.ResolvedDestinationPath).Length; } catch { }
+                }
+            }
+
+            var spaceCheck = DiskSpacePreflightService.CheckDestinationSpace(volGroup.Key, needed);
+            if (!spaceCheck.HasEnoughSpace)
+            {
+                MessageBox.Show(
+                    $"{spaceCheck.SummaryMessage}\n\nFree up space on {volGroup.Key} before running Smart Restore.",
+                    "Not Enough Disk Space to Restore",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+        }
+
         var confirm = MessageBox.Show(
             $"Ready to execute {operationTitle}?\n\n" +
             $"• Files to write: {plan.FilesToWrite:N0} ({ByteSizeFormatter.Format(plan.TotalBytesToWrite)})\n" +
@@ -605,6 +640,7 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
             ? null
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase) { filterCategory };
 
+        var customTokens = BuildCustomTargetTokens();
         return new RestoreOptions(
             SnapshotDirectory: _loadedSnapshotDir,
             ConfigOnlyOverlay: ConfigOnlyOverlay,
@@ -613,7 +649,35 @@ public sealed class RestoreViewModel : ObservableObject, IDisposable
             GlobalConflictMode: SelectedGlobalConflictMode.Mode,
             CategoryConflictOverrides: categoryOverrides,
             SelectedItemKeys: selectedKeys,
-            SelectedCategories: selectedCategories);
+            SelectedCategories: selectedCategories,
+            CustomTargetTokens: customTokens);
+    }
+
+    private Dictionary<string, string>? BuildCustomTargetTokens()
+    {
+        if (TokenRemappings.Count == 0)
+        {
+            return null;
+        }
+
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in TokenRemappings)
+        {
+            if (!string.IsNullOrWhiteSpace(row.Token) && !string.IsNullOrWhiteSpace(row.CurrentLocalPath))
+            {
+                map[row.Token] = row.CurrentLocalPath;
+            }
+        }
+        return map.Count > 0 ? map : null;
+    }
+
+    private void ResetTokenRemappings()
+    {
+        foreach (var row in TokenRemappings)
+        {
+            row.ResetToDefault();
+        }
+        RefreshInstallStatuses();
     }
 
     private void SelectInstalledAndProfile()

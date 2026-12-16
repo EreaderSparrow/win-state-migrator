@@ -2735,6 +2735,19 @@ public sealed class SoundCustomizerViewModel : ObservableObject, IDisposable
 
     private async Task RepairAudioAsync()
     {
+        var confirm = System.Windows.MessageBox.Show(
+            "Repairing headset audio endpoints will briefly restart the Windows Audio service (Audiosrv).\n\n" +
+            "Active Discord / VoIP calls or media playback will briefly disconnect for 2–3 seconds.\n\n" +
+            "Proceed with audio repair?",
+            "Confirm Windows Audio Service Restart",
+            System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Warning);
+
+        if (confirm != System.Windows.MessageBoxResult.Yes)
+        {
+            return;
+        }
+
         StopAllVoiceStreaming();
 
         await _main.ExecuteManagedOperationAsync("Repairing & Restoring Stock Headset Audio", async _ =>

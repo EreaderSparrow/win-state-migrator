@@ -96,12 +96,54 @@ public sealed class RegistryExportImportService
             sb.AppendLine();
         }
 
-        File.WriteAllText(outputFilePath, sb.ToString(), Encoding.Unicode);
+        var tmpPath = outputFilePath + $".{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tmpPath, sb.ToString(), Encoding.Unicode);
+        File.Move(tmpPath, outputFilePath, overwrite: true);
+    }
+
+    /// <summary>
+    /// Captures the current live HKCU state for every key about to be modified and writes
+    /// a timestamped pre-restore undo .reg file so the user can double-click to roll back.
+    /// </summary>
+    public string? ExportPreRestoreUndoReg(
+        IReadOnlyList<ManifestRegistryKey> keysToImport,
+        string? undoDirectory = null)
+    {
+        if (!OperatingSystem.IsWindows() || keysToImport.Count == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var targets = keysToImport
+                .Select(k => new DiscoveredRegistryTarget(k.KeyPath, k.SignatureId, k.Values.Count))
+                .ToList();
+            var existingSnapshot = ExportKeyTrees(targets);
+            if (existingSnapshot.Count == 0)
+            {
+                return null;
+            }
+
+            var dir = string.IsNullOrWhiteSpace(undoDirectory)
+                ? Path.Combine(AppSettingsService.GetAppDataRoot(), "undo")
+                : undoDirectory;
+            Directory.CreateDirectory(dir);
+
+            var undoPath = Path.Combine(dir, $"restore_hkcu_undo_{DateTime.Now:yyyyMMdd_HHmmss}.reg");
+            WriteRegBackupFile(undoPath, existingSnapshot);
+            return undoPath;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public List<DryRunRegistryItem> PreviewImport(
         IReadOnlyList<ManifestRegistryKey> keys,
-        ContentRepather? repather)
+        ContentRepather? repather,
+        ConflictResolutionMode conflictMode = ConflictResolutionMode.BackupExistingToBak)
     {
         var results = new List<DryRunRegistryItem>();
         if (!OperatingSystem.IsWindows())
@@ -144,6 +186,10 @@ public sealed class RegistryExportImportService
                             ? $"[Add + Re-path] {displayName} ({val.Kind}) -> {TruncatePreview(transformedData)}"
                             : $"[Add] {displayName} ({val.Kind})");
                     }
+                    else if (conflictMode == ConflictResolutionMode.SkipIfExists)
+                    {
+                        previewLines.Add($"[Skip (Exists)] {displayName} ({val.Kind})");
+                    }
                     else
                     {
                         var existingKind = existingKey.GetValueKind(val.Name);
@@ -182,11 +228,25 @@ public sealed class RegistryExportImportService
     public (int KeysRestored, int ValuesRepathed) ImportKeys(
         IReadOnlyList<ManifestRegistryKey> keys,
         ContentRepather? repather,
-        Action<AuditLogEntry>? onAudit = null)
+        Action<AuditLogEntry>? onAudit = null,
+        ConflictResolutionMode conflictMode = ConflictResolutionMode.BackupExistingToBak,
+        string? undoDirectory = null)
     {
         if (!OperatingSystem.IsWindows() || keys.Count == 0)
         {
             return (0, 0);
+        }
+
+        // Always export a pre-restore undo .reg snapshot of any existing keys before mutating HKCU
+        var undoPath = ExportPreRestoreUndoReg(keys, undoDirectory);
+        if (!string.IsNullOrWhiteSpace(undoPath))
+        {
+            onAudit?.Invoke(new AuditLogEntry(
+                DateTimeOffset.UtcNow,
+                AuditSeverity.Info,
+                "Registry",
+                $"Saved pre-restore HKCU undo snapshot to '{undoPath}'.",
+                undoPath));
         }
 
         var keysRestored = 0;
@@ -203,8 +263,17 @@ public sealed class RegistryExportImportService
                     continue;
                 }
 
+                var writtenInKey = 0;
+                var skippedInKey = 0;
                 foreach (var val in entry.Values)
                 {
+                    if (conflictMode == ConflictResolutionMode.SkipIfExists &&
+                        targetKey.GetValue(val.Name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not null)
+                    {
+                        skippedInKey++;
+                        continue;
+                    }
+
                     var (transformedData, wasRepathed) = TransformRegistryValueData(val, repather);
                     if (wasRepathed)
                     {
@@ -213,14 +282,20 @@ public sealed class RegistryExportImportService
 
                     var (kind, netObj) = DeserializeRegistryValue(val.Kind, transformedData);
                     targetKey.SetValue(val.Name, netObj, kind);
+                    writtenInKey++;
                 }
 
-                keysRestored++;
+                if (writtenInKey > 0)
+                {
+                    keysRestored++;
+                }
+
+                var skipSuffix = skippedInKey > 0 ? $" ({skippedInKey} skipped — already existed)" : string.Empty;
                 onAudit?.Invoke(new AuditLogEntry(
                     DateTimeOffset.UtcNow,
                     valuesRepathed > 0 ? AuditSeverity.Repathed : AuditSeverity.Success,
                     "Registry",
-                    $"Imported {entry.Values.Count} value(s) into {entry.KeyPath}",
+                    $"Imported {writtenInKey} value(s) into {entry.KeyPath}{skipSuffix}",
                     entry.KeyPath));
             }
             catch (Exception ex)

@@ -237,15 +237,26 @@ public static class BackupManagerService
             }
         }
 
-        // Write into a staging directory first if output overlaps one of the source snapshots
+        // Write into a staging directory first if output overlaps (equals, parent of, or child of) any source snapshot
         var normalizedOut = PathTokenizer.NormalizePath(options.OutputSnapshotDirectory);
         var overlapsSource = loadedSnapshots.Any(s =>
-            PathTokenizer.NormalizePath(s.Dir).Equals(normalizedOut, StringComparison.OrdinalIgnoreCase));
-        var workingDir = overlapsSource
+        {
+            var normSrc = PathTokenizer.NormalizePath(s.Dir);
+            return normSrc.Equals(normalizedOut, StringComparison.OrdinalIgnoreCase) ||
+                   normalizedOut.StartsWith(normSrc + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                   normSrc.StartsWith(normalizedOut + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        });
+        var isStagingDir = overlapsSource;
+        var workingDir = isStagingDir
             ? Path.Combine(Path.GetDirectoryName(normalizedOut)!, $"_merge_stage_{Guid.NewGuid():N}")
             : normalizedOut;
 
         Directory.CreateDirectory(workingDir);
+        BackupEngine.WriteBackupRootMarkerSafe(workingDir);
+        var promotedStage = false;
+
+        try
+        {
 
         var useZstdCompression = options.UseZstdCompression;
         var targetCompression = useZstdCompression ? "zstd" : "none";
@@ -283,13 +294,23 @@ public static class BackupManagerService
             var destRelArchive = PathTokenizer.ToArchiveRelativePath(entry.TokenizedDestination, zstdCompressed: useZstdCompression);
             var destFullArchive = Path.Combine(workingDir, destRelArchive.Replace('/', Path.DirectorySeparatorChar));
 
-            if (srcIsZstd == useZstdCompression)
+            try
             {
-                File.Copy(srcArchive, destFullArchive, overwrite: true);
+                if (srcIsZstd == useZstdCompression)
+                {
+                    File.Copy(srcArchive, destFullArchive, overwrite: true);
+                }
+                else
+                {
+                    await TranscodePayloadAsync(srcArchive, srcIsZstd, destFullArchive, useZstdCompression, ct).ConfigureAwait(false);
+                }
             }
-            else
+            catch (IOException ioEx) when (DiskSpacePreflightService.IsDiskFullException(ioEx))
             {
-                await TranscodePayloadAsync(srcArchive, srcIsZstd, destFullArchive, useZstdCompression, ct).ConfigureAwait(false);
+                var root = Path.GetPathRoot(workingDir) ?? workingDir;
+                throw new IOException(
+                    $"Combine aborted immediately: destination drive '{root}' ran out of disk space ({ioEx.Message}).",
+                    ioEx);
             }
 
             mergedFilesBag.Add(entry with
@@ -403,11 +424,10 @@ public static class BackupManagerService
             MergedSources: allSources.Count > 1 ? allSources : null);
 
         var manifestPath = Path.Combine(workingDir, "manifest.json");
-        await File.WriteAllTextAsync(
+        await BackupEngine.WriteAllTextAtomicAsync(
             manifestPath,
             JsonSerializer.Serialize(mergedManifest, BackupManifest.JsonOptions),
-            Encoding.UTF8,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
 
         statusProgress?.Report($"Verifying SHA-256 integrity of {mergedFiles.Count:N0} merged file(s)...");
         var verified = await BackupEngine.VerifySnapshotAsync(
@@ -445,10 +465,19 @@ public static class BackupManagerService
         var workingReportPath = Path.Combine(workingDir, "combine_report.log");
         await BackupEngine.WriteAuditReportAsync(workingReportPath, auditLog, cancellationToken);
 
-        if (overlapsSource && verified)
+        if (isStagingDir && verified)
         {
-            AdvancedSearchService.TryDeleteToRecycleBin(normalizedOut);
+            if (Directory.Exists(normalizedOut))
+            {
+                var recycled = AdvancedSearchService.TryDeleteToRecycleBin(normalizedOut);
+                if (!recycled && Directory.Exists(normalizedOut))
+                {
+                    throw new IOException($"Could not remove existing destination snapshot '{normalizedOut}' before promoting merged backup. The verified merged backup is preserved at '{workingDir}'.");
+                }
+            }
+
             Directory.Move(workingDir, normalizedOut);
+            promotedStage = true;
         }
 
         var finalReportPath = Path.Combine(normalizedOut, "combine_report.log");
@@ -459,7 +488,9 @@ public static class BackupManagerService
             foreach (var (srcDir, _) in loadedSnapshots)
             {
                 var normSrc = PathTokenizer.NormalizePath(srcDir);
-                if (!normSrc.Equals(normalizedOut, StringComparison.OrdinalIgnoreCase) && Directory.Exists(normSrc))
+                var isSameOrParent = normSrc.Equals(normalizedOut, StringComparison.OrdinalIgnoreCase) ||
+                                     normalizedOut.StartsWith(normSrc + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+                if (!isSameOrParent && Directory.Exists(normSrc))
                 {
                     if (AdvancedSearchService.TryDeleteToRecycleBin(normSrc))
                     {
@@ -482,6 +513,15 @@ public static class BackupManagerService
             ReportLogPath: File.Exists(finalReportPath) ? finalReportPath : workingReportPath,
             AuditLog: auditLog,
             Elapsed: stopwatch.Elapsed);
+        }
+        finally
+        {
+            // Never leak multi-GB _merge_stage_* directories on cancel or failure
+            if (isStagingDir && !promotedStage && Directory.Exists(workingDir))
+            {
+                try { Directory.Delete(workingDir, recursive: true); } catch { }
+            }
+        }
     }
 
     internal static string BuildProvenanceTag(SourceMachineInfo src, string? sourceInstanceId)

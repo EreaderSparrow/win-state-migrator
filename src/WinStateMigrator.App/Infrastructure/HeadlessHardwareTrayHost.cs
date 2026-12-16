@@ -300,6 +300,7 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
                 WindowStyle = 0
             };
             _messageSink = new HwndSource(parameters);
+            _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
             _messageSink.AddHook(WndProc);
 
             var exePath = Environment.ProcessPath;
@@ -308,29 +309,46 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
                 _hIcon = ExtractIconW(nint.Zero, exePath, 0);
             }
 
-            var nid = new NOTIFYICONDATAW
-            {
-                cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
-                hWnd = _messageSink.Handle,
-                uID = 1,
-                uFlags = NIF_MESSAGE | NIF_TIP | (_hIcon != nint.Zero ? NIF_ICON : 0),
-                uCallbackMessage = WM_APP_TRAY,
-                hIcon = _hIcon,
-                szTip = "WAOM — Background RGB & AIO LCD Active (Double-click to open)"
-            };
+            AddHeadlessTrayIcon();
+        });
+    }
 
-            _trayAdded = Shell_NotifyIconW(NIM_ADD, ref nid);
+    private uint _taskbarCreatedMsg;
+
+    private void AddHeadlessTrayIcon()
+    {
+        if (_messageSink is null || _disposed) return;
+
+        var nid = new NOTIFYICONDATAW
+        {
+            cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
+            hWnd = _messageSink.Handle,
+            uID = 1,
+            uFlags = NIF_MESSAGE | NIF_TIP | (_hIcon != nint.Zero ? NIF_ICON : 0),
+            uCallbackMessage = WM_APP_TRAY,
+            hIcon = _hIcon,
+            szTip = "WAOM — Background RGB & AIO LCD Active (Double-click to open)"
+        };
+
+        _trayAdded = Shell_NotifyIconW(NIM_ADD, ref nid);
+        ProWindowsSetupService.PromoteOwnTrayIconInWindows11();
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(500).ConfigureAwait(false);
             ProWindowsSetupService.PromoteOwnTrayIconInWindows11();
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(500).ConfigureAwait(false);
-                ProWindowsSetupService.PromoteOwnTrayIconInWindows11();
-            });
         });
     }
 
     private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
+        if (_taskbarCreatedMsg != 0 && (uint)msg == _taskbarCreatedMsg)
+        {
+            // Automatically restore headless tray icon if explorer.exe restarts
+            AddHeadlessTrayIcon();
+            handled = true;
+            return nint.Zero;
+        }
+
         if (msg == WM_APP_TRAY)
         {
             int eventId = (int)(lParam & 0xFFFF);
@@ -363,6 +381,7 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
             GetCursorPos(out var pt);
             SetForegroundWindow(hwnd);
             uint cmd = TrackPopupMenuEx(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.X, pt.Y, hwnd, nint.Zero);
+            PostMessageW(hwnd, 0x0000, nint.Zero, nint.Zero);
 
             if (cmd == 1001)
             {
@@ -496,4 +515,10 @@ public sealed class HeadlessHardwareTrayHost : IDisposable
 
     [DllImport("user32.dll")]
     private static extern uint TrackPopupMenuEx(nint hMenu, uint fuFlags, int x, int y, nint hwnd, nint lptpm);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessageW(string lpString);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessageW(nint hWnd, uint msg, nint wParam, nint lParam);
 }

@@ -13,6 +13,11 @@ public partial class FileExplorerControl : UserControl
     private FileExplorerViewModel? _subscribedVm;
     private bool _handlingRenameFocusLoss;
     private bool _isSyncingListBoxSelection;
+    private bool _marqueeCandidate;
+    private bool _isMarqueeDragging;
+    private bool _marqueeStartedOnEmptyGutter;
+    private Point _marqueeStartPoint;
+    private HashSet<FileEntryViewModel> _marqueeInitialSelection = [];
 
     public FileExplorerControl()
     {
@@ -314,6 +319,31 @@ public partial class FileExplorerControl : UserControl
         }
     }
 
+    private void UserControl_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is not FileExplorerViewModel vm)
+        {
+            return;
+        }
+
+        if (e.ChangedButton == MouseButton.XButton1)
+        {
+            if (vm.NavigateBackCommand.CanExecute(null))
+            {
+                vm.NavigateBackCommand.Execute(null);
+                e.Handled = true;
+            }
+        }
+        else if (e.ChangedButton == MouseButton.XButton2)
+        {
+            if (vm.NavigateForwardCommand.CanExecute(null))
+            {
+                vm.NavigateForwardCommand.Execute(null);
+                e.Handled = true;
+            }
+        }
+    }
+
     private void UserControl_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (DataContext is not FileExplorerViewModel vm)
@@ -322,18 +352,86 @@ public partial class FileExplorerControl : UserControl
         }
 
         var modifiers = Keyboard.Modifiers;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
 
-        // Ctrl+H toggles hidden & system items anywhere inside the explorer control
-        if (e.Key == Key.H && modifiers == ModifierKeys.Control)
+        // Global explorer navigation & focus shortcuts (work even when a textbox is focused)
+        if (key == Key.H && modifiers == ModifierKeys.Control)
         {
             vm.ToggleHiddenCommand.Execute(null);
             e.Handled = true;
             return;
         }
 
+        if ((key == Key.L && modifiers == ModifierKeys.Control) ||
+            (key == Key.D && modifiers == ModifierKeys.Alt))
+        {
+            PathInputBox.Focus();
+            PathInputBox.SelectAll();
+            e.Handled = true;
+            return;
+        }
+
+        if (key == Key.F && modifiers == ModifierKeys.Control)
+        {
+            FilterBox.Focus();
+            FilterBox.SelectAll();
+            e.Handled = true;
+            return;
+        }
+
+        if (key == Key.F5 && modifiers == ModifierKeys.None)
+        {
+            if (vm.RefreshCommand.CanExecute(null))
+            {
+                vm.RefreshCommand.Execute(null);
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (key == Key.Left && modifiers == ModifierKeys.Alt)
+        {
+            if (vm.NavigateBackCommand.CanExecute(null))
+            {
+                vm.NavigateBackCommand.Execute(null);
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (key == Key.Right && modifiers == ModifierKeys.Alt)
+        {
+            if (vm.NavigateForwardCommand.CanExecute(null))
+            {
+                vm.NavigateForwardCommand.Execute(null);
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (key == Key.Up && modifiers == ModifierKeys.Alt)
+        {
+            if (vm.NavigateUpCommand.CanExecute(null))
+            {
+                vm.NavigateUpCommand.Execute(null);
+                e.Handled = true;
+            }
+            return;
+        }
+
         // Never intercept typing/editing shortcuts when focus is inside a TextBox
         if (Keyboard.FocusedElement is TextBoxBase)
         {
+            return;
+        }
+
+        if (key == Key.Z && modifiers == ModifierKeys.Control)
+        {
+            if (vm.UndoCommand.CanExecute(null))
+            {
+                vm.UndoCommand.Execute(null);
+                e.Handled = true;
+            }
             return;
         }
 
@@ -537,7 +635,15 @@ public partial class FileExplorerControl : UserControl
         {
             vm.CommitRenameCommand.Execute(entry);
             e.Handled = true;
-            GetActiveListBox()?.Focus();
+            if (entry.IsRenaming)
+            {
+                // Rejected due to duplicate or invalid name: keep focus inside rename box so user can try again
+                ScheduleRenameBoxFocus(tb);
+            }
+            else
+            {
+                GetActiveListBox()?.Focus();
+            }
         }
         else if (e.Key == Key.Escape)
         {
@@ -562,10 +668,179 @@ public partial class FileExplorerControl : UserControl
         try
         {
             vm.CommitRenameCommand.Execute(entry);
+            if (entry.IsRenaming)
+            {
+                // User clicked away while name collided — revert cleanly rather than trapping focus
+                vm.CancelRenameCommand.Execute(entry);
+            }
         }
         finally
         {
             _handlingRenameFocusLoss = false;
         }
+    }
+
+    // ─── Rubber-Band (Marquee) Drag-Box Multi-Select (Wave 6) ─────────────────
+
+    private void ExplorerList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount >= 2 || DataContext is not FileExplorerViewModel vm)
+        {
+            ResetMarqueeState();
+            return;
+        }
+
+        // Do not hijack ScrollBars, inline rename TextBox, or Buttons
+        if (IsInsideControlType<ScrollBar>(e.OriginalSource as DependencyObject) ||
+            IsInsideControlType<TextBox>(e.OriginalSource as DependencyObject) ||
+            IsInsideControlType<ButtonBase>(e.OriginalSource as DependencyObject))
+        {
+            ResetMarqueeState();
+            return;
+        }
+
+        _marqueeStartPoint = e.GetPosition(ExplorerListHostGrid);
+        _marqueeCandidate = true;
+        _isMarqueeDragging = false;
+        _marqueeStartedOnEmptyGutter = !IsInsideControlType<ListBoxItem>(e.OriginalSource as DependencyObject);
+
+        var ctrlHeld = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+        _marqueeInitialSelection = ctrlHeld
+            ? new HashSet<FileEntryViewModel>(vm.Entries.Where(x => x.IsSelected && !x.IsParentLink))
+            : [];
+    }
+
+    private void ExplorerList_PreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_marqueeCandidate) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            FinishMarqueeDrag();
+            return;
+        }
+
+        var current = e.GetPosition(ExplorerListHostGrid);
+        var dx = Math.Abs(current.X - _marqueeStartPoint.X);
+        var dy = Math.Abs(current.Y - _marqueeStartPoint.Y);
+
+        if (!_isMarqueeDragging)
+        {
+            if (dx < 6 && dy < 6) return;
+            _isMarqueeDragging = true;
+            ExplorerListBorder.CaptureMouse();
+            MarqueeRect.Visibility = Visibility.Visible;
+        }
+
+        var maxW = Math.Max(1, ExplorerListHostGrid.ActualWidth);
+        var maxH = Math.Max(1, ExplorerListHostGrid.ActualHeight);
+        var clampedX = Math.Clamp(current.X, 0, maxW);
+        var clampedY = Math.Clamp(current.Y, 0, maxH);
+        var startX = Math.Clamp(_marqueeStartPoint.X, 0, maxW);
+        var startY = Math.Clamp(_marqueeStartPoint.Y, 0, maxH);
+
+        var left = Math.Min(startX, clampedX);
+        var top = Math.Min(startY, clampedY);
+        var width = Math.Abs(clampedX - startX);
+        var height = Math.Abs(clampedY - startY);
+
+        Canvas.SetLeft(MarqueeRect, left);
+        Canvas.SetTop(MarqueeRect, top);
+        MarqueeRect.Width = width;
+        MarqueeRect.Height = height;
+
+        UpdateMarqueeHitSelection(new Rect(left, top, Math.Max(1, width), Math.Max(1, height)));
+        e.Handled = true;
+    }
+
+    private void ExplorerList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_isMarqueeDragging)
+        {
+            FinishMarqueeDrag();
+            e.Handled = true;
+            return;
+        }
+
+        if (_marqueeCandidate && _marqueeStartedOnEmptyGutter &&
+            (Keyboard.Modifiers & ModifierKeys.Control) == 0 &&
+            DataContext is FileExplorerViewModel vm)
+        {
+            // Clicked empty padding gutter without dragging -> clear selection like Windows Explorer
+            vm.ClearSelectionCommand.Execute(null);
+        }
+
+        ResetMarqueeState();
+    }
+
+    private void ExplorerList_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+        if (_isMarqueeDragging)
+        {
+            FinishMarqueeDrag();
+        }
+    }
+
+    private void FinishMarqueeDrag()
+    {
+        if (ExplorerListBorder.IsMouseCaptured)
+        {
+            ExplorerListBorder.ReleaseMouseCapture();
+        }
+        ResetMarqueeState();
+    }
+
+    private void ResetMarqueeState()
+    {
+        _marqueeCandidate = false;
+        _isMarqueeDragging = false;
+        _marqueeStartedOnEmptyGutter = false;
+        _marqueeInitialSelection.Clear();
+        MarqueeRect.Visibility = Visibility.Collapsed;
+    }
+
+    private void UpdateMarqueeHitSelection(Rect marqueeBounds)
+    {
+        var listBox = GetActiveListBox();
+        if (listBox is null || DataContext is not FileExplorerViewModel vm) return;
+
+        var matched = new List<FileEntryViewModel>(_marqueeInitialSelection);
+        var matchedSet = new HashSet<FileEntryViewModel>(_marqueeInitialSelection);
+
+        for (var i = 0; i < listBox.Items.Count; i++)
+        {
+            if (listBox.Items[i] is not FileEntryViewModel entry || entry.IsParentLink) continue;
+            if (listBox.ItemContainerGenerator.ContainerFromIndex(i) is not ListBoxItem container || !container.IsVisible)
+            {
+                continue;
+            }
+
+            try
+            {
+                var itemBounds = container.TransformToAncestor(ExplorerListHostGrid)
+                    .TransformBounds(new Rect(0, 0, container.ActualWidth, container.ActualHeight));
+                if (marqueeBounds.IntersectsWith(itemBounds) && matchedSet.Add(entry))
+                {
+                    matched.Add(entry);
+                }
+            }
+            catch
+            {
+                // Ignore container not yet attached to visual tree
+            }
+        }
+
+        vm.SyncSelectionFromListBox(matched, matched.LastOrDefault());
+        SyncListBoxSelectionFromViewModel(listBox, vm);
+    }
+
+    private static bool IsInsideControlType<T>(DependencyObject? source) where T : DependencyObject
+    {
+        var cur = source;
+        while (cur is not null)
+        {
+            if (cur is T) return true;
+            cur = VisualTreeHelper.GetParent(cur);
+        }
+        return false;
     }
 }

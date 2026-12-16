@@ -240,14 +240,49 @@ public static class DesktopIconClassifier
     }
 
     /// <summary>
-    /// Looks up any unconfident/unknown desktop icon names online using Wikipedia &amp; DuckDuckGo Instant Answer API
-    /// (zero API key required), classifies them from their real description, and caches the result locally!
+    /// Privacy guard: only application shortcuts (.lnk) and executables (.exe) are eligible
+    /// for opt-in online lookup. Personal documents (.pdf, .docx, .txt, images, folders, etc.)
+    /// are NEVER sent over the network.
+    /// </summary>
+    public static bool IsEligibleForOnlineLookup(DesktopIconClassification classification) =>
+        !classification.IsConfidentMatch &&
+        (classification.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
+         classification.Extension.Equals(".exe", StringComparison.OrdinalIgnoreCase));
+
+    public static List<string> FindOnlineLookupCandidates(IEnumerable<string> iconNames)
+    {
+        var desktopIndex = BuildDesktopFileIndex();
+        var learned = LoadLearnedCategories();
+        var ludusaviTitles = LoadCachedLudusaviGameTitles();
+
+        var candidates = new List<string>();
+        foreach (var name in iconNames.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var cls = Classify(name, desktopIndex, learned, ludusaviTitles);
+            if (IsEligibleForOnlineLookup(cls))
+            {
+                candidates.Add(name);
+            }
+        }
+
+        return candidates;
+    }
+
+    /// <summary>
+    /// Looks up unknown desktop app shortcuts (.lnk/.exe ONLY) online using Wikipedia &amp; DuckDuckGo
+    /// ONLY when <paramref name="userOptedIn"/> is explicitly true, and caches the result locally.
     /// </summary>
     public static async Task<(int LookedUp, int Learned)> LookupAndLearnUnknownIconsAsync(
         IEnumerable<string> iconNames,
         IProgress<string>? statusProgress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool userOptedIn = false)
     {
+        if (!userOptedIn)
+        {
+            return (0, 0);
+        }
+
         var desktopIndex = BuildDesktopFileIndex();
         var learned = LoadLearnedCategories();
         var ludusaviTitles = LoadCachedLudusaviGameTitles();
@@ -256,7 +291,7 @@ public static class DesktopIconClassifier
         foreach (var name in iconNames.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var cls = Classify(name, desktopIndex, learned, ludusaviTitles);
-            if (!cls.IsConfidentMatch && cls.Extension != "<DIR>")
+            if (IsEligibleForOnlineLookup(cls))
             {
                 unknowns.Add(name);
             }

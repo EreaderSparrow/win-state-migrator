@@ -36,6 +36,8 @@ public sealed record AppSettings
     public bool CreateRestorePointBeforeDrivers { get; init; } = true;
     public bool ApplyStartupRgbProfile { get; init; } = false;
     public bool ApplySavedRgbZoneSizesOnLaunch { get; init; } = true;
+    public bool RgbLightsOutOnShutdown { get; init; } = true;
+    public bool KeepAioVideoAliveInBackground { get; init; } = true;
     public string StartupRgbProfileName { get; init; } = string.Empty;
     public bool AutoStartAioLcdOnLaunch { get; init; } = false;
     public string StartupAioLcdPresetId { get; init; } = string.Empty;

@@ -288,8 +288,8 @@ public sealed class SmartRestoreEngine
             foreach (var reg in manifest.RegistryKeys)
             {
                 var category = reg.SignatureId is not null && sigById.TryGetValue(reg.SignatureId, out var sig)
-                    ? sig.Category
-                    : "Creative & Utilities";
+                    ? CategoryMapper.Normalize(sig.Category)
+                    : CategoryMapper.Software;
                 if (options.SelectedCategories is not null && !options.SelectedCategories.Contains(category))
                 {
                     continue;
@@ -305,7 +305,7 @@ public sealed class SmartRestoreEngine
 
         var regRepather = new ContentRepather(allSourceTokenSets, targetTokenizer.Tokens);
         var regActions = options.IncludeRegistry
-            ? _registryService.PreviewImport(selectedRegKeys, regRepather)
+            ? _registryService.PreviewImport(selectedRegKeys, regRepather, options.GlobalConflictMode)
             : [];
 
         return new DryRunPlan(
@@ -400,11 +400,16 @@ public sealed class SmartRestoreEngine
                         await StreamAndVerifyToStagingFileAsync(archivePath, stagingPath, isZstd, item.Entry.Sha256, cancellationToken);
                     }
 
-                    if (item.Action == DryRunActionKind.BackupToBakAndOverwrite && File.Exists(destPath))
+                    if (File.Exists(destPath))
                     {
-                        var bakPath = destPath + ".bak";
-                        File.Copy(destPath, bakPath, overwrite: true);
-                        filesBackedUpToBak++;
+                        if (item.Action == DryRunActionKind.BackupToBakAndOverwrite)
+                        {
+                            var bakPath = BuildNonClobberingBackupPath(destPath);
+                            File.Copy(destPath, bakPath, overwrite: false);
+                            filesBackedUpToBak++;
+                        }
+
+                        ClearReadOnlyAttributeSafe(destPath);
                     }
 
                     File.Move(stagingPath, destPath, overwrite: true);
@@ -456,16 +461,42 @@ public sealed class SmartRestoreEngine
             {
                 throw;
             }
+            catch (IOException ioEx) when (DiskSpacePreflightService.IsDiskFullException(ioEx))
+            {
+                var root = Path.GetPathRoot(destPath) ?? destPath;
+                throw new IOException(
+                    $"Restore aborted immediately: target drive '{root}' ran out of disk space while restoring '{destPath}'.",
+                    ioEx);
+            }
             catch (Exception ex)
             {
                 hadErrors = true;
                 filesSkipped++;
                 processedFiles++;
+
+                var lockHint = string.Empty;
+                if (ex is IOException or UnauthorizedAccessException && File.Exists(destPath))
+                {
+                    try
+                    {
+                        var lockers = FileManagementService.DetectLockingProcesses([destPath]);
+                        if (lockers.Count > 0)
+                        {
+                            var summary = string.Join(", ", lockers.Take(4).Select(l => $"{l.ApplicationName} (PID {l.ProcessId})"));
+                            lockHint = $" — Locked by: {summary}. Close the app and retry.";
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore Restart Manager lookup failure
+                    }
+                }
+
                 var err = new AuditLogEntry(
                     DateTimeOffset.UtcNow,
                     AuditSeverity.Error,
                     "Restore",
-                    $"Failed restoring '{destPath}': {ex.Message}",
+                    $"Failed restoring '{destPath}': {ex.Message}{lockHint}",
                     destPath);
                 auditLog.Add(err);
                 progress?.Report(new OperationProgress(
@@ -490,8 +521,12 @@ public sealed class SmartRestoreEngine
                 .Where(r =>
                 {
                     var category = r.SignatureId is not null && sigById.TryGetValue(r.SignatureId, out var sig)
-                        ? sig.Category
-                        : "Windows Utilities";
+                        ? CategoryMapper.Normalize(sig.Category)
+                        : CategoryMapper.Software;
+                    if (options.SelectedCategories is not null && !options.SelectedCategories.Contains(category))
+                    {
+                        return false;
+                    }
                     var groupKey = GetItemGroupKey(r.SignatureId, category);
                     return options.SelectedItemKeys is null || options.SelectedItemKeys.Contains(groupKey);
                 })
@@ -502,7 +537,8 @@ public sealed class SmartRestoreEngine
                 (regKeysRestored, regValuesRepathed) = _registryService.ImportKeys(
                     selectedReg,
                     options.EnableFileRepathing ? repather : null,
-                    entry => auditLog.Add(entry));
+                    entry => auditLog.Add(entry),
+                    options.GlobalConflictMode);
             }
         }
 
@@ -542,6 +578,54 @@ public sealed class SmartRestoreEngine
             BytesRestored: bytesRestored,
             Elapsed: stopwatch.Elapsed,
             AuditLog: auditLog);
+    }
+
+    /// <summary>
+    /// Generates a non-clobbering .bak path: uses &lt;file&gt;.bak when available, and falls back to
+    /// timestamped &lt;file&gt;.yyyyMMdd_HHmmss.bak (with numeric suffix) so repeated restores never
+    /// overwrite the user's original pre-restore backup file.
+    /// </summary>
+    public static string BuildNonClobberingBackupPath(string destPath)
+    {
+        var primary = destPath + ".bak";
+        if (!File.Exists(primary))
+        {
+            return primary;
+        }
+
+        var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        var candidate = $"{destPath}.{stamp}.bak";
+        if (!File.Exists(candidate))
+        {
+            return candidate;
+        }
+
+        for (var idx = 1; idx < 10_000; idx++)
+        {
+            var numbered = $"{destPath}.{stamp}_{idx}.bak";
+            if (!File.Exists(numbered))
+            {
+                return numbered;
+            }
+        }
+
+        return $"{destPath}.{Guid.NewGuid():N}.bak";
+    }
+
+    private static void ClearReadOnlyAttributeSafe(string filePath)
+    {
+        try
+        {
+            var attrs = File.GetAttributes(filePath);
+            if ((attrs & FileAttributes.ReadOnly) != 0)
+            {
+                File.SetAttributes(filePath, attrs & ~FileAttributes.ReadOnly);
+            }
+        }
+        catch
+        {
+            // Ignore attribute errors; subsequent File.Move will surface any real permission failure
+        }
     }
 
     private static ConflictResolutionMode ResolveConflictMode(string category, RestoreOptions options)

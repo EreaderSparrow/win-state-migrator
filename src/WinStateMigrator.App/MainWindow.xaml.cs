@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private PopOutToolWindow? _searchPopOut;
     private MainWindowTrayHost? _trayHost;
     private GridLength _savedTerminalHeight = new(150);
+    private bool _exitConfirmedByUser;
 
     public MainWindow()
     {
@@ -316,9 +317,56 @@ public partial class MainWindow : Window
         Focus();
     }
 
+    /// <summary>
+    /// Prompts before exiting if an operation is currently active. Returns false if the user chose
+    /// to keep WAOM running so Application.Shutdown() is never invoked.
+    /// </summary>
+    public bool TryConfirmExplicitExit()
+    {
+        if (_exitConfirmedByUser || !_viewModel.IsBusy)
+        {
+            return true;
+        }
+
+        var confirm = MessageBox.Show(
+            $"An operation ('{_viewModel.CurrentPhase}') is currently running.\n\n" +
+            "Exiting WAOM right now will cancel the operation and clean up temporary files and Volume Shadow Copies.\n\n" +
+            "Are you sure you want to exit?",
+            "Operation in Progress — Confirm Exit",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return false;
+        }
+
+        _exitConfirmedByUser = true;
+        CancelActiveOperationAndWaitForCleanup();
+        return true;
+    }
+
+    private void CancelActiveOperationAndWaitForCleanup()
+    {
+        if (_viewModel.CancelOperationCommand.CanExecute(null))
+        {
+            _viewModel.CancelOperationCommand.Execute(null);
+        }
+
+        // Give the background engine a brief bounded window to dispose VSS snapshots and clean up .part files
+        var deadline = DateTime.UtcNow.AddMilliseconds(1500);
+        while (_viewModel.IsBusy && DateTime.UtcNow < deadline)
+        {
+            System.Threading.Thread.Sleep(50);
+        }
+    }
+
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (!App.IsExplicitShutdownRequested && AppSettingsService.Load().CloseButtonMinimizesToTray)
+        var appCfg = AppSettingsService.Load();
+        var keepAioAlive = appCfg.KeepAioVideoAliveInBackground && _viewModel.RgbLighting.LcdStudio.IsStreaming;
+
+        if (!App.IsExplicitShutdownRequested && (appCfg.CloseButtonMinimizesToTray || keepAioAlive))
         {
             e.Cancel = true;
 
@@ -329,8 +377,19 @@ public partial class MainWindow : Window
 
             EnsureTrayHostInitialized().ShowTrayIcon();
             Hide();
-            LiveTerminalBus.Info("Minimized WAOM to system tray (click tray icon to reopen, or right-click tray icon → Exit WAOM).");
+            LiveTerminalBus.Info(keepAioAlive && !appCfg.CloseButtonMinimizesToTray
+                ? "Minimized WAOM to system tray to keep AIO LCD video/GIF streaming alive in background (right-click tray icon → Exit WAOM to quit)."
+                : "Minimized WAOM to system tray (click tray icon to reopen, or right-click tray icon → Exit WAOM).");
             return;
+        }
+
+        if (_viewModel.IsBusy && !_exitConfirmedByUser)
+        {
+            if (!TryConfirmExplicitExit())
+            {
+                e.Cancel = true;
+                return;
+            }
         }
 
         base.OnClosing(e);

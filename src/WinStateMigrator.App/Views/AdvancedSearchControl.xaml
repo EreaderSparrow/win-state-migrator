@@ -18,13 +18,14 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
                     <TextBlock Grid.Column="0" Text="Drives:" FontWeight="Medium" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
-                    <ItemsControl Grid.Column="1" ItemsSource="{Binding DriveScopes}" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <ItemsControl Grid.Column="1" ItemsSource="{Binding DriveScopes}" VerticalAlignment="Center" Margin="0,0,6,0">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <WrapPanel Orientation="Horizontal" />
@@ -39,15 +40,17 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <TextBox Grid.Column="2"
+                    <Button Grid.Column="2" Content="↻" Command="{Binding RefreshDrivesCommand}" Padding="7,4" FontSize="11.5" Margin="0,0,10,0" ToolTip="Refresh connected drives (USB / NVMe hotplug)" />
+
+                    <TextBox Grid.Column="3"
                              Text="{Binding CustomRootFolder, UpdateSourceTrigger=PropertyChanged}"
                              FontFamily="Cascadia Mono, Consolas"
                              FontSize="11.5"
                              VerticalContentAlignment="Center"
                              Margin="0,0,6,0"
                              ToolTip="Optional: specify a single folder to search (overrides drive checkboxes)" />
-                    <Button Grid.Column="3" Content="Folder..." Command="{Binding BrowseCustomRootCommand}" Padding="10,5" FontSize="11.5" Margin="0,0,6,0" />
-                    <Button Grid.Column="4" x:Name="PopOutButton" Content="Pop Out" Click="PopOutButton_Click" Background="#252A36" BorderBrush="#3B4458" Padding="10,5" FontSize="11.5" />
+                    <Button Grid.Column="4" Content="Folder..." Command="{Binding BrowseCustomRootCommand}" Padding="10,5" FontSize="11.5" Margin="0,0,6,0" />
+                    <Button Grid.Column="5" x:Name="PopOutButton" Content="Pop Out" Click="PopOutButton_Click" Background="#252A36" BorderBrush="#3B4458" Padding="10,5" FontSize="11.5" />
                 </Grid>
 
                 <!-- Line 2: File Type Preset Pills + Custom Extensions -->
@@ -107,6 +110,7 @@
                     <TextBlock Text="Modified:" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,6" />
                     <ComboBox ItemsSource="{x:Static vm:AdvancedSearchViewModel.DatePresets}" SelectedItem="{Binding SelectedDatePreset}" MinWidth="148" FontSize="11.5" Margin="0,0,14,6" />
 
+                    <CheckBox Content="Folders" IsChecked="{Binding IncludeFolders}" VerticalAlignment="Center" Margin="0,0,10,6" FontSize="11.5" ToolTip="Include matching folder names in results (when no extension or min-size filter is set)" />
                     <CheckBox Content="Hidden" IsChecked="{Binding IncludeHidden}" VerticalAlignment="Center" Margin="0,0,10,6" FontSize="11.5" />
                     <CheckBox Content="Skip OS" IsChecked="{Binding ExcludeSystemFolders}" VerticalAlignment="Center" Margin="0,0,14,6" FontSize="11.5" />
 

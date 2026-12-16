@@ -96,6 +96,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         RefreshMonitorsCommand = new RelayCommand(RefreshMonitors);
         SaveCurrentProfileCommand = new AsyncRelayCommand(SaveCurrentProfileAsync, () => !_shell.IsBusy && !string.IsNullOrWhiteSpace(NewProfileName), _shell.HandleUnhandledError);
         ApplySelectedProfileCommand = new AsyncRelayCommand(ApplySelectedProfileAsync, () => !_shell.IsBusy && SelectedProfile is not null, _shell.HandleUnhandledError);
+        UndoLastApplyCommand = new AsyncRelayCommand(UndoLastApplyAsync, () => !_shell.IsBusy && System.IO.File.Exists(DisplayLayoutService.GetBeforeLastApplyUndoPath()), _shell.HandleUnhandledError);
         DeleteSelectedProfileCommand = new RelayCommand(DeleteSelectedProfile, () => !_shell.IsBusy && SelectedProfile is not null);
         MoveIconsToTargetMonitorNowCommand = new AsyncRelayCommand(MoveIconsToTargetMonitorNowAsync, () => !_shell.IsBusy && SelectedTargetMonitor is not null, _shell.HandleUnhandledError);
         GroupIntoFoldersCommand = new AsyncRelayCommand(GroupIntoFoldersAsync, () => !_shell.IsBusy, _shell.HandleUnhandledError);
@@ -108,6 +109,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
 
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.SessionSwitch += OnSessionSwitch;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
     }
 
     public ObservableCollection<DisplayMonitorInfo> ConnectedMonitors { get; }
@@ -117,6 +119,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
     public RelayCommand RefreshMonitorsCommand { get; }
     public AsyncRelayCommand SaveCurrentProfileCommand { get; }
     public AsyncRelayCommand ApplySelectedProfileCommand { get; }
+    public AsyncRelayCommand UndoLastApplyCommand { get; }
     public RelayCommand DeleteSelectedProfileCommand { get; }
     public AsyncRelayCommand MoveIconsToTargetMonitorNowCommand { get; }
     public AsyncRelayCommand GroupIntoFoldersCommand { get; }
@@ -414,7 +417,8 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
                 SavedUtc: DateTimeOffset.UtcNow,
                 LastAppliedUtc: null,
                 IconSizePreset: SelectedIconSize.Preset,
-                IconSortOrder: SelectedIconSort.Order);
+                IconSortOrder: SelectedIconSort.Order,
+                AreIconsGroupedInFolders: DisplayLayoutService.AreDesktopIconsCurrentlyGrouped());
 
             var all = DisplayLayoutService.LoadProfiles();
             all.RemoveAll(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -442,8 +446,30 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
             var result = await Task.Run(() => DisplayLayoutService.ApplyProfile(profile));
             _shell.RunOnUiThread(() =>
             {
-                StatusText = result.Message;
+                StatusText = result.Message + " (Click 'Undo Last Apply' to revert.)";
+                UndoLastApplyCommand.RaiseCanExecuteChanged();
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "DisplayLayout", result.Message));
+            });
+        });
+    }
+
+    private async Task UndoLastApplyAsync()
+    {
+        var undoProfile = await Task.Run(DisplayLayoutService.TryLoadBeforeLastApplyUndo);
+        if (undoProfile is null)
+        {
+            StatusText = "No 'Before Last Apply' layout snapshot is available yet.";
+            UndoLastApplyCommand.RaiseCanExecuteChanged();
+            return;
+        }
+
+        await _shell.ExecuteManagedOperationAsync("Undoing Last Display Layout Apply", async _ =>
+        {
+            var result = await Task.Run(() => DisplayLayoutService.ApplyProfile(undoProfile, captureUndoBeforeApply: false));
+            _shell.RunOnUiThread(() =>
+            {
+                StatusText = $"Reverted to pre-apply layout: {result.IconsMoved} icon(s) and {result.WindowsRestored} window(s) restored.";
+                _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Info, "DisplayLayout", StatusText));
             });
         });
     }
@@ -474,13 +500,15 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
                 SavedUtc: DateTimeOffset.UtcNow,
                 LastAppliedUtc: null,
                 IconSizePreset: sizePreset,
-                IconSortOrder: sortOrder);
+                IconSortOrder: sortOrder,
+                AreIconsGroupedInFolders: DisplayLayoutService.AreDesktopIconsCurrentlyGrouped());
 
             var result = await Task.Run(() => DisplayLayoutService.ApplyProfile(adHoc, monitors));
             _shell.RunOnUiThread(() =>
             {
                 var taskbarNote = DisplayLayoutService.IsTaskbarAutoHidden() ? " (full height — auto-hide taskbar detected)" : string.Empty;
                 StatusText = $"Arranged {result.IconsMoved} desktop icon(s) on {mon.DisplayLabel} by {SelectedIconSort.Label}{taskbarNote}.";
+                UndoLastApplyCommand.RaiseCanExecuteChanged();
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "DisplayLayout", StatusText));
             });
         });
@@ -488,20 +516,47 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
 
     private async Task SmartLookupAndArrangeAsync()
     {
-        await _shell.ExecuteManagedOperationAsync("Looking Up Unknown Desktop Icons Online", async token =>
+        var icons = await Task.Run(DisplayLayoutService.CaptureDesktopIcons);
+        var candidates = await Task.Run(() => DesktopIconClassifier.FindOnlineLookupCandidates(icons.Select(i => i.Name)));
+
+        if (candidates.Count == 0)
         {
-            var icons = await Task.Run(DisplayLayoutService.CaptureDesktopIcons, token);
+            StatusText = "All desktop app shortcuts (.lnk/.exe) are already classified offline! Re-arranging now...";
+            await MoveIconsToTargetMonitorNowAsync();
+            return;
+        }
+
+        var preview = string.Join("\n• ", candidates.Take(10));
+        var more = candidates.Count > 10 ? $"\n• … and {candidates.Count - 10} more" : string.Empty;
+        var consent = MessageBox.Show(
+            $"Look up {candidates.Count} unknown app shortcut(s) online via Wikipedia / DuckDuckGo to classify them?\n\n" +
+            $"App names to query (.lnk / .exe ONLY — personal documents & folders are NEVER sent):\n• {preview}{more}\n\n" +
+            "Results are cached locally so each app is only looked up once.",
+            "Privacy Opt-In — Online App Lookup",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (consent != MessageBoxResult.Yes)
+        {
+            StatusText = "Online app lookup skipped (offline classification only). Re-arranging now...";
+            await MoveIconsToTargetMonitorNowAsync();
+            return;
+        }
+
+        await _shell.ExecuteManagedOperationAsync("Looking Up Unknown Desktop Apps Online", async token =>
+        {
             var progress = new Progress<string>(msg => _shell.SetStatusPhase("Smart Icon Lookup", msg));
             var (lookedUp, learned) = await DesktopIconClassifier.LookupAndLearnUnknownIconsAsync(
                 icons.Select(i => i.Name),
                 progress,
-                token);
+                token,
+                userOptedIn: true);
 
             _shell.RunOnUiThread(() =>
             {
                 var msg = lookedUp == 0
-                    ? "All desktop icons are already confidently classified! Re-arranging now..."
-                    : $"Looked up {lookedUp} unknown icon(s) online and learned {learned} new category mapping(s) (saved locally). Re-arranging now...";
+                    ? "All desktop app shortcuts are already confidently classified! Re-arranging now..."
+                    : $"Looked up {lookedUp} unknown app shortcut(s) online and learned {learned} new category mapping(s) (saved locally). Re-arranging now...";
                 StatusText = msg;
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "IconLookup", msg));
             });
@@ -523,10 +578,12 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
 
         await _shell.ExecuteManagedOperationAsync("Grouping Desktop Icons into Folders", async _ =>
         {
+            await Task.Run(() => DisplayLayoutService.SaveBeforeLastApplyUndo());
             var summary = await Task.Run(DisplayLayoutService.GroupDesktopIconsIntoCategoryFolders);
             _shell.RunOnUiThread(() =>
             {
                 StatusText = summary.Message;
+                UndoLastApplyCommand.RaiseCanExecuteChanged();
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "DesktopFolders", summary.Message));
             });
         });
@@ -536,10 +593,12 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
     {
         await _shell.ExecuteManagedOperationAsync("Ungrouping Desktop Category Folders", async _ =>
         {
+            await Task.Run(() => DisplayLayoutService.SaveBeforeLastApplyUndo());
             var summary = await Task.Run(DisplayLayoutService.UngroupDesktopCategoryFolders);
             _shell.RunOnUiThread(() =>
             {
                 StatusText = summary.Message;
+                UndoLastApplyCommand.RaiseCanExecuteChanged();
                 _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Success, "DesktopFolders", summary.Message));
             });
         });
@@ -556,16 +615,50 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
         StatusText = $"Deleted layout profile '{name}'.";
     }
 
+    private bool _pendingReplayAfterUnlock;
+
     private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
     {
-        if (e.Reason == SessionSwitchReason.SessionLock) _isSessionLocked = true;
-        else if (e.Reason == SessionSwitchReason.SessionUnlock) _isSessionLocked = false;
+        if (e.Reason == SessionSwitchReason.SessionLock)
+        {
+            _isSessionLocked = true;
+        }
+        else if (e.Reason == SessionSwitchReason.SessionUnlock)
+        {
+            _isSessionLocked = false;
+            if (_pendingReplayAfterUnlock)
+            {
+                _pendingReplayAfterUnlock = false;
+                OnDisplaySettingsChanged(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume && AutoSwitchOnMonitorChange)
+        {
+            if (_isSessionLocked)
+            {
+                _pendingReplayAfterUnlock = true;
+            }
+            else
+            {
+                OnDisplaySettingsChanged(this, EventArgs.Empty);
+            }
+        }
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
-        if (!AutoSwitchOnMonitorChange || _isSessionLocked || _isAutoApplying)
+        if (!AutoSwitchOnMonitorChange || _isAutoApplying)
         {
+            return;
+        }
+
+        if (_isSessionLocked)
+        {
+            _pendingReplayAfterUnlock = true;
             return;
         }
 
@@ -631,6 +724,7 @@ public sealed class DisplayLayoutsViewModel : ObservableObject, IDisposable
     {
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _displayChangeDebounceCts?.Cancel();
         _displayChangeDebounceCts?.Dispose();
     }

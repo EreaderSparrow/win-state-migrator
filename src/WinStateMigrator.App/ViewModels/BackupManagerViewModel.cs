@@ -242,6 +242,18 @@ public sealed class BackupManagerViewModel : ObservableObject
             return;
         }
 
+        var estCombineBytes = selected.Sum(s => s.Info.TotalUncompressedBytes);
+        var spaceCheck = DiskSpacePreflightService.CheckDestinationSpace(MergeOutputPath, estCombineBytes);
+        if (!spaceCheck.HasEnoughSpace)
+        {
+            MessageBox.Show(
+                $"{spaceCheck.SummaryMessage}\n\nChoose a Merged Output Folder on a drive with enough free space.",
+                "Not Enough Disk Space",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
         var filterSet = !string.IsNullOrWhiteSpace(SelectedCategoryFilter) &&
                         !SelectedCategoryFilter.Equals("All Categories", StringComparison.OrdinalIgnoreCase)
             ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SelectedCategoryFilter }

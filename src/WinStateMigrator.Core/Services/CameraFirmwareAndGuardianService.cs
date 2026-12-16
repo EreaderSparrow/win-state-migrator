@@ -82,6 +82,12 @@ public static class CameraFirmwareAndGuardianService
     {
         lock (GuardianLock)
         {
+            if (_powerEventHooked)
+            {
+                try { SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged; } catch { }
+                _powerEventHooked = false;
+            }
+
             if (_guardianCts is null) return;
             try { _guardianCts.Cancel(); } catch { }
             try { _guardianCts.Dispose(); } catch { }
@@ -810,13 +816,17 @@ public static class CameraFirmwareAndGuardianService
         byte[] fwBytes = await File.ReadAllBytesAsync(firmwareFilePath, ct).ConfigureAwait(false);
         uint totalFrames = (uint)((fwBytes.Length + AnkerCdcChunkPayloadBytes - 1) / AnkerCdcChunkPayloadBytes);
 
+        // Critical safety lock: suppress Windows Sleep/Standby for the entire SPI firmware flash,
+        // and decouple bootloader erase/program from UI CancellationToken so Cancel can never brick flash mid-write!
         return await Task.Run(async () =>
         {
+            using var sleepGuard = SystemSleepGuard.Acquire();
             string? comPort = targetDevice.CdcComPortName;
 
             // Step 1: Enter CDC Bootloader mode if currently in normal UVC mode
             if (!targetDevice.IsCdcRecoveryBootloader)
             {
+                ct.ThrowIfCancellationRequested();
                 progress?.Report((2, $"Sending UVC Extension Unit CS=0x0D (0x0106) bootloader switch to '{targetDevice.FriendlyName}'..."));
                 LiveTerminalBus.Command($"Anker XU CS=0x0D -> 0x0106 (switching {targetDevice.FriendlyName} to USB-CDC Bootloader)");
                 if (!CameraDirectShowInterop.EnterAnkerCdcBootloaderMode(targetDevice))
@@ -825,12 +835,12 @@ public static class CameraFirmwareAndGuardianService
                 }
             }
 
+            // Point of no return once in bootloader: ignore external cancellation to prevent mid-flash bricking!
             // Step 2: Poll up to 20 x 1000ms for VID_291A CDC COM port enumeration
             progress?.Report((4, "Waiting for USB-CDC Bootloader COM port enumeration (DO NOT UNPLUG USB)..."));
             for (int retry = 0; retry < 20 && string.IsNullOrWhiteSpace(comPort); retry++)
             {
-                ct.ThrowIfCancellationRequested();
-                await Task.Delay(1000, ct).ConfigureAwait(false);
+                await Task.Delay(1000).ConfigureAwait(false);
                 var ports = DiscoverAnkerCdcRecoveryComPorts();
                 var matched = ports.FirstOrDefault(p => string.Equals(p.UsbPid, targetDevice.UsbPid, StringComparison.OrdinalIgnoreCase));
                 if (!string.IsNullOrWhiteSpace(matched.ComPort))

@@ -15,7 +15,9 @@
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
     <PackageReference Include="Microsoft.Win32.SystemEvents" Version="9.0.0" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="NtvLibs.7-Zip.7z.runtime.win-x64" Version="26.6.0" />
     <PackageReference Include="OpenRGB.NET" Version="3.1.0" />
+    <PackageReference Include="SharpSevenZip" Version="2.0.130" />
     <PackageReference Include="System.Management" Version="9.0.0" />
     <PackageReference Include="Tomlyn" Version="0.18.0" />
     <PackageReference Include="ZstdSharp.Port" Version="0.8.4" />

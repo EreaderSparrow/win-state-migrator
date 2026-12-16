@@ -1233,6 +1233,71 @@ public sealed class RgbLightingService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Wave 6: Turns off all OpenRGB devices (especially Motherboard / RAM / GPU ARGB zones)
+    /// during Windows Shutdown / Sleep and optionally commits #000000 to onboard controller flash
+    /// so motherboard RGB does not glow during S5 soft-off standby.
+    /// </summary>
+    public (int BlackedOutDevices, int SavedToControllerCount, string Summary) ApplyShutdownLightsOut(bool persistToControllerFlash = true)
+    {
+        if (!IsConnected && !TryConnect(out var connErr))
+        {
+            return (0, 0, $"OpenRGB not connected ({connErr}).");
+        }
+
+        var blackedOut = 0;
+        var savedCount = 0;
+
+        try
+        {
+            blackedOut = ApplyStaticColorToAll(0, 0, 0, brightnessPercent: 0);
+
+            if (persistToControllerFlash)
+            {
+                var devices = GetDevices();
+                foreach (var dev in devices)
+                {
+                    // Prioritize Motherboard, DRAM, LED Strip, Cooler, GPU onboard flash controllers
+                    try
+                    {
+                        // Look for an explicit hardware "Off" mode first, otherwise save current #000000 static mode
+                        var offMode = dev.Modes.FirstOrDefault(m =>
+                            m.Name.Equals("Off", StringComparison.OrdinalIgnoreCase) ||
+                            m.Name.Equals("Turn Off", StringComparison.OrdinalIgnoreCase));
+                        if (offMode is not null)
+                        {
+                            ApplyToSingleDevice(dev.Index, offMode.Index, 0, 0, 0, brightnessPercent: 0);
+                            var (ok, _) = SaveDeviceMode(dev.Index, offMode.Index);
+                            if (ok) savedCount++;
+                        }
+                        else
+                        {
+                            var (ok, _) = SaveDeviceMode(dev.Index);
+                            if (ok) savedCount++;
+                        }
+                    }
+                    catch
+                    {
+                        // Best-effort per controller
+                    }
+                }
+
+                // Final pass ensuring all direct LEDs remain #000000
+                blackedOut = Math.Max(blackedOut, ApplyStaticColorToAll(0, 0, 0, brightnessPercent: 0));
+            }
+
+            var msg = $"Shutdown Lights-Out applied to {blackedOut} RGB device(s) ({savedCount} saved to onboard controller memory).";
+            LiveTerminalBus.Info(msg);
+            return (blackedOut, savedCount, msg);
+        }
+        catch (Exception ex)
+        {
+            var err = $"Shutdown Lights-Out error: {ex.Message}";
+            LiveTerminalBus.Warn(err);
+            return (blackedOut, savedCount, err);
+        }
+    }
+
     private bool CommitDeviceModeAndColorLocked(int deviceIndex, Device dev, int targetModeIdx, byte r, byte g, byte b)
     {
         if (_client is null || !_client.Connected || targetModeIdx < 0 || targetModeIdx >= dev.Modes.Length)
@@ -2282,6 +2347,9 @@ public sealed class RgbLightingService : IDisposable
         catch { }
     }
 
+    private static readonly object OwnedServerLock = new();
+    private static int? _ownedOpenRgbPid;
+
     public static bool TryStartOpenRgbServerHeadless(out string message, bool restartIfRunningWithoutServer = true)
     {
         var exe = FindInstalledOpenRgbExe();
@@ -2295,12 +2363,22 @@ public sealed class RgbLightingService : IDisposable
         {
             if (restartIfRunningWithoutServer)
             {
+                int? ownedPid;
+                lock (OwnedServerLock) ownedPid = _ownedOpenRgbPid;
+
                 foreach (var proc in Process.GetProcessesByName("OpenRGB"))
                 {
                     try
                     {
-                        proc.Kill(entireProcessTree: true);
-                        proc.WaitForExit(1500);
+                        // Only terminate our own previously spawned headless daemon (or a windowless background OpenRGB),
+                        // never kill a user-opened OpenRGB GUI window!
+                        var isOwned = ownedPid.HasValue && proc.Id == ownedPid.Value;
+                        var isHeadless = proc.MainWindowHandle == nint.Zero;
+                        if (isOwned || isHeadless)
+                        {
+                            proc.Kill(entireProcessTree: true);
+                            proc.WaitForExit(1500);
+                        }
                     }
                     catch { }
                     finally { proc.Dispose(); }
@@ -2317,7 +2395,12 @@ public sealed class RgbLightingService : IDisposable
             psi.ArgumentList.Add("--server");
             psi.ArgumentList.Add("--noautoconnect");
             LiveTerminalBus.Command($"\"{exe}\" --server --noautoconnect");
-            Process.Start(psi);
+            var started = Process.Start(psi);
+            if (started is not null)
+            {
+                lock (OwnedServerLock) _ownedOpenRgbPid = started.Id;
+                started.Dispose();
+            }
             message = $"Started integrated RGB hardware engine ({Path.GetFileName(Path.GetDirectoryName(exe))}).";
             return true;
         }
@@ -2325,6 +2408,31 @@ public sealed class RgbLightingService : IDisposable
         {
             message = $"Failed to start RGB engine: {ex.Message}";
             return false;
+        }
+    }
+
+    public static void StopOwnedOpenRgbServer()
+    {
+        int? pid;
+        lock (OwnedServerLock)
+        {
+            pid = _ownedOpenRgbPid;
+            _ownedOpenRgbPid = null;
+        }
+
+        if (!pid.HasValue) return;
+        try
+        {
+            using var proc = Process.GetProcessById(pid.Value);
+            if (!proc.HasExited && proc.ProcessName.Equals("OpenRGB", StringComparison.OrdinalIgnoreCase))
+            {
+                proc.Kill(entireProcessTree: true);
+                proc.WaitForExit(1500);
+            }
+        }
+        catch
+        {
+            // Already exited or inaccessible
         }
     }
 
@@ -2518,6 +2626,7 @@ public sealed class RgbLightingService : IDisposable
     public void Dispose()
     {
         Disconnect();
+        StopOwnedOpenRgbServer();
     }
 
     // ── Win32 Service Control Manager (advapi32.dll) P/Invoke ────────────────────

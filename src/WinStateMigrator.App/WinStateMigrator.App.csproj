@@ -9,12 +9,14 @@
     <AssemblyName>WAOM</AssemblyName>
     <Product>WAOM — Windows All-In-One Maintenance</Product>
     <AssemblyTitle>WAOM — Windows All-In-One Maintenance</AssemblyTitle>
-    <Version>2.4.5</Version>
-    <AssemblyVersion>2.4.5.0</AssemblyVersion>
-    <FileVersion>2.4.5.0</FileVersion>
+    <Version>2.5.0</Version>
+    <AssemblyVersion>2.5.0.0</AssemblyVersion>
+    <FileVersion>2.5.0.0</FileVersion>
     <ApplicationIcon>..\..\assets\WinStateMigrator.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <NoWarn>$(NoWarn);WPF0001</NoWarn>
+    <!-- Dev-Only QA Diagnostics tab: enabled in local dev builds, completely stripped on GitHub releases (-p:WaomProductionRelease=true) -->
+    <DefineConstants Condition="'$(WaomProductionRelease)' != 'true'">$(DefineConstants);WAOM_DEV_DIAGNOSTICS</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

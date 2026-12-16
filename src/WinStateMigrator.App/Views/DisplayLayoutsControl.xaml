@@ -221,6 +221,7 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0"
                            Text="Smart Categories order: System → Game Launchers → Games → Browsers → Social &amp; Comms → Creative → Dev &amp; Productivity → Utilities → Files."
@@ -230,6 +231,15 @@
                            VerticalAlignment="Center"
                            Margin="0,0,12,0" />
                 <Button Grid.Column="1"
+                        Content="↶ Undo Last Apply"
+                        Command="{Binding UndoLastApplyCommand}"
+                        Background="#1F2937"
+                        BorderBrush="#374151"
+                        Foreground="#E5E7EB"
+                        Padding="12,7"
+                        Margin="0,0,8,0"
+                        ToolTip="Restore desktop icons &amp; open windows to their exact positions before the last profile apply" />
+                <Button Grid.Column="2"
                         Content="Delete Profile"
                         Command="{Binding DeleteSelectedProfileCommand}"
                         Background="#3B1D24"
@@ -237,7 +247,7 @@
                         Foreground="#FCA5A5"
                         Padding="12,7"
                         Margin="0,0,8,0" />
-                <Button Grid.Column="2"
+                <Button Grid.Column="3"
                         Content="Apply Selected Profile"
                         Command="{Binding ApplySelectedProfileCommand}"
                         Background="#2563EB"

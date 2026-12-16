@@ -48,6 +48,9 @@ public sealed class FileEntryViewModel : ObservableObject
     public string WinAttrs => _info.WinAttrs;
     public string Extension => _info.IsDirectory ? (_info.IsParentLink ? string.Empty : "folder") : _info.Extension;
     public DateTimeOffset LastWriteUtc => _info.LastWriteUtc;
+    public bool IsVirtualArchiveEntry { get; init; }
+    public int ArchiveEntryIndex { get; init; } = -1;
+    public string? ArchiveInternalPath { get; init; }
 
     public bool IsSelected
     {
@@ -205,15 +208,30 @@ public sealed class FileEntryViewModel : ObservableObject
 
 public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 {
+    public const string ThisPcPath = "This PC";
+    public const string ArchiveSchemePrefix = "archive://";
+    private const int MaxUndoStackDepth = 25;
+
     public static IReadOnlyList<string> SortOptions { get; } = ["Name", "Size (Absolute)", "Modified", "Type"];
     public static IReadOnlyList<string> ViewModeOptions { get; } = ["Compact", "Detailed", "Tiles"];
+
+    private enum ExplorerUndoKind { Create, Rename, Move, Copy, RecycleBinDelete }
+    private sealed record ExplorerUndoItem(
+        ExplorerUndoKind Kind,
+        string Description,
+        IReadOnlyList<(string FromPath, string ToPath)> PathPairs);
 
     private readonly MainViewModel _shell;
     private readonly PathTokenizer _tokenizer = new();
     private readonly Stack<string> _backStack = new();
     private readonly Stack<string> _forwardStack = new();
+    private readonly Stack<ExplorerUndoItem> _undoStack = new();
     private readonly List<FileEntryViewModel> _allEntries = [];
     private readonly HashSet<string> _cutPendingPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _archivePasswords = new(StringComparer.OrdinalIgnoreCase);
+    private string? _cachedArchivePath;
+    private List<ArchiveEntryInfo> _cachedArchiveEntries = [];
+    private long _lastLiveSizeSortTicks;
 
     private readonly object _watcherLock = new();
     private readonly ConcurrentQueue<string> _watcherEvents = new();
@@ -268,7 +286,8 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         NavigateBackCommand = new RelayCommand(NavigateBack, () => _backStack.Count > 0);
         NavigateForwardCommand = new RelayCommand(NavigateForward, () => _forwardStack.Count > 0);
         NavigateUpCommand = new RelayCommand(NavigateUp, CanNavigateUp);
-        RefreshCommand = new RelayCommand(() => _ = NavigateToAsync(CurrentDirectory, recordHistory: false), HasValidCurrentDirectory);
+        RefreshCommand = new RelayCommand(() => _ = NavigateToAsync(CurrentDirectory, recordHistory: false), () => HasValidCurrentDirectory() || IsThisPcPath(CurrentDirectory) || IsArchiveVirtualPath(CurrentDirectory));
+        UndoCommand = new AsyncRelayCommand(UndoLastActionAsync, () => _undoStack.Count > 0 && !_shell.IsBusy, _shell.HandleUnhandledError);
         GoToEditablePathCommand = new RelayCommand(() => _ = NavigateToAsync(EditablePath, recordHistory: true), () => !string.IsNullOrWhiteSpace(EditablePath));
         NavigateToPathCommand = new RelayCommand(p =>
         {
@@ -292,23 +311,27 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
         SelectAllCommand = new RelayCommand(SelectAllEntries, () => Entries.Any(e => !e.IsParentLink));
         ClearSelectionCommand = new RelayCommand(ClearSelection, () => SelectedCount > 0);
-        BeginRenameCommand = new RelayCommand(BeginRenameSelected, () => CanRenameSelected);
+        BeginRenameCommand = new RelayCommand(BeginRenameSelected, () => CanRenameSelected && !IsInsideArchive);
         CommitRenameCommand = new RelayCommand(p => CommitRename(p as FileEntryViewModel ?? Entries.FirstOrDefault(e => e.IsRenaming)));
         CancelRenameCommand = new RelayCommand(p => CancelRename(p as FileEntryViewModel ?? Entries.FirstOrDefault(e => e.IsRenaming)));
         NewFolderCommand = new RelayCommand(CreateNewFolderAndRename, HasValidCurrentDirectory);
         NewFileCommand = new RelayCommand(CreateNewFileAndRename, HasValidCurrentDirectory);
-        DeleteToRecycleBinCommand = new AsyncRelayCommand(DeleteSelectedToRecycleBinAsync, () => HasSelection, _shell.HandleUnhandledError);
-        DeletePermanentlyCommand = new AsyncRelayCommand(DeleteSelectedPermanentlyAsync, () => HasSelection, _shell.HandleUnhandledError);
+        DeleteToRecycleBinCommand = new AsyncRelayCommand(DeleteSelectedToRecycleBinAsync, () => HasSelection && !IsInsideArchive, _shell.HandleUnhandledError);
+        DeletePermanentlyCommand = new AsyncRelayCommand(DeleteSelectedPermanentlyAsync, () => HasSelection && !IsInsideArchive, _shell.HandleUnhandledError);
         CopyEntriesCommand = new RelayCommand(CopySelectedToClipboard, () => HasSelection);
-        CutEntriesCommand = new RelayCommand(CutSelectedToClipboard, () => HasSelection);
+        CutEntriesCommand = new RelayCommand(CutSelectedToClipboard, () => HasSelection && !IsInsideArchive);
         PasteEntriesCommand = new AsyncRelayCommand(PasteFromClipboardAsync, () => HasValidCurrentDirectory() && SafeClipboardHasFileDrop(), _shell.HandleUnhandledError);
-        DuplicateEntriesCommand = new AsyncRelayCommand(DuplicateSelectedAsync, () => HasSelection, _shell.HandleUnhandledError);
-        MoveToCommand = new AsyncRelayCommand(() => TransferSelectedToFolderAsync(isMove: true), () => HasSelection, _shell.HandleUnhandledError);
-        CopyToCommand = new AsyncRelayCommand(() => TransferSelectedToFolderAsync(isMove: false), () => HasSelection, _shell.HandleUnhandledError);
-        CompressZipCommand = new AsyncRelayCommand(() => CompressSelectedAsync(ArchiveFormat.Zip), () => HasSelection, _shell.HandleUnhandledError);
-        CompressSevenZipCommand = new AsyncRelayCommand(() => CompressSelectedAsync(ArchiveFormat.SevenZip), () => HasSelection, _shell.HandleUnhandledError);
-        ExtractArchiveCommand = new AsyncRelayCommand(() => ExtractSelectedArchiveAsync(promptDestination: false), () => CanExtractSelected, _shell.HandleUnhandledError);
-        ExtractArchiveToCommand = new AsyncRelayCommand(() => ExtractSelectedArchiveAsync(promptDestination: true), () => CanExtractSelected, _shell.HandleUnhandledError);
+        DuplicateEntriesCommand = new AsyncRelayCommand(DuplicateSelectedAsync, () => HasSelection && !IsInsideArchive, _shell.HandleUnhandledError);
+        MoveToCommand = new AsyncRelayCommand(() => TransferSelectedToFolderAsync(isMove: true), () => HasSelection && !IsInsideArchive, _shell.HandleUnhandledError);
+        CopyToCommand = new AsyncRelayCommand(() => TransferSelectedToFolderAsync(isMove: false), () => HasSelection && !IsInsideArchive, _shell.HandleUnhandledError);
+        CompressZipCommand = new AsyncRelayCommand(() => CompressSelectedAsync(ArchiveOutputFormat.Zip), () => HasSelection && !IsInsideArchive, _shell.HandleUnhandledError);
+        CompressSevenZipCommand = new AsyncRelayCommand(() => CompressSelectedAsync(ArchiveOutputFormat.SevenZip), () => HasSelection && !IsInsideArchive, _shell.HandleUnhandledError);
+        CompressAdvancedCommand = new AsyncRelayCommand(() => CompressSelectedAsync(ArchiveOutputFormat.SevenZip), () => HasSelection && !IsInsideArchive, _shell.HandleUnhandledError);
+        BrowseArchiveCommand = new RelayCommand(BrowseSelectedArchive, () => CanBrowseSingleArchive);
+        ExtractArchiveCommand = new AsyncRelayCommand(() => ExtractSelectedArchiveAsync(ArchiveExtractionMode.MergeIntoSingleFolder, promptDestination: false), () => CanExtractSelected, _shell.HandleUnhandledError);
+        ExtractArchiveSubfoldersCommand = new AsyncRelayCommand(() => ExtractSelectedArchiveAsync(ArchiveExtractionMode.SubfolderPerArchive, promptDestination: false), () => CanExtractSelected && !IsInsideArchive, _shell.HandleUnhandledError);
+        ExtractArchiveToCommand = new AsyncRelayCommand(() => ExtractSelectedArchiveAsync(ArchiveExtractionMode.MergeIntoSingleFolder, promptDestination: true), () => CanExtractSelected, _shell.HandleUnhandledError);
+        TestArchivesCommand = new AsyncRelayCommand(TestSelectedArchivesAsync, () => CanTestArchives, _shell.HandleUnhandledError);
         PropertiesCommand = new RelayCommand(ShowPropertiesDialog, HasValidCurrentDirectory);
 
         var initialDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -348,6 +371,10 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
     public RelayCommand NavigateBackCommand { get; }
     public RelayCommand NavigateForwardCommand { get; }
     public RelayCommand NavigateUpCommand { get; }
+    public AsyncRelayCommand UndoCommand { get; }
+    public string UndoTooltip => _undoStack.Count > 0
+        ? $"Undo {_undoStack.Peek().Description} (Ctrl+Z)"
+        : "Undo last Rename, Move, Copy, or Recycle Bin Delete (Ctrl+Z)";
     public RelayCommand RefreshCommand { get; }
     public RelayCommand GoToEditablePathCommand { get; }
     public RelayCommand NavigateToPathCommand { get; }
@@ -377,8 +404,12 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand CopyToCommand { get; }
     public AsyncRelayCommand CompressZipCommand { get; }
     public AsyncRelayCommand CompressSevenZipCommand { get; }
+    public AsyncRelayCommand CompressAdvancedCommand { get; }
+    public RelayCommand BrowseArchiveCommand { get; }
     public AsyncRelayCommand ExtractArchiveCommand { get; }
+    public AsyncRelayCommand ExtractArchiveSubfoldersCommand { get; }
     public AsyncRelayCommand ExtractArchiveToCommand { get; }
+    public AsyncRelayCommand TestArchivesCommand { get; }
     public RelayCommand PropertiesCommand { get; }
 
     public string CurrentDirectory
@@ -525,7 +556,15 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
                 if (_selectedEntry is not null && !_selectedEntry.IsDirectory)
                 {
-                    _ = LoadPreviewAsync(_selectedEntry.FullPath);
+                    if (_selectedEntry.IsVirtualArchiveEntry &&
+                        TryParseArchiveVirtualPath(CurrentDirectory, out var arcDiskPath, out _))
+                    {
+                        _ = LoadArchiveEntryPreviewAsync(arcDiskPath, _selectedEntry);
+                    }
+                    else
+                    {
+                        _ = LoadPreviewAsync(_selectedEntry.FullPath);
+                    }
                 }
                 else if (_selectedEntry is not null && _selectedEntry.IsDirectory)
                 {
@@ -564,13 +603,54 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
     public bool HasSelection => SelectedCount > 0;
     public bool CanRenameSelected => SelectedCount == 1;
 
+    public bool IsInsideArchive => IsArchiveVirtualPath(CurrentDirectory);
+
     public bool CanExtractSelected
     {
         get
         {
+            if (IsInsideArchive)
+            {
+                return true;
+            }
+
+            return GetSelectedArchivePathsOnDisk().Count > 0;
+        }
+    }
+
+    public bool CanBrowseSingleArchive
+    {
+        get
+        {
+            if (IsInsideArchive) return false;
             var sel = GetActionableSelection();
             return sel.Count == 1 && !sel[0].IsDirectory && FileManagementService.IsArchiveFile(sel[0].FullPath);
         }
+    }
+
+    public bool CanTestArchives => !IsInsideArchive && GetSelectedArchivePathsOnDisk().Count > 0;
+
+    public string ExtractHereLabel
+    {
+        get
+        {
+            if (IsInsideArchive)
+            {
+                return HasSelection ? "Extract Selected Here" : "Extract All Here";
+            }
+
+            var count = GetSelectedArchivePathsOnDisk().Count;
+            return count > 1 ? $"Extract Here (Merge {count})" : "Extract Here";
+        }
+    }
+
+    private List<string> GetSelectedArchivePathsOnDisk()
+    {
+        if (IsInsideArchive) return [];
+        return GetActionableSelection()
+            .Where(e => !e.IsDirectory && FileManagementService.IsArchiveFile(e.FullPath))
+            .Select(e => e.FullPath)
+            .ToList();
     }
 
     public string SelectionSummaryText
@@ -712,9 +792,20 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         CopyToCommand.RaiseCanExecuteChanged();
         CompressZipCommand.RaiseCanExecuteChanged();
         CompressSevenZipCommand.RaiseCanExecuteChanged();
+        CompressAdvancedCommand.RaiseCanExecuteChanged();
+        BrowseArchiveCommand.RaiseCanExecuteChanged();
         ExtractArchiveCommand.RaiseCanExecuteChanged();
+        ExtractArchiveSubfoldersCommand.RaiseCanExecuteChanged();
         ExtractArchiveToCommand.RaiseCanExecuteChanged();
+        TestArchivesCommand.RaiseCanExecuteChanged();
         PropertiesCommand.RaiseCanExecuteChanged();
+        UndoCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(UndoTooltip));
+        OnPropertyChanged(nameof(IsInsideArchive));
+        OnPropertyChanged(nameof(CanExtractSelected));
+        OnPropertyChanged(nameof(CanBrowseSingleArchive));
+        OnPropertyChanged(nameof(CanTestArchives));
+        OnPropertyChanged(nameof(ExtractHereLabel));
     }
 
     public void InspectTokenizedOrAbsolutePath(string rawPath, bool dotfilesOnly = false)
@@ -753,10 +844,25 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         }
     }
 
+    public static bool IsThisPcPath(string? path) =>
+        string.Equals(path?.Trim(), ThisPcPath, StringComparison.OrdinalIgnoreCase);
+
     public async Task NavigateToAsync(string path, bool recordHistory = true, string? selectFilePath = null, bool? dotfilesOnly = null)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
+            return;
+        }
+
+        if (IsThisPcPath(path))
+        {
+            await NavigateToThisPcAsync(recordHistory);
+            return;
+        }
+
+        if (IsArchiveVirtualPath(path))
+        {
+            await NavigateToArchiveAsync(path, recordHistory);
             return;
         }
 
@@ -953,7 +1059,7 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
         try
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(160));
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(450));
             while (!producer.IsCompleted)
             {
                 await timer.WaitForNextTickAsync(token);
@@ -1025,7 +1131,12 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
             if (SelectedSort == "Size (Absolute)")
             {
-                ApplySortInPlace();
+                var nowTicks = Environment.TickCount64;
+                if (finalPass || nowTicks - _lastLiveSizeSortTicks >= 600)
+                {
+                    _lastLiveSizeSortTicks = nowTicks;
+                    ApplySortInPlace();
+                }
             }
 
             RefreshSelectionState();
@@ -1240,6 +1351,20 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             return;
         }
 
+        // Wave 5: Double-clicking any supported archive on disk enters virtual archive:// browsing (zero extraction!)
+        if (!entry.IsVirtualArchiveEntry && FileManagementService.IsArchiveFile(entry.FullPath) && File.Exists(entry.FullPath))
+        {
+            _ = NavigateToAsync(BuildArchiveVirtualPath(entry.FullPath, string.Empty), recordHistory: true);
+            return;
+        }
+
+        // Inside virtual archive://, double-clicking a file refreshes its in-memory preview
+        if (entry.IsVirtualArchiveEntry && TryParseArchiveVirtualPath(CurrentDirectory, out var arcDiskPath, out _))
+        {
+            _ = LoadArchiveEntryPreviewAsync(arcDiskPath, entry);
+            return;
+        }
+
         try
         {
             if (File.Exists(entry.FullPath))
@@ -1351,23 +1476,45 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         var currentLeaf = Path.GetFileName(oldPath.TrimEnd('\\', '/'));
         var newName = (entry.EditName ?? string.Empty).Trim();
 
-        // Always clear IsRenaming BEFORE any modal MessageBox so LostKeyboardFocus never re-enters!
-        entry.IsRenaming = false;
-
         if (string.IsNullOrEmpty(newName) || string.Equals(newName, currentLeaf, StringComparison.Ordinal))
         {
+            entry.IsRenaming = false;
             ResumeDeferredSortIfNeeded();
             return;
         }
 
         if (!FileManagementService.IsValidFileName(newName, out var nameError))
         {
-            LiveTerminalBus.Warn(nameError ?? "Invalid filename.");
-            _shell.SetStatusPhase("Rename Cancelled", nameError ?? "Invalid filename.");
-            MessageBox.Show(GetOwnerWindow(), nameError ?? "Invalid filename.", "Invalid Filename", MessageBoxButton.OK, MessageBoxImage.Warning);
-            ResumeDeferredSortIfNeeded();
+            System.Media.SystemSounds.Exclamation.Play();
+            var hint = $"{nameError ?? "Invalid filename."} Try another name (or press Esc to cancel).";
+            LiveTerminalBus.Warn(hint);
+            _shell.SetStatusPhase("Invalid Filename", hint);
+            DirectoryStatsText = $"⚠ {hint}";
+            // Keep inline rename active so the user can edit immediately
+            entry.IsRenaming = true;
             return;
         }
+
+        var parentDir = Path.GetDirectoryName(oldPath.TrimEnd('\\', '/'));
+        if (!string.IsNullOrWhiteSpace(parentDir) &&
+            !string.Equals(newName, currentLeaf, StringComparison.OrdinalIgnoreCase))
+        {
+            var candidatePath = Path.Combine(parentDir, newName);
+            if (File.Exists(candidatePath) || Directory.Exists(candidatePath))
+            {
+                System.Media.SystemSounds.Exclamation.Play();
+                var hint = $"Try again — another item is already named '{newName}' (press Esc to cancel).";
+                LiveTerminalBus.Warn(hint);
+                _shell.SetStatusPhase("Name Already Exists", hint);
+                DirectoryStatsText = $"⚠ {hint}";
+                // Keep inline rename active so the user can tweak the name and press Enter again
+                entry.IsRenaming = true;
+                return;
+            }
+        }
+
+        // Clear IsRenaming BEFORE executing OS rename / potential modal error so LostKeyboardFocus never re-enters
+        entry.IsRenaming = false;
 
         try
         {
@@ -1387,6 +1534,11 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             {
                 entry.UpdateInfo(updatedInfo, preserveDirectorySize: true);
             }
+
+            PushUndo(new ExplorerUndoItem(
+                ExplorerUndoKind.Rename,
+                $"Rename '{currentLeaf}' → '{newName}'",
+                [(oldPath, updatedPath)]));
 
             _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Info, "Rename", $"Renamed '{currentLeaf}' -> '{newName}'.", updatedPath), echoToTerminal: false);
             _shell.SetStatusPhase("Renamed", $"{currentLeaf} → {newName}");
@@ -1502,6 +1654,12 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             vm.SetComputedDirectorySize(0);
         }
 
+        // Record creation on the Ctrl+Z undo stack BEFORE inline rename so Ctrl+Z mirrors Windows Explorer
+        PushUndo(new ExplorerUndoItem(
+            ExplorerUndoKind.Create,
+            $"Create '{Path.GetFileName(createdPath.TrimEnd('\\', '/'))}'",
+            [(createdPath, createdPath)]));
+
         _allEntries.Add(vm);
 
         _suppressSelectionNotifications = true;
@@ -1559,6 +1717,15 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
         if (result.SucceededCount > 0)
         {
+            var deletedPairs = succeededEntries.Select(e => (e.FullPath, e.FullPath)).ToList();
+            if (deletedPairs.Count > 0)
+            {
+                var label = deletedPairs.Count == 1
+                    ? $"Delete '{Path.GetFileName(deletedPairs[0].Item1.TrimEnd('\\', '/'))}'"
+                    : $"Delete {deletedPairs.Count} item(s)";
+                PushUndo(new ExplorerUndoItem(ExplorerUndoKind.RecycleBinDelete, label, deletedPairs));
+            }
+
             _shell.AppendLog(new AuditLogEntry(
                 DateTimeOffset.UtcNow,
                 AuditSeverity.Info,
@@ -1911,6 +2078,12 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             return;
         }
 
+        if (IsInsideArchive && TryParseArchiveVirtualPath(CurrentDirectory, out var archiveDiskPath, out _))
+        {
+            _ = CopySelectedFromArchiveToClipboardAsync(archiveDiskPath, selected);
+            return;
+        }
+
         ClearCutPendingVisuals();
         if (TrySetClipboardFileDrop(selected.Select(e => e.FullPath), isMove: false))
         {
@@ -1918,6 +2091,114 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             LiveTerminalBus.Info($"Copied {selected.Count} item(s) to clipboard.");
             PasteEntriesCommand.RaiseCanExecuteChanged();
         }
+    }
+
+    private async Task CopySelectedFromArchiveToClipboardAsync(string archiveDiskPath, IReadOnlyList<FileEntryViewModel> selected)
+    {
+        var indices = CollectVirtualArchiveEntryIndices(selected);
+        if (indices.Count == 0) return;
+
+        var stagingRoot = Path.Combine(Path.GetTempPath(), "WAOM_ArchiveClip", Guid.NewGuid().ToString("N")[..10]);
+        Directory.CreateDirectory(stagingRoot);
+        var password = ResolveArchivePassword(archiveDiskPath);
+
+        ArchiveBatchResult? result = null;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            await RunExplorerOperationAsync(
+                $"Copying {selected.Count} item(s) from {Path.GetFileName(archiveDiskPath)}",
+                async (progress, ct) =>
+                {
+                    result = await ArchiveEngineService.ExtractBatchAsync(
+                        [archiveDiskPath],
+                        stagingRoot,
+                        ArchiveExtractionMode.MergeIntoSingleFolder,
+                        FileCollisionBehavior.Overwrite,
+                        password,
+                        indices,
+                        progress,
+                        ct);
+                });
+
+            if (result is { PasswordRequired: true })
+            {
+                InvalidateCachedPassword(archiveDiskPath);
+                var entered = PromptAndCacheArchivePassword(
+                    archiveDiskPath,
+                    attempt == 0 ? null : "Incorrect password — please try again.");
+                if (entered is null) return;
+                password = entered;
+                continue;
+            }
+            break;
+        }
+
+        if (result is null || result.FailedCount > 0) return;
+
+        // Collect top-level staged paths corresponding to the selected items inside the archive
+        var stagedTargets = new List<string>();
+        foreach (var item in selected)
+        {
+            var rel = (item.ArchiveInternalPath ?? item.Name).Trim('/').Replace('/', Path.DirectorySeparatorChar);
+            var candidate = Path.Combine(stagingRoot, rel);
+            if (File.Exists(candidate) || Directory.Exists(candidate))
+            {
+                stagedTargets.Add(candidate);
+            }
+        }
+        if (stagedTargets.Count == 0)
+        {
+            stagedTargets.AddRange(Directory.EnumerateFileSystemEntries(stagingRoot));
+        }
+
+        if (stagedTargets.Count > 0 && TrySetClipboardFileDrop(stagedTargets, isMove: false))
+        {
+            _shell.SetStatusPhase("Copied from Archive", $"{stagedTargets.Count} item(s) ready to Ctrl+V paste");
+            LiveTerminalBus.Success($"Copied {stagedTargets.Count} item(s) from '{Path.GetFileName(archiveDiskPath)}' to clipboard — press Ctrl+V in any folder to paste!");
+            PasteEntriesCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    private string? ResolveArchivePassword(string archiveDiskPath)
+    {
+        var key = Path.GetFullPath(archiveDiskPath);
+        if (_archivePasswords.TryGetValue(key, out var memPw))
+        {
+            return memPw;
+        }
+
+        var saved = ArchivePasswordStore.TryGetSavedPassword(key);
+        if (!string.IsNullOrEmpty(saved))
+        {
+            _archivePasswords[key] = saved;
+            return saved;
+        }
+
+        return null;
+    }
+
+    private string? PromptAndCacheArchivePassword(string archiveDiskPath, string? subtitle = null)
+    {
+        var key = Path.GetFullPath(archiveDiskPath);
+        var prompted = ArchivePasswordDialog.PromptWithRemember(
+            GetOwnerWindow(),
+            Path.GetFileName(key),
+            subtitle);
+        if (prompted is null) return null;
+
+        _archivePasswords[key] = prompted.Value.Password;
+        if (prompted.Value.Remember)
+        {
+            ArchivePasswordStore.SavePassword(key, prompted.Value.Password);
+        }
+        return prompted.Value.Password;
+    }
+
+    private void InvalidateCachedPassword(string archiveDiskPath)
+    {
+        var key = Path.GetFullPath(archiveDiskPath);
+        _archivePasswords.Remove(key);
+        ArchivePasswordStore.ForgetPassword(key);
     }
 
     private void CutSelectedToClipboard()
@@ -2052,6 +2333,12 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         }
 
         var targetDir = CurrentDirectory;
+        var collision = ResolveCollisionBehaviorWithPrompt(sources, targetDir, isMove);
+        if (collision is null)
+        {
+            return;
+        }
+
         FileOperationBatchResult? result = null;
 
         using (SuppressWatcherScope())
@@ -2064,7 +2351,7 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                         sources,
                         targetDir,
                         isMove,
-                        FileCollisionBehavior.AutoRename,
+                        collision.Value,
                         progress,
                         ct);
                 });
@@ -2082,8 +2369,9 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             PasteEntriesCommand.RaiseCanExecuteChanged();
         }
 
-        if (result.SucceededCount > 0)
+        if (result.SucceededCount > 0 && result.CreatedOrUpdatedPaths.Count > 0)
         {
+            RecordTransferUndo(isMove, sources, result.CreatedOrUpdatedPaths);
             _shell.AppendLog(new AuditLogEntry(
                 DateTimeOffset.UtcNow,
                 AuditSeverity.Success,
@@ -2131,8 +2419,9 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (result.SucceededCount > 0)
+        if (result.SucceededCount > 0 && result.CreatedOrUpdatedPaths.Count > 0)
         {
+            RecordTransferUndo(isMove: false, paths, result.CreatedOrUpdatedPaths);
             _shell.AppendLog(new AuditLogEntry(
                 DateTimeOffset.UtcNow,
                 AuditSeverity.Success,
@@ -2162,19 +2451,27 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var dlg = new OpenFolderDialog
-        {
-            Title = isMove ? "Move Selected Items To..." : "Copy Selected Items To...",
-            InitialDirectory = HasValidCurrentDirectory() ? CurrentDirectory : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
-        };
+        var initialDir = HasValidCurrentDirectory()
+            ? CurrentDirectory
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var destDir = WaomFolderPickerDialog.PickFolder(
+            GetOwnerWindow(),
+            title: isMove ? "WAOM — Move Selected Items To..." : "WAOM — Copy Selected Items To...",
+            initialDirectory: initialDir,
+            confirmButtonText: isMove ? "Move Here" : "Copy Here");
 
-        if (dlg.ShowDialog(GetOwnerWindow()) != true || string.IsNullOrWhiteSpace(dlg.FolderName))
+        if (string.IsNullOrWhiteSpace(destDir))
         {
             return;
         }
 
-        var destDir = dlg.FolderName;
         var paths = selected.Select(e => e.FullPath).ToList();
+        var collision = ResolveCollisionBehaviorWithPrompt(paths, destDir, isMove);
+        if (collision is null)
+        {
+            return;
+        }
+
         FileOperationBatchResult? result = null;
 
         using (SuppressWatcherScope())
@@ -2187,7 +2484,7 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
                         paths,
                         destDir,
                         isMove,
-                        FileCollisionBehavior.AutoRename,
+                        collision.Value,
                         progress,
                         ct);
                 });
@@ -2198,8 +2495,9 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (result.SucceededCount > 0)
+        if (result.SucceededCount > 0 && result.CreatedOrUpdatedPaths.Count > 0)
         {
+            RecordTransferUndo(isMove, paths, result.CreatedOrUpdatedPaths);
             _shell.AppendLog(new AuditLogEntry(
                 DateTimeOffset.UtcNow,
                 AuditSeverity.Success,
@@ -2224,9 +2522,20 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         }
     }
 
-    // ─── Archive Compress & Extract ───────────────────────────────────────────
+    // ─── Archive Compress, Browse, Test & Multi-Archive Extract (Wave 5) ─────
 
-    private async Task CompressSelectedAsync(ArchiveFormat format)
+    private void BrowseSelectedArchive()
+    {
+        var selected = GetSelectedArchivePathsOnDisk();
+        if (selected.Count != 1)
+        {
+            return;
+        }
+
+        _ = NavigateToAsync(BuildArchiveVirtualPath(selected[0], string.Empty), recordHistory: true);
+    }
+
+    private async Task CompressSelectedAsync(ArchiveOutputFormat initialFormat)
     {
         var selected = GetActionableSelection();
         if (selected.Count == 0 || !HasValidCurrentDirectory())
@@ -2234,7 +2543,6 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var ext = format == ArchiveFormat.Zip ? ".zip" : ".7z";
         var defaultStem = selected.Count == 1
             ? (selected[0].IsDirectory
                 ? Path.GetFileName(selected[0].FullPath.TrimEnd('\\', '/'))
@@ -2246,108 +2554,216 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
             defaultStem = "archive";
         }
 
-        var dlg = new SaveFileDialog
-        {
-            Title = format == ArchiveFormat.Zip ? "Compress to ZIP Archive" : "Compress to 7-Zip Archive",
-            InitialDirectory = CurrentDirectory,
-            FileName = defaultStem + ext,
-            Filter = format == ArchiveFormat.Zip
-                ? "ZIP Archive (*.zip)|*.zip"
-                : "7-Zip Archive (*.7z)|*.7z"
-        };
+        var paths = selected.Select(e => e.FullPath).ToList();
+        var options = ArchiveCompressDialog.Prompt(
+            GetOwnerWindow(),
+            paths,
+            CurrentDirectory,
+            defaultStem,
+            initialFormat);
 
-        if (dlg.ShowDialog(GetOwnerWindow()) != true || string.IsNullOrWhiteSpace(dlg.FileName))
+        if (options is null)
         {
             return;
         }
 
-        var paths = selected.Select(e => e.FullPath).ToList();
-        FileOperationBatchResult? result = null;
+        ArchiveBatchResult? result = null;
+        var sw = Stopwatch.StartNew();
+        var opTitle = $"Compressing {Path.GetFileName(options.OutputPath)}";
+        var outputFolder = Path.GetDirectoryName(options.OutputPath) ?? CurrentDirectory;
 
         using (SuppressWatcherScope())
         {
-            await RunExplorerOperationAsync(
-                $"Creating {ext} archive",
-                async (progress, ct) =>
-                {
-                    result = await FileManagementService.CompressEntriesAsync(paths, dlg.FileName, format, progress, ct);
-                });
+            result = await RunArchiveOperationWithLivePopupAsync(
+                operationKind: "Archive Compression",
+                operationTitle: opTitle,
+                initialSubtitle: $"{paths.Count} item(s) → {options.Format} ({options.Level})",
+                outputFolder: outputFolder,
+                work: (progress, ct) => ArchiveEngineService.CreateArchiveAsync(paths, options, progress, ct));
         }
+        sw.Stop();
 
         if (result is null)
         {
             return;
         }
 
-        if (result.SucceededCount > 0)
+        if (result.ArchivesProcessed > 0)
         {
             _shell.AppendLog(new AuditLogEntry(
                 DateTimeOffset.UtcNow,
                 AuditSeverity.Success,
                 "Archive",
-                $"Created '{Path.GetFileName(dlg.FileName)}' ({result.SucceededCount} input(s)).",
-                dlg.FileName), echoToTerminal: false);
+                $"Created '{Path.GetFileName(options.OutputPath)}' ({result.EntriesProcessed} file(s), {ByteSizeFormatter.Format(result.TotalBytes)}).",
+                options.OutputPath), echoToTerminal: false);
         }
 
-        await ReconcileCurrentDirectoryAsync(result.CreatedOrUpdatedPaths);
-
-        if (result.Errors.Count > 0)
-        {
-            MessageBox.Show(
-                GetOwnerWindow(),
-                string.Join(Environment.NewLine, result.Errors.Take(5)),
-                "Compression Error",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
-        }
+        await ReconcileCurrentDirectoryAsync(result.CreatedPaths);
     }
 
-    private async Task ExtractSelectedArchiveAsync(bool promptDestination)
+    private async Task ExtractSelectedArchiveAsync(ArchiveExtractionMode defaultMode, bool promptDestination)
     {
-        var selected = GetActionableSelection();
-        if (selected.Count != 1 || selected[0].IsDirectory || !FileManagementService.IsArchiveFile(selected[0].FullPath))
+        List<string> archivePaths;
+        HashSet<int>? specificIndices = null;
+        string defaultBaseDir;
+        var mode = defaultMode;
+
+        if (IsInsideArchive && TryParseArchiveVirtualPath(CurrentDirectory, out var currentArchive, out _))
+        {
+            archivePaths = [currentArchive];
+            defaultBaseDir = Path.GetDirectoryName(currentArchive) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+            var selectedVirtual = GetActionableSelection();
+            if (selectedVirtual.Count > 0)
+            {
+                specificIndices = CollectVirtualArchiveEntryIndices(selectedVirtual);
+            }
+        }
+        else
+        {
+            archivePaths = GetSelectedArchivePathsOnDisk();
+            if (archivePaths.Count == 0)
+            {
+                return;
+            }
+            defaultBaseDir = CurrentDirectory;
+        }
+
+        var groups = ArchiveVolumeGrouper.GroupSelectedArchives(archivePaths);
+        if (groups.Count == 0)
         {
             return;
         }
 
-        var archivePath = selected[0].FullPath;
-        string destinationDir;
+        // Fast fail on missing split-volume parts before prompting user for destination
+        var missingLines = groups
+            .Where(g => g.MissingParts.Count > 0)
+            .Select(g => $"• {Path.GetFileName(g.AnchorPath)}: missing {string.Join(", ", g.MissingParts)}")
+            .ToList();
+        if (missingLines.Count > 0)
+        {
+            MessageBox.Show(
+                GetOwnerWindow(),
+                $"Cannot extract split archive because required volume part(s) are missing:\n\n{string.Join("\n", missingLines)}",
+                "Missing Split Archive Part(s)",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
 
+        string destinationDir;
         if (promptDestination)
         {
-            var dlg = new OpenFolderDialog
-            {
-                Title = $"Extract '{Path.GetFileName(archivePath)}' To...",
-                InitialDirectory = CurrentDirectory
-            };
+            var title = groups.Count == 1
+                ? $"WAOM — Extract '{Path.GetFileName(groups[0].AnchorPath)}' To..."
+                : $"WAOM — Extract {groups.Count} Archive(s) To...";
 
-            if (dlg.ShowDialog(GetOwnerWindow()) != true || string.IsNullOrWhiteSpace(dlg.FolderName))
+            var picked = WaomFolderPickerDialog.PickFolder(
+                GetOwnerWindow(),
+                title: title,
+                initialDirectory: defaultBaseDir,
+                confirmButtonText: "Extract Here");
+
+            if (string.IsNullOrWhiteSpace(picked))
             {
                 return;
             }
 
-            destinationDir = dlg.FolderName;
+            destinationDir = picked;
+
+            if (!IsInsideArchive && groups.Count > 1)
+            {
+                var chosenMode = ArchivePasswordDialog.PromptExtractionMode(GetOwnerWindow(), groups.Count, destinationDir);
+                if (chosenMode is null)
+                {
+                    return;
+                }
+                mode = chosenMode.Value;
+            }
         }
         else
         {
-            var stem = Path.GetFileNameWithoutExtension(archivePath);
-            if (stem.EndsWith(".tar", StringComparison.OrdinalIgnoreCase) && stem.Length > 4)
-            {
-                stem = stem[..^4];
-            }
-            destinationDir = Path.Combine(CurrentDirectory, string.IsNullOrWhiteSpace(stem) ? "Extracted" : stem);
+            destinationDir = defaultBaseDir;
         }
 
-        FileOperationBatchResult? result = null;
+        // Reuse any cached session or DPAPI-remembered password for the anchor archive
+        var password = ResolveArchivePassword(groups[0].AnchorPath);
 
-        using (SuppressWatcherScope())
+        // Pre-flight collision check (Replace / Keep Both / Skip / Cancel)
+        var collisionBehavior = FileCollisionBehavior.Overwrite;
+        var (conflictCount, firstConflict, pwNeededForPrecheck) = await Task.Run(() =>
+            ArchiveEngineService.CountPotentialCollisions(archivePaths, destinationDir, mode, password, specificIndices));
+
+        if (pwNeededForPrecheck)
         {
-            await RunExplorerOperationAsync(
-                $"Extracting {Path.GetFileName(archivePath)}",
-                async (progress, ct) =>
+            InvalidateCachedPassword(groups[0].AnchorPath);
+            var entered = PromptAndCacheArchivePassword(groups[0].AnchorPath);
+            if (entered is null)
+            {
+                return;
+            }
+            password = entered;
+
+            (conflictCount, firstConflict, _) = await Task.Run(() =>
+                ArchiveEngineService.CountPotentialCollisions(archivePaths, destinationDir, mode, password, specificIndices));
+        }
+
+        if (conflictCount > 0)
+        {
+            var choice = FileConflictDialog.Prompt(
+                GetOwnerWindow(),
+                isMove: false,
+                destinationDirectory: destinationDir,
+                conflictingNames: conflictCount == 1
+                    ? [firstConflict ?? "existing file"]
+                    : [$"{firstConflict ?? "existing file"} (and {conflictCount - 1} other file(s))"]);
+            if (choice is null)
+            {
+                return;
+            }
+            collisionBehavior = choice.Value;
+        }
+
+        ArchiveBatchResult? result = null;
+        var label = groups.Count == 1
+            ? $"Extracting {Path.GetFileName(groups[0].AnchorPath)}"
+            : $"Extracting {groups.Count} archives ({(mode == ArchiveExtractionMode.MergeIntoSingleFolder ? "Merge" : "Subfolders")})";
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            using (SuppressWatcherScope())
+            {
+                result = await RunArchiveOperationWithLivePopupAsync(
+                    operationKind: "Archive Extraction",
+                    operationTitle: label,
+                    initialSubtitle: $"Destination: {destinationDir}",
+                    outputFolder: destinationDir,
+                    work: (progress, ct) => ArchiveEngineService.ExtractBatchAsync(
+                        archivePaths,
+                        destinationDir,
+                        mode,
+                        collisionBehavior,
+                        password,
+                        specificIndices,
+                        progress,
+                        ct));
+            }
+
+            if (result is { PasswordRequired: true })
+            {
+                InvalidateCachedPassword(groups[0].AnchorPath);
+                var entered = PromptAndCacheArchivePassword(
+                    groups[0].AnchorPath,
+                    attempt == 0 ? null : "Incorrect password — please try again.");
+                if (entered is null)
                 {
-                    result = await FileManagementService.ExtractArchiveAsync(archivePath, destinationDir, progress, ct);
-                });
+                    return;
+                }
+                password = entered;
+                continue;
+            }
+
+            break;
         }
 
         if (result is null)
@@ -2357,25 +2773,183 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
 
         if (result.FailedCount == 0)
         {
+            var summary = groups.Count == 1
+                ? $"Extracted '{Path.GetFileName(groups[0].AnchorPath)}' ({result.EntriesProcessed} file(s), {result.SkippedCount} skipped) into '{destinationDir}'."
+                : $"Extracted {result.ArchivesProcessed} archive(s) ({result.EntriesProcessed} file(s), {result.SkippedCount} skipped) into '{destinationDir}'.";
             _shell.AppendLog(new AuditLogEntry(
                 DateTimeOffset.UtcNow,
                 AuditSeverity.Success,
                 "Extract",
-                $"Extracted '{Path.GetFileName(archivePath)}' into '{destinationDir}'.",
+                summary,
                 destinationDir), echoToTerminal: false);
+            _shell.SetStatusPhase("Extraction Complete", summary);
         }
 
-        await ReconcileCurrentDirectoryAsync([destinationDir]);
-
-        if (result.Errors.Count > 0)
+        if (!IsInsideArchive)
         {
-            MessageBox.Show(
-                GetOwnerWindow(),
-                string.Join(Environment.NewLine, result.Errors.Take(5)),
-                "Extraction Error",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+            var highlight = mode == ArchiveExtractionMode.SubfolderPerArchive
+                ? groups.Select(g => Path.Combine(destinationDir, g.SuggestedSubfolderName)).ToList()
+                : result.CreatedPaths.Take(20).ToList();
+            await ReconcileCurrentDirectoryAsync(highlight);
         }
+    }
+
+    private async Task<ArchiveBatchResult?> RunArchiveOperationWithLivePopupAsync(
+        string operationKind,
+        string operationTitle,
+        string initialSubtitle,
+        string outputFolder,
+        Func<IProgress<OperationProgress>, CancellationToken, Task<ArchiveBatchResult>> work)
+    {
+        using var localCts = new CancellationTokenSource();
+        var sw = Stopwatch.StartNew();
+        OperationReportWindow? popup = null;
+
+        _shell.RunOnUiThread(() =>
+        {
+            popup = new OperationReportWindow(
+                operationTitle,
+                initialSubtitle,
+                onCancelRequested: () =>
+                {
+                    try { localCts.Cancel(); } catch { }
+                    if (_shell.CancelOperationCommand.CanExecute(null))
+                    {
+                        _shell.CancelOperationCommand.Execute(null);
+                    }
+                });
+            var owner = GetOwnerWindow();
+            if (owner is not null && owner.IsLoaded) popup.Owner = owner;
+            popup.Show();
+        });
+
+        ArchiveBatchResult? result = null;
+        var cancelled = false;
+        Exception? fatal = null;
+
+        try
+        {
+            await RunExplorerOperationAsync(
+                operationTitle,
+                async (shellProgress, shellCt) =>
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(localCts.Token, shellCt);
+                    var combinedProgress = new Progress<OperationProgress>(p =>
+                    {
+                        shellProgress?.Report(p);
+                        _shell.RunOnUiThread(() => popup?.UpdateLiveProgress(p));
+                    });
+                    result = await work(combinedProgress, linked.Token);
+                });
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+        }
+        catch (Exception ex)
+        {
+            fatal = ex;
+        }
+
+        sw.Stop();
+
+        _shell.RunOnUiThread(() =>
+        {
+            if (popup is null) return;
+            if (result is { PasswordRequired: true })
+            {
+                // Close quietly so password prompt can appear cleanly before retry
+                popup.Close();
+                return;
+            }
+            if (cancelled || localCts.IsCancellationRequested)
+            {
+                popup.TransitionToCancelledOrError(operationTitle, $"{operationTitle} was cancelled by user.", isCancelled: true);
+            }
+            else if (fatal is not null)
+            {
+                popup.TransitionToCancelledOrError(operationTitle, fatal.Message, isCancelled: false);
+            }
+            else if (result is not null)
+            {
+                var report = OperationReportFactory.FromArchiveBatchResult(
+                    operationKind, operationTitle, result, outputFolder, sw.Elapsed);
+                popup.TransitionToFinalReport(report);
+            }
+            else
+            {
+                popup.Close();
+            }
+        });
+
+        return result;
+    }
+
+    private async Task TestSelectedArchivesAsync()
+    {
+        var archivePaths = GetSelectedArchivePathsOnDisk();
+        if (archivePaths.Count == 0)
+        {
+            return;
+        }
+
+        var groups = ArchiveVolumeGrouper.GroupSelectedArchives(archivePaths);
+        var password = ResolveArchivePassword(groups[0].AnchorPath);
+
+        List<ArchiveTestResult>? results = null;
+        await RunExplorerOperationAsync(
+            $"Testing {groups.Count} archive(s) (CRC/SHA)",
+            async (progress, ct) =>
+            {
+                results = await ArchiveEngineService.TestArchivesAsync(archivePaths, password, progress, ct);
+            });
+
+        if (results is null || results.Count == 0)
+        {
+            return;
+        }
+
+        var passed = results.Count(r => r.Passed);
+        var failed = results.Count - passed;
+        var lines = results.Select(r =>
+            $"{(r.Passed ? "✓ PASS" : "✕ FAIL")}  {Path.GetFileName(r.ArchivePath)}\n       {r.Message}");
+
+        MessageBox.Show(
+            GetOwnerWindow(),
+            $"Archive Integrity Test Results ({passed}/{results.Count} passed):\n\n{string.Join("\n\n", lines)}",
+            failed == 0 ? "Archive Test Passed" : "Archive Test Found Errors",
+            MessageBoxButton.OK,
+            failed == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private HashSet<int> CollectVirtualArchiveEntryIndices(IReadOnlyList<FileEntryViewModel> selectedEntries)
+    {
+        var indices = new HashSet<int>();
+        foreach (var item in selectedEntries)
+        {
+            if (item.IsDirectory)
+            {
+                var prefix = (item.ArchiveInternalPath ?? string.Empty).Trim('/');
+                if (!string.IsNullOrEmpty(prefix))
+                {
+                    var folderPrefix = prefix + "/";
+                    foreach (var arcEntry in _cachedArchiveEntries)
+                    {
+                        var norm = arcEntry.InternalPath.TrimStart('/');
+                        if (norm.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+                            norm.StartsWith(folderPrefix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            indices.Add(arcEntry.Index);
+                        }
+                    }
+                }
+            }
+            else if (item.ArchiveEntryIndex >= 0)
+            {
+                indices.Add(item.ArchiveEntryIndex);
+            }
+        }
+        return indices;
     }
 
     // ─── Properties Modal ─────────────────────────────────────────────────────
@@ -2774,9 +3348,419 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         }
     }
 
+    // ─── Virtual archive:// Browsing & In-Memory Preview (Wave 5) ─────────────
+
+    public static bool IsArchiveVirtualPath(string? path) =>
+        !string.IsNullOrWhiteSpace(path) &&
+        path.Trim().StartsWith(ArchiveSchemePrefix, StringComparison.OrdinalIgnoreCase);
+
+    public static string BuildArchiveVirtualPath(string archiveDiskPath, string innerSubDir)
+    {
+        var cleanInner = (innerSubDir ?? string.Empty).Replace('\\', '/').Trim('/');
+        return $"{ArchiveSchemePrefix}{Path.GetFullPath(archiveDiskPath)}|{cleanInner}";
+    }
+
+    public static bool TryParseArchiveVirtualPath(string? virtualPath, out string archiveDiskPath, out string innerSubDir)
+    {
+        archiveDiskPath = string.Empty;
+        innerSubDir = string.Empty;
+        if (!IsArchiveVirtualPath(virtualPath)) return false;
+
+        var payload = virtualPath!.Trim()[ArchiveSchemePrefix.Length..];
+        var sep = payload.IndexOf('|');
+        if (sep < 0)
+        {
+            archiveDiskPath = payload;
+            innerSubDir = string.Empty;
+        }
+        else
+        {
+            archiveDiskPath = payload[..sep];
+            innerSubDir = payload[(sep + 1)..].Replace('\\', '/').Trim('/');
+        }
+        return !string.IsNullOrWhiteSpace(archiveDiskPath);
+    }
+
+    private async Task NavigateToArchiveAsync(string virtualPath, bool recordHistory)
+    {
+        if (!TryParseArchiveVirtualPath(virtualPath, out var archiveDiskPath, out var innerSubDir))
+        {
+            return;
+        }
+
+        if (!File.Exists(archiveDiskPath))
+        {
+            DirectoryStatsText = $"Archive not found: {archiveDiskPath}";
+            return;
+        }
+
+        // Load or reuse cached entries for this archive
+        List<ArchiveEntryInfo> allArchiveEntries;
+        if (string.Equals(_cachedArchivePath, archiveDiskPath, StringComparison.OrdinalIgnoreCase) &&
+            _cachedArchiveEntries.Count > 0)
+        {
+            allArchiveEntries = _cachedArchiveEntries;
+        }
+        else
+        {
+            var pw = ResolveArchivePassword(archiveDiskPath);
+            List<ArchiveEntryInfo> loaded = [];
+            string? listErr = null;
+            bool needsPw = false;
+
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                var attemptPw = pw;
+                var scan = await Task.Run(() =>
+                {
+                    var e = ArchiveEngineService.ListEntries(archiveDiskPath, attemptPw, out var pReq, out var err);
+                    return (Entries: e, PwReq: pReq, Err: err);
+                });
+
+                loaded = scan.Entries;
+                needsPw = scan.PwReq;
+                listErr = scan.Err;
+
+                if (needsPw)
+                {
+                    InvalidateCachedPassword(archiveDiskPath);
+                    var entered = PromptAndCacheArchivePassword(
+                        archiveDiskPath,
+                        attempt == 0 ? null : "Incorrect password — please try again.");
+                    if (entered is null)
+                    {
+                        return;
+                    }
+                    pw = entered;
+                    continue;
+                }
+
+                break;
+            }
+
+            if (!string.IsNullOrWhiteSpace(listErr))
+            {
+                DirectoryStatsText = $"Archive error: {listErr}";
+                MessageBox.Show(GetOwnerWindow(), listErr, "Cannot Open Archive", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            _cachedArchivePath = archiveDiskPath;
+            _cachedArchiveEntries = loaded;
+            allArchiveEntries = loaded;
+        }
+
+        var normalizedVirtual = BuildArchiveVirtualPath(archiveDiskPath, innerSubDir);
+        var isChangingDir = !string.Equals(CurrentDirectory, normalizedVirtual, StringComparison.OrdinalIgnoreCase);
+        if (recordHistory && isChangingDir && !string.IsNullOrWhiteSpace(CurrentDirectory))
+        {
+            _backStack.Push(CurrentDirectory);
+            _forwardStack.Clear();
+            NavigateBackCommand.RaiseCanExecuteChanged();
+            NavigateForwardCommand.RaiseCanExecuteChanged();
+        }
+
+        _navCts?.Cancel();
+        _dirSizeCts?.Cancel();
+        Interlocked.Increment(ref _navRequestId);
+        Volatile.Write(ref _activeSizeTasks, 0);
+
+        // Build immediate children for innerSubDir
+        var prefix = string.IsNullOrEmpty(innerSubDir) ? string.Empty : innerSubDir + "/";
+        var dirMap = new Dictionary<string, (long TotalSize, DateTimeOffset LastWrite)>(StringComparer.OrdinalIgnoreCase);
+        var fileItems = new List<FileEntryViewModel>();
+
+        foreach (var item in allArchiveEntries)
+        {
+            var p = item.InternalPath.Trim('/');
+            if (string.IsNullOrEmpty(p)) continue;
+
+            if (!string.IsNullOrEmpty(prefix))
+            {
+                if (!p.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                p = p[prefix.Length..];
+            }
+
+            if (string.IsNullOrEmpty(p)) continue;
+
+            var slash = p.IndexOf('/');
+            if (slash >= 0 || item.IsDirectory)
+            {
+                var childDirName = slash >= 0 ? p[..slash] : p;
+                if (string.IsNullOrEmpty(childDirName)) continue;
+                if (!dirMap.TryGetValue(childDirName, out var acc))
+                {
+                    acc = (0L, item.LastWriteUtc);
+                }
+                dirMap[childDirName] = (
+                    acc.TotalSize + (item.IsDirectory ? 0L : Math.Max(0L, item.UncompressedSize)),
+                    item.LastWriteUtc > acc.LastWrite ? item.LastWriteUtc : acc.LastWrite);
+            }
+            else
+            {
+                var ext = Path.GetExtension(p);
+                var info = new FileSystemEntryInfo(
+                    Name: p,
+                    FullPath: $"{BuildArchiveVirtualPath(archiveDiskPath, string.IsNullOrEmpty(innerSubDir) ? p : $"{innerSubDir}/{p}")}",
+                    IsDirectory: false,
+                    IsParentLink: false,
+                    IsHidden: p.StartsWith('.'),
+                    IsSymlink: false,
+                    UnixMode: item.IsEncrypted ? "-r--r--r--*" : "-rw-r--r--",
+                    WinAttrs: item.IsEncrypted ? "ARC+ENC" : "ARC",
+                    SizeBytes: Math.Max(0L, item.UncompressedSize),
+                    LastWriteUtc: item.LastWriteUtc,
+                    Extension: ext,
+                    Attributes: FileAttributes.Archive);
+                fileItems.Add(new FileEntryViewModel(info, OnEntrySelectionChanged)
+                {
+                    IsVirtualArchiveEntry = true,
+                    ArchiveEntryIndex = item.Index,
+                    ArchiveInternalPath = item.InternalPath
+                });
+            }
+        }
+
+        var parentTarget = string.IsNullOrEmpty(innerSubDir)
+            ? (Path.GetDirectoryName(archiveDiskPath) ?? ThisPcPath)
+            : BuildArchiveVirtualPath(archiveDiskPath,
+                innerSubDir.Contains('/') ? innerSubDir[..innerSubDir.LastIndexOf('/')] : string.Empty);
+
+        var vms = new List<FileEntryViewModel>
+        {
+            new FileEntryViewModel(new FileSystemEntryInfo(
+                Name: "..",
+                FullPath: parentTarget,
+                IsDirectory: true,
+                IsParentLink: true,
+                IsHidden: false,
+                IsSymlink: false,
+                UnixMode: "drwxr-xr-x",
+                WinAttrs: "UP",
+                SizeBytes: 0,
+                LastWriteUtc: DateTimeOffset.MinValue,
+                Extension: string.Empty,
+                Attributes: FileAttributes.Directory), OnEntrySelectionChanged)
+        };
+
+        foreach (var (dirName, stats) in dirMap.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var childInner = string.IsNullOrEmpty(innerSubDir) ? dirName : $"{innerSubDir}/{dirName}";
+            var info = new FileSystemEntryInfo(
+                Name: dirName + "/",
+                FullPath: BuildArchiveVirtualPath(archiveDiskPath, childInner),
+                IsDirectory: true,
+                IsParentLink: false,
+                IsHidden: dirName.StartsWith('.'),
+                IsSymlink: false,
+                UnixMode: "drwxr-xr-x",
+                WinAttrs: "ARC-DIR",
+                SizeBytes: stats.TotalSize,
+                LastWriteUtc: stats.LastWrite,
+                Extension: string.Empty,
+                Attributes: FileAttributes.Directory);
+            var vm = new FileEntryViewModel(info, OnEntrySelectionChanged)
+            {
+                IsVirtualArchiveEntry = true,
+                ArchiveInternalPath = childInner
+            };
+            vm.SetComputedDirectorySize(stats.TotalSize);
+            vms.Add(vm);
+        }
+
+        vms.AddRange(fileItems);
+
+        _shell.RunOnUiThread(() =>
+        {
+            StopDirectoryWatcher();
+            CurrentDirectory = normalizedVirtual;
+            EditablePath = normalizedVirtual;
+            RebuildBreadcrumbs(normalizedVirtual);
+
+            _suppressSelectionNotifications = true;
+            try
+            {
+                _allEntries.Clear();
+                _allEntries.AddRange(vms);
+                ApplyFilterAndSortInPlace(resetSelectionIfMissing: true);
+                SelectedEntry = Entries.FirstOrDefault(e => !e.IsParentLink) ?? Entries.FirstOrDefault();
+            }
+            finally
+            {
+                _suppressSelectionNotifications = false;
+            }
+
+            IsCalculatingSizes = false;
+            var totalArcBytes = allArchiveEntries.Where(e => !e.IsDirectory).Sum(e => Math.Max(0L, e.UncompressedSize));
+            DirectoryStatsText = $"ARCHIVE VIEW • {dirMap.Count} dir(s), {fileItems.Count} file(s) here • {allArchiveEntries.Count} total ({ByteSizeFormatter.Format(totalArcBytes)})";
+            PreviewHeader = $"ARCHIVE  {Path.GetFileName(archiveDiskPath)}  ({allArchiveEntries.Count} entries — zero-extract browse mode)";
+            PreviewContent = "Click any file to preview in memory, or select items and click 'Extract To...' to extract selectively.";
+            RefreshSelectionState();
+            SelectionSyncRequested?.Invoke(this, EventArgs.Empty);
+        });
+    }
+
+    private async Task LoadArchiveEntryPreviewAsync(string archiveDiskPath, FileEntryViewModel entry)
+    {
+        _previewCts?.Cancel();
+        _previewCts?.Dispose();
+        _previewCts = new CancellationTokenSource();
+        var token = _previewCts.Token;
+        var reqId = Interlocked.Increment(ref _previewRequestId);
+
+        PreviewHeader = $"Loading in-memory preview for '{entry.Name}'...";
+        PreviewContent = string.Empty;
+
+        var password = ResolveArchivePassword(archiveDiskPath);
+
+        var (bytes, truncated, pwRequired, error) = await Task.Run(
+            () => ArchiveEngineService.ExtractSingleEntryToBytes(archiveDiskPath, entry.ArchiveEntryIndex, 256 * 1024, password),
+            token);
+
+        if (reqId != _previewRequestId || token.IsCancellationRequested) return;
+
+        if (pwRequired)
+        {
+            InvalidateCachedPassword(archiveDiskPath);
+            var entered = PromptAndCacheArchivePassword(archiveDiskPath);
+            if (entered is null)
+            {
+                PreviewHeader = $"ENCRYPTED  {entry.Name}";
+                PreviewContent = "(Password required to preview this archive entry.)";
+                return;
+            }
+            (bytes, truncated, pwRequired, error) = await Task.Run(
+                () => ArchiveEngineService.ExtractSingleEntryToBytes(archiveDiskPath, entry.ArchiveEntryIndex, 256 * 1024, entered),
+                token);
+            if (reqId != _previewRequestId || token.IsCancellationRequested) return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(error) || bytes is null)
+        {
+            PreviewHeader = $"ARCHIVE PREVIEW  {entry.Name}";
+            PreviewContent = error ?? "(Unable to preview entry.)";
+            return;
+        }
+
+        var (header, content) = FormatInMemoryPreview(entry.Name, bytes, entry.SizeBytes, truncated);
+        _shell.RunOnUiThread(() =>
+        {
+            PreviewHeader = header;
+            PreviewContent = content;
+        });
+    }
+
+    private static (string Header, string Content) FormatInMemoryPreview(
+        string entryName,
+        byte[] bytes,
+        long fullSize,
+        bool truncated)
+    {
+        if (bytes.Length == 0)
+        {
+            return ($"ARCHIVE TEXT  {entryName} (0 B)", "(Empty file)");
+        }
+
+        var isBinary = false;
+        var checkLen = Math.Min(bytes.Length, 4096);
+        var controlCount = 0;
+        for (var i = 0; i < checkLen; i++)
+        {
+            var b = bytes[i];
+            if (b == 0)
+            {
+                isBinary = true;
+                break;
+            }
+            if (b < 0x09 || (b > 0x0D && b < 0x20))
+            {
+                controlCount++;
+            }
+        }
+        if (!isBinary && checkLen > 0 && (double)controlCount / checkLen > 0.12)
+        {
+            isBinary = true;
+        }
+
+        if (!isBinary)
+        {
+            var text = System.Text.Encoding.UTF8.GetString(bytes);
+            if (truncated)
+            {
+                text += $"\n\n... (in-memory preview truncated at {ByteSizeFormatter.Format(bytes.Length)} of {ByteSizeFormatter.Format(fullSize)})";
+            }
+            return ($"ARCHIVE TEXT (In-Memory)  {entryName}  •  {ByteSizeFormatter.Format(fullSize)}", text);
+        }
+
+        var hexLen = Math.Min(bytes.Length, 4096);
+        var sb = new System.Text.StringBuilder(hexLen * 4);
+        for (var offset = 0; offset < hexLen; offset += 16)
+        {
+            sb.Append($"{offset:x8}: ");
+            var lineLen = Math.Min(16, hexLen - offset);
+            for (var i = 0; i < 16; i++)
+            {
+                if (i < lineLen) sb.Append($"{bytes[offset + i]:x2}");
+                else sb.Append("  ");
+                if (i % 2 == 1) sb.Append(' ');
+            }
+            sb.Append(' ');
+            for (var i = 0; i < lineLen; i++)
+            {
+                var c = bytes[offset + i];
+                sb.Append(c is >= 32 and <= 126 ? (char)c : '.');
+            }
+            sb.AppendLine();
+        }
+        return ($"ARCHIVE BINARY (In-Memory xxd hex — first {hexLen:N0} of {fullSize:N0} bytes)  {entryName}", sb.ToString());
+    }
+
     private void RebuildBreadcrumbs(string fullPath)
     {
         Breadcrumbs.Clear();
+        Breadcrumbs.Add(new BreadcrumbSegment(ThisPcPath, ThisPcPath));
+
+        if (IsThisPcPath(fullPath))
+        {
+            return;
+        }
+
+        if (TryParseArchiveVirtualPath(fullPath, out var arcDiskPath, out var innerSubDir))
+        {
+            var diskRoot = Path.GetPathRoot(arcDiskPath);
+            if (!string.IsNullOrEmpty(diskRoot))
+            {
+                Breadcrumbs.Add(new BreadcrumbSegment(diskRoot.TrimEnd('\\'), diskRoot));
+                var parentDir = Path.GetDirectoryName(arcDiskPath) ?? string.Empty;
+                if (parentDir.Length > diskRoot.Length)
+                {
+                    var rem = parentDir[diskRoot.Length..];
+                    var segs = rem.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+                    var accPath = diskRoot;
+                    foreach (var s in segs)
+                    {
+                        accPath = Path.Combine(accPath, s);
+                        Breadcrumbs.Add(new BreadcrumbSegment(s, accPath));
+                    }
+                }
+            }
+
+            // Archive file root breadcrumb
+            Breadcrumbs.Add(new BreadcrumbSegment($"📦 {Path.GetFileName(arcDiskPath)}", BuildArchiveVirtualPath(arcDiskPath, string.Empty)));
+
+            if (!string.IsNullOrEmpty(innerSubDir))
+            {
+                var innerParts = innerSubDir.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                var accInner = string.Empty;
+                foreach (var p in innerParts)
+                {
+                    accInner = string.IsNullOrEmpty(accInner) ? p : $"{accInner}/{p}";
+                    Breadcrumbs.Add(new BreadcrumbSegment(p, BuildArchiveVirtualPath(arcDiskPath, accInner)));
+                }
+            }
+            return;
+        }
+
         var root = Path.GetPathRoot(fullPath);
         if (string.IsNullOrEmpty(root))
         {
@@ -2791,6 +3775,322 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
         {
             acc = Path.Combine(acc, part);
             Breadcrumbs.Add(new BreadcrumbSegment(part, acc));
+        }
+    }
+
+    private Task NavigateToThisPcAsync(bool recordHistory)
+    {
+        var isChangingDir = !IsThisPcPath(CurrentDirectory);
+        if (recordHistory && isChangingDir && !string.IsNullOrWhiteSpace(CurrentDirectory))
+        {
+            _backStack.Push(CurrentDirectory);
+            _forwardStack.Clear();
+            NavigateBackCommand.RaiseCanExecuteChanged();
+            NavigateForwardCommand.RaiseCanExecuteChanged();
+        }
+
+        _navCts?.Cancel();
+        _dirSizeCts?.Cancel();
+        Interlocked.Increment(ref _navRequestId);
+        Volatile.Write(ref _activeSizeTasks, 0);
+
+        var driveInfos = new List<FileSystemEntryInfo>();
+        foreach (var d in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (!d.IsReady) continue;
+                var label = string.IsNullOrWhiteSpace(d.VolumeLabel) ? d.DriveType.ToString() : d.VolumeLabel;
+                var used = Math.Max(0L, d.TotalSize - d.AvailableFreeSpace);
+                var display = $"{d.Name.TrimEnd('\\')} ({label} — {ByteSizeFormatter.Format(d.AvailableFreeSpace)} free / {ByteSizeFormatter.Format(d.TotalSize)})";
+                driveInfos.Add(new FileSystemEntryInfo(
+                    Name: display,
+                    FullPath: d.Name,
+                    IsDirectory: true,
+                    IsParentLink: false,
+                    IsHidden: false,
+                    IsSymlink: false,
+                    UnixMode: "drwxr-xr-x",
+                    WinAttrs: "DRV-",
+                    SizeBytes: used,
+                    LastWriteUtc: DateTimeOffset.MinValue,
+                    Extension: string.Empty,
+                    Attributes: FileAttributes.Directory));
+            }
+            catch
+            {
+                // Ignore unready/protected drive
+            }
+        }
+
+        _shell.RunOnUiThread(() =>
+        {
+            StopDirectoryWatcher();
+            CurrentDirectory = ThisPcPath;
+            EditablePath = ThisPcPath;
+            RebuildBreadcrumbs(ThisPcPath);
+
+            _suppressSelectionNotifications = true;
+            try
+            {
+                _allEntries.Clear();
+                Entries.Clear();
+                foreach (var info in driveInfos)
+                {
+                    var vm = new FileEntryViewModel(info, OnEntrySelectionChanged);
+                    vm.SetComputedDirectorySize(info.SizeBytes);
+                    _allEntries.Add(vm);
+                    Entries.Add(vm);
+                }
+
+                SelectedEntry = Entries.FirstOrDefault();
+                PreviewHeader = $"THIS PC — {driveInfos.Count} ready drive(s)";
+                PreviewContent = "Double-click any drive above to browse its files and folders.";
+            }
+            finally
+            {
+                _suppressSelectionNotifications = false;
+            }
+
+            IsCalculatingSizes = false;
+            DirectoryStatsText = $"This PC • {driveInfos.Count} ready drive(s)";
+            RefreshCommandStates();
+            SelectionSyncRequested?.Invoke(this, EventArgs.Empty);
+        });
+
+        return Task.CompletedTask;
+    }
+
+    private void StopDirectoryWatcher()
+    {
+        lock (_watcherLock)
+        {
+            if (_watcher is not null)
+            {
+                try
+                {
+                    _watcher.EnableRaisingEvents = false;
+                    _watcher.Dispose();
+                }
+                catch { }
+                _watcher = null;
+            }
+        }
+    }
+
+    private FileCollisionBehavior? ResolveCollisionBehaviorWithPrompt(
+        IReadOnlyList<string> sourcePaths,
+        string destinationDirectory,
+        bool isMove)
+    {
+        var conflicts = new List<string>();
+        var normDest = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationDirectory));
+
+        foreach (var raw in sourcePaths)
+        {
+            try
+            {
+                var src = Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw));
+                var srcParent = Path.GetDirectoryName(src);
+                var isSameFolder = !string.IsNullOrEmpty(srcParent) &&
+                    string.Equals(Path.TrimEndingDirectorySeparator(srcParent), normDest, StringComparison.OrdinalIgnoreCase);
+
+                if (isSameFolder)
+                {
+                    // Same-folder copy intentionally duplicates as "name - Copy" without conflict prompt
+                    continue;
+                }
+
+                var leaf = Path.GetFileName(src);
+                var candidate = Path.Combine(normDest, leaf);
+                if (File.Exists(candidate) || Directory.Exists(candidate))
+                {
+                    conflicts.Add(leaf);
+                }
+            }
+            catch
+            {
+                // Let engine report invalid paths
+            }
+        }
+
+        if (conflicts.Count == 0)
+        {
+            return FileCollisionBehavior.AutoRename;
+        }
+
+        return FileConflictDialog.Prompt(GetOwnerWindow(), isMove, destinationDirectory, conflicts);
+    }
+
+    private void PushUndo(ExplorerUndoItem item)
+    {
+        if (_undoStack.Count >= MaxUndoStackDepth)
+        {
+            var kept = _undoStack.Take(MaxUndoStackDepth - 1).Reverse().ToList();
+            _undoStack.Clear();
+            foreach (var k in kept)
+            {
+                _undoStack.Push(k);
+            }
+        }
+
+        _undoStack.Push(item);
+        UndoCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(UndoTooltip));
+    }
+
+    private void RecordTransferUndo(bool isMove, IReadOnlyList<string> sources, IReadOnlyList<string> createdPaths)
+    {
+        if (isMove)
+        {
+            var pairs = new List<(string FromPath, string ToPath)>();
+            for (var i = 0; i < Math.Min(sources.Count, createdPaths.Count); i++)
+            {
+                pairs.Add((sources[i], createdPaths[i]));
+            }
+
+            if (pairs.Count > 0)
+            {
+                PushUndo(new ExplorerUndoItem(
+                    ExplorerUndoKind.Move,
+                    $"Move {pairs.Count} item(s)",
+                    pairs));
+            }
+        }
+        else
+        {
+            var pairs = createdPaths.Select(p => (string.Empty, p)).ToList();
+            if (pairs.Count > 0)
+            {
+                PushUndo(new ExplorerUndoItem(
+                    ExplorerUndoKind.Copy,
+                    $"Copy {pairs.Count} item(s)",
+                    pairs));
+            }
+        }
+    }
+
+    private async Task UndoLastActionAsync()
+    {
+        if (_undoStack.Count == 0)
+        {
+            return;
+        }
+
+        var action = _undoStack.Pop();
+        UndoCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(UndoTooltip));
+
+        var errors = new List<string>();
+        var restoredPaths = new List<string>();
+
+        using (SuppressWatcherScope())
+        {
+            await RunExplorerOperationAsync($"Undoing {action.Description}", async (progress, ct) =>
+            {
+                switch (action.Kind)
+                {
+                    case ExplorerUndoKind.Create:
+                        var createdItems = action.PathPairs
+                            .Select(p => p.ToPath)
+                            .Where(p => File.Exists(p) || Directory.Exists(p))
+                            .ToList();
+                        if (createdItems.Count > 0)
+                        {
+                            var delCreated = await Task.Run(() => FileManagementService.DeleteToRecycleBin(createdItems), ct);
+                            errors.AddRange(delCreated.Errors);
+                        }
+                        break;
+
+                    case ExplorerUndoKind.Rename:
+                        foreach (var (oldPath, newPath) in action.PathPairs)
+                        {
+                            try
+                            {
+                                var oldLeaf = Path.GetFileName(oldPath.TrimEnd('\\', '/'));
+                                if (File.Exists(newPath) || Directory.Exists(newPath))
+                                {
+                                    var back = FileManagementService.RenameEntry(newPath, oldLeaf);
+                                    restoredPaths.Add(back);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                errors.Add($"Undo rename failed: {ex.Message}");
+                            }
+                        }
+                        break;
+
+                    case ExplorerUndoKind.Move:
+                        foreach (var (origPath, movedPath) in action.PathPairs)
+                        {
+                            try
+                            {
+                                var origDir = Path.GetDirectoryName(origPath);
+                                if (!string.IsNullOrWhiteSpace(origDir) && Directory.Exists(origDir) &&
+                                    (File.Exists(movedPath) || Directory.Exists(movedPath)))
+                                {
+                                    var res = await FileManagementService.CopyOrMoveEntriesAsync(
+                                        [movedPath],
+                                        origDir,
+                                        isMove: true,
+                                        FileCollisionBehavior.AutoRename,
+                                        progress,
+                                        ct);
+                                    restoredPaths.AddRange(res.CreatedOrUpdatedPaths);
+                                    errors.AddRange(res.Errors);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                errors.Add($"Undo move failed: {ex.Message}");
+                            }
+                        }
+                        break;
+
+                    case ExplorerUndoKind.Copy:
+                        var existingCopies = action.PathPairs
+                            .Select(p => p.ToPath)
+                            .Where(p => File.Exists(p) || Directory.Exists(p))
+                            .ToList();
+                        if (existingCopies.Count > 0)
+                        {
+                            var del = await Task.Run(() => FileManagementService.DeleteToRecycleBin(existingCopies), ct);
+                            errors.AddRange(del.Errors);
+                        }
+                        break;
+
+                    case ExplorerUndoKind.RecycleBinDelete:
+                        var pathsToRestore = action.PathPairs.Select(p => p.FromPath).ToList();
+                        if (pathsToRestore.Count > 0)
+                        {
+                            var restored = await Task.Run(() => FileManagementService.RestoreFromRecycleBin(pathsToRestore), ct);
+                            restoredPaths.AddRange(restored.CreatedOrUpdatedPaths);
+                            errors.AddRange(restored.Errors);
+                        }
+                        break;
+                }
+            });
+        }
+
+        if (HasValidCurrentDirectory())
+        {
+            await ReconcileCurrentDirectoryAsync(restoredPaths.Count > 0 ? restoredPaths : null);
+        }
+
+        if (errors.Count > 0)
+        {
+            MessageBox.Show(
+                GetOwnerWindow(),
+                string.Join(Environment.NewLine, errors.Take(5)),
+                "Undo Warning",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        else
+        {
+            _shell.SetStatusPhase("Undo Complete", $"Undid: {action.Description}");
+            _shell.AppendLog(new AuditLogEntry(DateTimeOffset.UtcNow, AuditSeverity.Info, "Undo", $"Undid {action.Description}."), echoToTerminal: false);
         }
     }
 
@@ -2821,17 +4121,48 @@ public sealed class FileExplorerViewModel : ObservableObject, IDisposable
     }
 
     private bool CanNavigateUp() =>
-        !string.IsNullOrWhiteSpace(CurrentDirectory) && Directory.GetParent(CurrentDirectory) is not null;
+        !string.IsNullOrWhiteSpace(CurrentDirectory) && !IsThisPcPath(CurrentDirectory);
 
     private bool HasValidCurrentDirectory() =>
-        !string.IsNullOrWhiteSpace(CurrentDirectory) && Directory.Exists(CurrentDirectory);
+        !string.IsNullOrWhiteSpace(CurrentDirectory) && !IsThisPcPath(CurrentDirectory) && !IsArchiveVirtualPath(CurrentDirectory) && Directory.Exists(CurrentDirectory);
 
     private void NavigateUp()
     {
+        if (IsThisPcPath(CurrentDirectory))
+        {
+            return;
+        }
+
+        if (TryParseArchiveVirtualPath(CurrentDirectory, out var arcDiskPath, out var innerSubDir))
+        {
+            if (!string.IsNullOrEmpty(innerSubDir))
+            {
+                var parentInner = innerSubDir.Contains('/') ? innerSubDir[..innerSubDir.LastIndexOf('/')] : string.Empty;
+                _ = NavigateToAsync(BuildArchiveVirtualPath(arcDiskPath, parentInner), recordHistory: true);
+            }
+            else
+            {
+                var diskParent = Path.GetDirectoryName(arcDiskPath);
+                if (!string.IsNullOrWhiteSpace(diskParent) && Directory.Exists(diskParent))
+                {
+                    _ = NavigateToAsync(diskParent, recordHistory: true, selectFilePath: arcDiskPath);
+                }
+                else
+                {
+                    _ = NavigateToAsync(ThisPcPath, recordHistory: true);
+                }
+            }
+            return;
+        }
+
         var parent = Directory.GetParent(CurrentDirectory);
         if (parent is not null)
         {
             _ = NavigateToAsync(parent.FullName, recordHistory: true);
+        }
+        else
+        {
+            _ = NavigateToAsync(ThisPcPath, recordHistory: true);
         }
     }
 
